@@ -1338,7 +1338,21 @@ def get_beta_llm() -> Optional[ChatLiteLLM]:
     el caller (gateway público) debe responder 503 en ese caso.
     """
     api_key = _sanitize_ascii(getattr(settings, "beta_google_api_key", None))
-    model = getattr(settings, "beta_llm_model", None) or getattr(settings, "llm_model", None)
+    # Candado 5 (T3): solo el modelo beta explícito y aprobado por la
+    # allowlist. Nunca el modelo global (llm_model) como fallback.
+    try:
+        from core.beta_model_allowlist import (
+            BetaModelNotConfigured,
+            resolve_beta_model,
+        )
+
+        model = resolve_beta_model(
+            getattr(settings, "beta_llm_model", None),
+            allowed_models=getattr(settings, "beta_allowed_models", None),
+            configured_model=getattr(settings, "beta_llm_model", None),
+        )
+    except Exception:
+        return None
     if not api_key or not model:
         return None
     model_name = model if model.startswith("gemini/") else f"gemini/{model}"

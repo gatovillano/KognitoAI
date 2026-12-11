@@ -213,7 +213,14 @@ class Config:
         # configurada, el gateway responde 503. NUNCA se usa la clave
         # global (google_api_key) como fallback en la ruta pública.
         self.beta_google_api_key: Optional[str] = get_secret("beta_google_api_key", "BETA_GOOGLE_API_KEY")
-        self.beta_llm_model: Optional[str] = os.getenv("BETA_LLM_MODEL") or os.getenv("LLM_MODEL")
+        # Candado 5 (T3): el modelo beta SOLO sale de BETA_LLM_MODEL.
+        # Nunca se deriva del LLM_MODEL global: si no hay modelo beta
+        # explícito, el gateway queda sin modelo servible (fail-closed).
+        self.beta_llm_model: Optional[str] = os.getenv("BETA_LLM_MODEL")
+        # Allowlist T3 del gateway público beta (CSV, ej.
+        # "gemini-2.0-flash,gemini-2.5-flash"). Vacío = solo el modelo
+        # beta configurado. Ver core/beta_model_allowlist.py.
+        self.beta_allowed_models: Optional[str] = os.getenv("BETA_ALLOWED_MODELS")
         self.beta_daily_quota_default: int = int(os.getenv("BETA_DAILY_QUOTA_DEFAULT", "100"))
         
         # ID del proyecto en Google Cloud (necesario para Vertex AI).

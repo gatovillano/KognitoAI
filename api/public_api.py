@@ -23,6 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import settings
 from core.dependencies import get_db_session
 from core.api_key_model import ApiKey
+from core.beta_model_allowlist import (
+    BETA_MODEL_ALIAS,
+    BetaModelNotAllowed,
+    BetaModelNotConfigured,
+    get_beta_allowed_models,
+    resolve_beta_model,
+)
 from core.llm_manager import get_beta_llm
 from core.prompts import KAI_SYSTEM_PROMPT
 from utils.security import oauth2_scheme_optional
@@ -368,12 +375,27 @@ async def chat_completions(
     beta_key: ApiKey = Depends(get_beta_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Gateway público beta (Candado 3): fail-closed, sin fallback global.
+    """Gateway público beta (Candados 3 y 5): fail-closed, sin fallback.
 
-    Orden obligatorio: 1) cuota diaria atómica, 2) proveedor beta,
-    3) invocación LLM. Si la cuota se excede o no hay proveedor beta,
-    el LLM nunca se construye ni se invoca.
+    Orden obligatorio: 0) allowlist T3 del modelo pedido, 1) cuota
+    diaria atómica, 2) proveedor beta, 3) invocación LLM. Si el modelo
+    no está aprobado, la cuota se excede o no hay proveedor beta, el
+    LLM nunca se construye ni se invoca.
     """
+    # 0) Allowlist T3 (Candado 5) ANTES de consumir cuota o tocar el LLM.
+    try:
+        served_model = resolve_beta_model(request.model)
+    except BetaModelNotConfigured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Beta model allowlist not configured",
+        )
+    except BetaModelNotAllowed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Model not allowed for beta gateway",
+        )
+
     # 1) Cuota diaria ANTES de tocar el LLM (429 si excedida).
     await _consume_daily_quota(db, beta_key.id)
 
@@ -398,9 +420,7 @@ async def chat_completions(
             role = "human"
         langchain_messages.append((role, msg.content))
 
-    # El modelo servido es siempre el beta configurado (Candado 5
-    # aplicará allowlist sobre este valor; hoy se ecoa el configurado).
-    served_model = getattr(settings, "beta_llm_model", None) or request.model
+    # served_model ya fue resuelto y aprobado por la allowlist T3 (paso 0).
 
     if request.stream:
         return StreamingResponse(
@@ -432,21 +452,31 @@ async def chat_completions(
 
 @router.get("/v1/models", summary="OpenAI-compatible Models List")
 async def list_models(beta_key: ApiKey = Depends(get_beta_api_key)):
-    """Lista SOLO el modelo beta configurado (sin preferencias de usuario
-    ni defaults globales: eso filtraría superficie fuera del gateway)."""
-    models = []
-    beta_model = getattr(settings, "beta_llm_model", None)
-    if beta_model:
-        models.append({
-            "id": beta_model,
+    """Lista SOLO los modelos aprobados por la allowlist T3 (Candado 5).
+
+    Sin allowlist efectiva responde 503 (fail-closed): nunca se listan
+    modelos globales ni preferencias del usuario.
+    """
+    allowed = get_beta_allowed_models()
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Beta model allowlist not configured",
+        )
+    created = int(time.time())
+    models = [
+        {
+            "id": model_id,
             "object": "model",
-            "created": int(time.time()),
+            "created": created,
             "owned_by": "kognito-beta",
-        })
+        }
+        for model_id in allowed
+    ]
     models.append({
-        "id": "kognito-agent",
+        "id": BETA_MODEL_ALIAS,
         "object": "model",
-        "created": int(time.time()),
+        "created": created,
         "owned_by": "kognito",
     })
     return {"object": "list", "data": models}
