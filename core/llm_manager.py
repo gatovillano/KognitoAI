@@ -1328,6 +1328,31 @@ async def get_configured_fallback_llm(
     return None
 
 
+def get_beta_llm() -> Optional[ChatLiteLLM]:
+    """LLM dedicado al gateway público beta (Candado 3).
+
+    Fail-closed: usa SOLO la clave beta (BETA_GOOGLE_API_KEY) y el modelo
+    beta configurado (BETA_LLM_MODEL). Nunca lee secretos del usuario,
+    nunca cae a la clave global del sistema ni a los LLM globales ya
+    inicializados. Devuelve None si el proveedor beta no está configurado;
+    el caller (gateway público) debe responder 503 en ese caso.
+    """
+    api_key = _sanitize_ascii(getattr(settings, "beta_google_api_key", None))
+    model = getattr(settings, "beta_llm_model", None) or getattr(settings, "llm_model", None)
+    if not api_key or not model:
+        return None
+    model_name = model if model.startswith("gemini/") else f"gemini/{model}"
+    return ChatLiteLLM(
+        model_name=model_name,
+        api_key=api_key,
+        temperature=settings.llm_temperature,
+        streaming=True,
+        verbose=False,
+        max_retries=0,
+        timeout=settings.llm_request_timeout,
+    )
+
+
 def get_fallback_llm() -> Optional[ChatLiteLLM]:
     """Returns a global fallback LLM without forcing a provider not configured."""
     try:

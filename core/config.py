@@ -208,6 +208,13 @@ class Config:
         # --- API Keys y Credenciales de Servicios ---
         # Clave principal para las APIs de Google (GenAI Studio, etc.).
         self.google_api_key: Optional[str] = os.getenv("GOOGLE_API_KEY")
+        # --- Gateway público beta (Candado 3) ---
+        # Clave DEDICADA del gateway público. Fail-closed: si no está
+        # configurada, el gateway responde 503. NUNCA se usa la clave
+        # global (google_api_key) como fallback en la ruta pública.
+        self.beta_google_api_key: Optional[str] = get_secret("beta_google_api_key", "BETA_GOOGLE_API_KEY")
+        self.beta_llm_model: Optional[str] = os.getenv("BETA_LLM_MODEL") or os.getenv("LLM_MODEL")
+        self.beta_daily_quota_default: int = int(os.getenv("BETA_DAILY_QUOTA_DEFAULT", "100"))
         
         # ID del proyecto en Google Cloud (necesario para Vertex AI).
         self.google_project_id: Optional[str] = os.getenv("GOOGLE_PROJECT_ID")

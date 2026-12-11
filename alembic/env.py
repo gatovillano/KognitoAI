@@ -16,14 +16,18 @@ from core.config import settings
 # access to the values within the .ini file in use.
 config = context.config
 
-# Use synchronous driver for Alembic (not asyncpg)
-_db_url = os.environ.get("DATABASE_URL", "")
+# Use synchronous driver for Alembic (not asyncpg).
+# DATABASE_URL puede venir como postgresql+asyncpg:// (app) o postgresql://;
+# Alembic sync necesita psycopg. Fail-closed sin credenciales por defecto.
+_db_url = os.environ.get("DATABASE_URL", "").strip().strip('"').strip("'")
 if not _db_url:
     raise RuntimeError(
         "DATABASE_URL no definida: Alembic requiere la URL de conexión por entorno (sin credenciales por defecto)."
     )
-if _db_url.startswith("postgresql://"):
-    _db_url = "postgresql+psycopg://" + _db_url[len("postgresql://"):]
+for _prefix in ("postgresql+asyncpg://", "postgresql+psycopg2://", "postgres://", "postgresql://"):
+    if _db_url.startswith(_prefix):
+        _db_url = "postgresql+psycopg://" + _db_url[len(_prefix):]
+        break
 config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.

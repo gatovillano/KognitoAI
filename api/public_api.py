@@ -17,14 +17,13 @@ from typing import List, Dict, Any, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
 from core.dependencies import get_db_session
-from core.database import Account
 from core.api_key_model import ApiKey
-from core.llm_manager import get_main_llm, get_llm_for_user, get_fast_llm, get_fallback_llm
+from core.llm_manager import get_beta_llm
 from core.prompts import KAI_SYSTEM_PROMPT
 from utils.security import oauth2_scheme_optional
 
@@ -40,6 +39,7 @@ class ApiKeyCreate(BaseModel):
     expires_in_days: Optional[int] = Field(None, description='Días hasta expiración (opcional)')
     rate_limit_per_minute: int = Field(60, ge=1, le=1000, description='Límite de requests por minuto')
     rate_limit_per_hour: int = Field(1000, ge=1, le=10000, description='Límite de requests por hora')
+    daily_quota: Optional[int] = Field(None, ge=1, le=100000, description='Cuota diaria del gateway beta (None = default del entorno)')
 
 class ApiKeyResponse(BaseModel):
     """Modelo de respuesta para una API Key"""
@@ -52,6 +52,8 @@ class ApiKeyResponse(BaseModel):
     is_revoked: bool
     rate_limit_per_minute: int
     rate_limit_per_hour: int
+    daily_quota: Optional[int] = None
+    daily_usage: int = 0
     key: Optional[str] = None
 
 class ApiKeyListResponse(BaseModel):
@@ -145,7 +147,9 @@ async def list_api_keys(
             is_active=k.is_active,
             is_revoked=k.is_revoked,
             rate_limit_per_minute=k.rate_limit_per_minute,
-            rate_limit_per_hour=k.rate_limit_per_hour
+            rate_limit_per_hour=k.rate_limit_per_hour,
+            daily_quota=k.daily_quota,
+            daily_usage=k.daily_usage or 0
         )
         for k in keys
     ]
@@ -175,7 +179,8 @@ async def create_api_key(
         description=key_data.description,
         expires_at=expires_at,
         rate_limit_per_minute=key_data.rate_limit_per_minute,
-        rate_limit_per_hour=key_data.rate_limit_per_hour
+        rate_limit_per_hour=key_data.rate_limit_per_hour,
+        daily_quota=key_data.daily_quota if key_data.daily_quota is not None else settings.beta_daily_quota_default
     )
     db.add(db_key)
     await db.commit()
@@ -191,6 +196,8 @@ async def create_api_key(
         is_revoked=db_key.is_revoked,
         rate_limit_per_minute=db_key.rate_limit_per_minute,
         rate_limit_per_hour=db_key.rate_limit_per_hour,
+        daily_quota=db_key.daily_quota,
+        daily_usage=db_key.daily_usage or 0,
         key=plain_key
     )
 
@@ -220,80 +227,100 @@ async def revoke_api_key(
     
     return {"message": "API Key revocada exitosamente"}
 
-# --- Dependency to authenticate using API Key or JWT ---
+# --- Dependency: gateway público beta (Candado 3, fail-closed) ---
 
-async def get_account_id_from_api_key(
+def _seconds_until_utc_midnight() -> int:
+    now = datetime.now(timezone.utc)
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((midnight - now).total_seconds()))
+
+
+async def _consume_daily_quota(db: AsyncSession, api_key_id) -> None:
+    """Consume 1 unidad de cuota diaria de forma atómica (Candado 3).
+
+    Debe llamarse ANTES de construir/invocar el LLM. Si la cuota está
+    excedida levanta 429 sin tocar el proveedor. El reset diario es por
+    fecha UTC persistida en la fila (usage_date), no en memoria.
+    """
+    from datetime import date as _date
+
+    today = datetime.now(timezone.utc).date()
+    # Reset perezoso si el contador es de otro día (atómico en el UPDATE).
+    await db.execute(
+        update(ApiKey)
+        .where(ApiKey.id == api_key_id, ApiKey.usage_date != today)
+        .values(daily_usage=0, usage_date=today)
+    )
+    result = await db.execute(
+        update(ApiKey)
+        .where(
+            ApiKey.id == api_key_id,
+            ApiKey.is_revoked == False,
+            ApiKey.is_active == True,
+            (ApiKey.daily_quota.is_(None)) | (ApiKey.daily_usage < ApiKey.daily_quota),
+        )
+        .values(daily_usage=ApiKey.daily_usage + 1, usage_date=today)
+        .returning(ApiKey.daily_usage, ApiKey.daily_quota)
+    )
+    row = result.first()
+    if row is None:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily quota exceeded for this API key",
+            headers={"Retry-After": str(_seconds_until_utc_midnight())},
+        )
+    await db.commit()
+
+
+async def get_beta_api_key(
     request: Request,
     token: Optional[str] = Depends(oauth2_scheme_optional),
-    db: AsyncSession = Depends(get_db_session)
-) -> str:
+    db: AsyncSession = Depends(get_db_session),
+) -> ApiKey:
+    """Autenticación ESTRICTA del gateway público beta.
+
+    Solo acepta ApiKey propia (Bearer sk-... o X-API-Key). Sin JWT, sin
+    X-Internal-API-Key y sin fallback a ninguna cuenta del sistema:
+    cualquier otro camino es 401/403 y el LLM nunca se invoca.
+    Devuelve la fila ApiKey para que el endpoint consuma cuota sobre ella.
     """
-    Obtiene el account_id desde:
-    1. JWT token (Bearer <jwt>)
-    2. API Key (Bearer sk-kaito-...)
-    3. Internal API Key
-    """
-    # 1. Try JWT (if token doesn't start with sk-)
-    if token and not token.startswith("sk-"):
-        from utils.security import decode_access_token
-        payload = decode_access_token(token)
-        if payload:
-            account_id = payload.get("sub")
-            if account_id:
-                return account_id
-                
-    # 2. Try API Key (token or query/header X-API-Key)
-    api_key = None
+    api_key_plain = None
     if token and token.startswith("sk-"):
-        api_key = token
+        api_key_plain = token
     else:
-        api_key = request.headers.get("X-API-Key")
-        
-    if api_key:
-        hashed = hash_api_key(api_key)
-        result = await db.execute(
-            select(ApiKey).where(
-                ApiKey.hashed_key == hashed,
-                ApiKey.is_revoked == False,
-                ApiKey.is_active == True
-            )
+        api_key_plain = request.headers.get("X-API-Key")
+
+    if not api_key_plain:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing API key. Use Authorization: Bearer <api_key> or X-API-Key.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-        db_key = result.scalar_one_or_none()
-        if db_key:
-            if db_key.expires_at and db_key.expires_at < datetime.now(timezone.utc):
-                raise HTTPException(status_code=401, detail="API Key expirada")
-                
-            db_key.last_used_at = datetime.now(timezone.utc)
-            await db.commit()
-            return str(db_key.account_id)
-            
-    # 3. Try Internal API Key
-    internal_key = request.headers.get("X-Internal-API-Key")
-    if internal_key == settings.internal_api_key_for_bot:
-        result = await db.execute(
-            select(Account).where(
-                Account.is_admin == True,
-                Account.is_active == True
-            )
+
+    hashed = hash_api_key(api_key_plain)
+    result = await db.execute(
+        select(ApiKey).where(
+            ApiKey.hashed_key == hashed,
+            ApiKey.is_revoked == False,
+            ApiKey.is_active == True,
         )
-        admin = result.scalars().first()
-        if admin:
-            return str(admin.id)
-            
-        result = await db.execute(
-            select(Account).where(
-                Account.is_active == True
-            )
-        )
-        first_user = result.scalars().first()
-        if first_user:
-            return str(first_user.id)
-            
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or missing authentication. Use JWT token or API Key.",
-        headers={"WWW-Authenticate": "Bearer"}
     )
+    db_key = result.scalar_one_or_none()
+    if db_key is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if db_key.expires_at and db_key.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API Key expirada")
+
+    db_key.last_used_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(db_key)
+    return db_key
+
 
 # --- OpenAI Compatibility Endpoints ---
 
@@ -338,20 +365,31 @@ async def openai_streaming_generator(llm, messages, model_name):
 @router.post("/v1/chat/completions", summary="OpenAI-compatible Chat Completions")
 async def chat_completions(
     request: ChatCompletionRequest,
-    account_id: str = Depends(get_account_id_from_api_key)
+    beta_key: ApiKey = Depends(get_beta_api_key),
+    db: AsyncSession = Depends(get_db_session),
 ):
-    """OpenAI-compatible chat completion endpoint"""
-    logger.info(f"OpenAI-compatible request from {account_id} for model {request.model}")
-    
-    llm = await get_llm_for_user(account_id)
-    if not llm:
-        raise HTTPException(status_code=500, detail="Could not initialize LLM for user")
-        
+    """Gateway público beta (Candado 3): fail-closed, sin fallback global.
+
+    Orden obligatorio: 1) cuota diaria atómica, 2) proveedor beta,
+    3) invocación LLM. Si la cuota se excede o no hay proveedor beta,
+    el LLM nunca se construye ni se invoca.
+    """
+    # 1) Cuota diaria ANTES de tocar el LLM (429 si excedida).
+    await _consume_daily_quota(db, beta_key.id)
+
+    # 2) Proveedor beta dedicado. Sin clave beta -> 503, nunca global.
+    llm = get_beta_llm()
+    if llm is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Beta LLM provider not configured",
+        )
+
     langchain_messages = []
     has_system = any(m.role == "system" for m in request.messages)
     if not has_system:
         langchain_messages.append(("system", KAI_SYSTEM_PROMPT))
-        
+
     for msg in request.messages:
         role = msg.role
         if role == "assistant":
@@ -359,77 +397,56 @@ async def chat_completions(
         elif role == "user":
             role = "human"
         langchain_messages.append((role, msg.content))
-        
+
+    # El modelo servido es siempre el beta configurado (Candado 5
+    # aplicará allowlist sobre este valor; hoy se ecoa el configurado).
+    served_model = getattr(settings, "beta_llm_model", None) or request.model
+
     if request.stream:
         return StreamingResponse(
-            openai_streaming_generator(llm, langchain_messages, request.model),
-            media_type="text/event-stream"
+            openai_streaming_generator(llm, langchain_messages, served_model),
+            media_type="text/event-stream",
         )
-        
-    try:
-        try:
-            response = await llm.ainvoke(langchain_messages)
-        except Exception as primary_err:
-            logger.warning(f"Primary LLM for account {account_id} failed ({primary_err}). Attempting fallback to system LLM...")
-            try:
-                system_fallback = get_fast_llm() or get_main_llm()
-                if system_fallback:
-                    response = await system_fallback.ainvoke(langchain_messages)
-                else:
-                    from langchain_community.chat_models import ChatLiteLLM
-                    fallback_llm = ChatLiteLLM(model="gemini/gemini-2.0-flash", api_key=settings.google_api_key)
-                    response = await fallback_llm.ainvoke(langchain_messages)
-            except Exception as fallback_err:
-                logger.error(f"Fallback LLM failed: {fallback_err}")
-                raise primary_err
 
-        content = response.content if hasattr(response, "content") else str(response)
-        
-        return ChatCompletionResponse(
-            model=request.model,
-            choices=[
-                ChatCompletionChoice(
-                    index=0,
-                    message=ChatCompletionMessage(role="assistant", content=content)
-                )
-            ],
-            usage=ChatCompletionUsage()
-        )
+    try:
+        response = await llm.ainvoke(langchain_messages)
     except Exception as e:
-        logger.error(f"Error in OpenAI chat completions: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Beta LLM invocation failed", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Beta LLM provider error",
+        )
+
+    content = response.content if hasattr(response, "content") else str(response)
+    return ChatCompletionResponse(
+        model=served_model,
+        choices=[
+            ChatCompletionChoice(
+                index=0,
+                message=ChatCompletionMessage(role="assistant", content=content)
+            )
+        ],
+        usage=ChatCompletionUsage()
+    )
+
 
 @router.get("/v1/models", summary="OpenAI-compatible Models List")
-async def list_models(account_id: Optional[str] = Depends(oauth2_scheme_optional)):
-    """Lista de modelos compatibles con OpenAI"""
+async def list_models(beta_key: ApiKey = Depends(get_beta_api_key)):
+    """Lista SOLO el modelo beta configurado (sin preferencias de usuario
+    ni defaults globales: eso filtraría superficie fuera del gateway)."""
     models = []
-    seen_ids = set()
-    
-    def add_model(model_id: str, owned_by: str = "kognito"):
-        if model_id and model_id not in seen_ids:
-            models.append({
-                "id": model_id,
-                "object": "model",
-                "created": int(time.time()),
-                "owned_by": owned_by
-            })
-            seen_ids.add(model_id)
-            
-    if account_id:
-        try:
-            async with SessionLocal() as db:
-                result = await db.execute(select(Account).where(Account.id == uuid.UUID(account_id)))
-                account = result.scalars().first()
-                if account:
-                    if account.llm_model:
-                        add_model(account.llm_model, owned_by="user-preference")
-                    if account.fast_llm_model:
-                        add_model(account.fast_llm_model, owned_by="user-preference")
-        except Exception as e:
-            logger.error(f"Error fetching user models: {e}")
-            
-    add_model(settings.llm_model, owned_by="system-default")
-    add_model(settings.fast_llm_model, owned_by="system-default")
-    add_model("kognito-agent", owned_by="kognito")
-    
+    beta_model = getattr(settings, "beta_llm_model", None)
+    if beta_model:
+        models.append({
+            "id": beta_model,
+            "object": "model",
+            "created": int(time.time()),
+            "owned_by": "kognito-beta",
+        })
+    models.append({
+        "id": "kognito-agent",
+        "object": "model",
+        "created": int(time.time()),
+        "owned_by": "kognito",
+    })
     return {"object": "list", "data": models}
