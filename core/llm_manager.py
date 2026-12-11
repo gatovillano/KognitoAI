@@ -849,7 +849,7 @@ async def get_llm_for_user(
                 api_key = await secret_repo.get_decrypted_secret(account.id, key_to_search)
             if api_key:
                 logger.info(
-                    f"🔑 Clave encontrada para {key_to_search}: {api_key[:4]}...{api_key[-4:] if len(api_key) > 8 else ''}"
+                    f"🔑 Clave encontrada para {key_to_search}"
                 )
             else:
                 # Si no está en el usuario, intentar en los secretos globales del sistema
@@ -859,7 +859,7 @@ async def get_llm_for_user(
                 )
                 if api_key:
                     logger.info(
-                        f"🔑 Clave GLOBAL encontrada para {key_to_search}: {api_key[:4]}...{api_key[-4:] if len(api_key) > 8 else ''}"
+                        f"🔑 Clave GLOBAL encontrada para {key_to_search}"
                     )
                 else:
                     logger.warning(

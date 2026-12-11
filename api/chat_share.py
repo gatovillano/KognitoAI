@@ -237,7 +237,7 @@ async def revoke_share_chat_link(
         await db.commit()
         return None
     except Exception as e:
-        logger.error(f"Error revoking share link {token}: {e}", exc_info=True)
+        logger.error(f"Error revoking share link: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to revoke share link.")
 
 
@@ -282,7 +282,7 @@ async def get_shared_chat_info(
 
         return SharedChatInfoResponse(thread=thread_data, share_meta=share_meta)
     except Exception as e:
-        logger.error(f"Error getting shared chat info for token {token}: {e}", exc_info=True)
+        logger.error(f"Error getting shared chat info: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to get share info.")
 
 
@@ -377,7 +377,7 @@ async def get_shared_chat_messages(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid request parameters.")
     except Exception as e:
-        logger.error(f"Error getting shared messages for token {token}: {e}", exc_info=True)
+        logger.error(f"Error getting shared messages: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to get messages.")
 
 
@@ -456,7 +456,7 @@ async def reply_to_shared_chat(
             token=token,
         )
 
-        logger.info(f"Shared reply initiated for thread {thread_id} via token {token[:8]}... Task: {task_id}")
+        logger.info(f"Shared reply initiated for thread {thread_id} via share link. Task: {task_id}")
 
         return ShareChatReplyResponse(
             task_id=task_id,
@@ -466,7 +466,7 @@ async def reply_to_shared_chat(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error processing reply for token {token}: {e}", exc_info=True)
+        logger.error(f"Error processing reply via share link: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to process reply.")
 
 

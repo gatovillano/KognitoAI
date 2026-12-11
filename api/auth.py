@@ -395,12 +395,10 @@ async def verify_code_and_get_token(request: Request, request_data: AuthVerifyCo
     # DEBUG: Log token generation
     if settings.debug_mode:
         logger.warning(f"🔑 Token generado para account_id: {identity.account_id}")
-        logger.warning(f"🔑 Token prefix: {access_token[:50]}...")
 
         # Verificar inmediatamente el token generado
         from utils.security import decode_access_token
         test_decode = decode_access_token(access_token)
-        logger.warning(f"🔑 Verificación inmediata del token: {test_decode}")
 
     return TokenResponse(access_token=access_token)
 

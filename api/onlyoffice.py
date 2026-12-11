@@ -1693,9 +1693,9 @@ async def get_or_create_document_chat_link(
         db.add(share_link)
         await db.commit()
         await db.refresh(share_link)
-        logger.info(f"New share link created for thread {mapping.thread_id}: {share_link.token}")
+        logger.info(f"New share link created for thread {mapping.thread_id}")
     else:
-        logger.info(f"Existing share link found for thread {mapping.thread_id}: {share_link.token}")
+        logger.info(f"Existing share link found for thread {mapping.thread_id}")
 
     return {
         "thread_id": str(mapping.thread_id),
