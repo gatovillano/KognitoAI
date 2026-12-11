@@ -67,6 +67,18 @@ SKILL_CATEGORY_KEYWORDS: dict = {
         "perfil", "tarea", "task", "profile", "contacto", "contact",
         "recordatorio", "reminder", "programa", "mis datos",
     ],
+    "email_skill": [
+        "correo", "correos", "email", "emails", "mail", "gmail",
+        "bandeja", "inbox", "buzón", "buzon", "enviar correo",
+        "mandar correo", "responder correo", "leer correo",
+        "mensajes", "imap", "smtp",
+    ],
+    "boardroom_team_skill": [
+        "kogniboard", "boardroom", "empresa", "compañía", "compania",
+        "rol", "roles", "agente", "agentes", "asistente", "asistentes",
+        "equipo", "contratar", "nuevo rol", "nuevo agente", "crear rol",
+        "crear agente", "añadir agente", "agregar rol", "miembro del equipo",
+    ],
 }
 
 

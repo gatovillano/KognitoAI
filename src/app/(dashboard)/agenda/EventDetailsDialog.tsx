@@ -9,6 +9,8 @@ import { Badge } from '@/components/ui/badge';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import apiClient from '@/lib/api';
+import { toZonedWallDate, getUserTimeZone } from '@/lib/timezone';
+import { useUserSettings } from '@/contexts/UserSettingsContext';
 
 interface EventDetailsDialogProps {
   isOpen: boolean;
@@ -16,9 +18,12 @@ interface EventDetailsDialogProps {
   onEditClick: (event: any) => void;
   onDeleteClick: (event: any) => void;
   event: any;
+  timeZone?: string;
 }
 
-export function EventDetailsDialog({ isOpen, onOpenChange, onEditClick, onDeleteClick, event }: EventDetailsDialogProps) {
+export function EventDetailsDialog({ isOpen, onOpenChange, onEditClick, onDeleteClick, event, timeZone: timeZoneProp }: EventDetailsDialogProps) {
+  const { settings } = useUserSettings();
+  const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
   const [workspaces, setWorkspaces] = useState<any[]>([]);
   const [loadingWorkspaces, setLoadingWorkspaces] = useState(false);
   const [linkedProfiles, setLinkedProfiles] = useState<any[]>([]);
@@ -99,13 +104,13 @@ export function EventDetailsDialog({ isOpen, onOpenChange, onEditClick, onDelete
               <div className="flex items-center gap-2">
                 <CalendarIcon className="h-4 w-4 text-primary" />
                 <span className="font-bold text-sm">
-                  {event?.event_datetime_local ? format(new Date(event.event_datetime_local), "PPP", { locale: es }) : 'N/A'}
+                  {event?.event_datetime_utc || event?.event_datetime_local ? format(toZonedWallDate(event.event_datetime_utc || event.event_datetime_local, timeZone), "PPP", { locale: es }) : 'N/A'}
                 </span>
               </div>
               <div className="flex items-center gap-2 ml-6">
                 <Clock className="h-3.5 w-3.5 text-primary/50" />
                 <span className="font-medium text-xs text-muted-foreground">
-                  {event?.event_datetime_local ? format(new Date(event.event_datetime_local), "HH:mm") : 'N/A'}
+                  {event?.event_datetime_utc || event?.event_datetime_local ? format(toZonedWallDate(event.event_datetime_utc || event.event_datetime_local, timeZone), "HH:mm") : 'N/A'}
                 </span>
               </div>
             </div>
@@ -114,13 +119,13 @@ export function EventDetailsDialog({ isOpen, onOpenChange, onEditClick, onDelete
               <div className="flex items-center gap-2">
                 <CalendarIcon className="h-4 w-4 text-primary" />
                 <span className="font-bold text-sm">
-                  {event?.end_date ? format(new Date(event.end_date), "PPP", { locale: es }) : 'N/A'}
+                  {event?.end_date ? format(toZonedWallDate(event.end_date, timeZone), "PPP", { locale: es }) : 'N/A'}
                 </span>
               </div>
               <div className="flex items-center gap-2 ml-6">
                 <Clock className="h-3.5 w-3.5 text-primary/50" />
                 <span className="font-medium text-xs text-muted-foreground">
-                  {event?.end_date ? format(new Date(event.end_date), "HH:mm") : 'N/A'}
+                  {event?.end_date ? format(toZonedWallDate(event.end_date, timeZone), "HH:mm") : 'N/A'}
                 </span>
               </div>
             </div>

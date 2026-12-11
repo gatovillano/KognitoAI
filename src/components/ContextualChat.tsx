@@ -12,6 +12,7 @@ import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { Source, SourceButton } from '@/components/SourceButton';
 import { processMessageWithCitations, collectSourcesFromMessage, getSourceIdentityKey } from '@/lib/chatUtils';
 import apiClient from '@/lib/api';
+import { getSelectedAgentEngine } from './AgentEngineSelector';
 import { toast } from 'sonner';
 
 interface Message {
@@ -263,12 +264,15 @@ export function ContextualChat({ isOpen, onClose, context, title }: ContextualCh
                 }
             ] : undefined;
 
+            const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
             await apiClient.post('/api/chat', {
                 thread_id: threadId,
                 user_message: userMsg,
                 context: enriched, // Enviar el contexto enriquecido!
                 rag_context: ragContextPayload ? JSON.stringify(ragContextPayload) : undefined,
-                account_id: user.id // Usar el ID real del usuario autenticado
+                account_id: user.id, // Usar el ID real del usuario autenticado
+                engine: activeEngine !== 'native' ? activeEngine : undefined,
+                engine_model: activeEngine !== 'native' && activeEngineModel ? activeEngineModel : undefined,
             });
         } catch (error) {
             toast.error('Error al enviar mensaje.');

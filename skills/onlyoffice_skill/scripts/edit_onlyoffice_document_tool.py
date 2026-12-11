@@ -431,18 +431,18 @@ def _parse_and_render_markdown(doc_obj, md_text: str):
                     indent_level = len(bm.group(1)) // 2
                     content = bm.group(3).strip()
                     try:
-                    p.style = 'List Bullet'
-                except Exception:
-                    pass
+                        p.style = 'List Bullet'
+                    except Exception:
+                        pass
                     p.paragraph_format.left_indent = Pt(18 * (indent_level + 1))
                     _add_inline_formatted_text(p, content, default_font="Segoe UI", default_size=Pt(10.5), default_color=RGBColor(51, 65, 85))
                 else:
                     indent_level = len(nm.group(1)) // 2
                     content = nm.group(3).strip()
                     try:
-                    p.style = 'List Number'
-                except Exception:
-                    pass
+                        p.style = 'List Number'
+                    except Exception:
+                        pass
                     p.paragraph_format.left_indent = Pt(18 * (indent_level + 1))
                     _add_inline_formatted_text(p, content, default_font="Segoe UI", default_size=Pt(10.5), default_color=RGBColor(51, 65, 85))
             continue
@@ -855,9 +855,9 @@ class EditOnlyOfficeDocumentTool(BaseTool):
                     return "❌ La acción 'append_list' requiere el campo 'list_items'."
                 for item in list_items:
                     try:
-                    doc_obj.add_paragraph(item, style="List Bullet")
-                except Exception:
-                    doc_obj.add_paragraph(f"• {item}")
+                        doc_obj.add_paragraph(item, style="List Bullet")
+                    except Exception:
+                        doc_obj.add_paragraph(f"• {item}")
                 msg = f"✅ Lista de {len(list_items)} ítems añadida a '{filename}'."
 
             elif action == "replace":

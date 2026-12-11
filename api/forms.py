@@ -305,17 +305,19 @@ async def get_form_responses(
 async def link_profile_to_form(
     form_id: uuid.UUID,
     request: ProfileLinkRequest,
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
+    current_user: Account = Depends(get_current_active_account)
 ):
     """
     Vincula un perfil de contacto a un formulario.
+    Solo el propietario del formulario puede vincular perfiles de su propia cuenta.
     """
     form = await db.get(DBForm, form_id)
-    if not form:
+    if not form or str(form.account_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="Formulario no encontrado")
 
     profile = await db.get(DBContactProfile, uuid.UUID(request.profile_id))
-    if not profile:
+    if not profile or str(profile.account_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="Perfil de contacto no encontrado")
 
     if profile not in form.contact_profiles:
@@ -328,17 +330,19 @@ async def link_profile_to_form(
 async def unlink_profile_from_form(
     form_id: uuid.UUID,
     request: ProfileLinkRequest,
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
+    current_user: Account = Depends(get_current_active_account)
 ):
     """
     Desvincula un perfil de contacto de un formulario.
+    Solo el propietario del formulario puede desvincular perfiles de su propia cuenta.
     """
     form = await db.get(DBForm, form_id)
-    if not form:
+    if not form or str(form.account_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="Formulario no encontrado")
 
     profile = await db.get(DBContactProfile, uuid.UUID(request.profile_id))
-    if not profile:
+    if not profile or str(profile.account_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="Perfil de contacto no encontrado")
 
     if profile in form.contact_profiles:
@@ -350,17 +354,19 @@ async def unlink_profile_from_form(
 @router.get("/forms/{form_id}/linked-profiles", response_model=List[ContactProfileResponse], tags=["Forms"])
 async def get_linked_profiles(
     form_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
+    current_user: Account = Depends(get_current_active_account)
 ):
     """
     Obtiene la lista de perfiles de contacto vinculados a un formulario.
+    Solo el propietario del formulario puede consultarlos.
     """
     form_result = await db.execute(
         select(DBForm).where(DBForm.id == form_id).options(selectinload(DBForm.contact_profiles))
     )
     form = form_result.scalars().first()
 
-    if not form:
+    if not form or str(form.account_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="Formulario no encontrado")
     
     # Convertir los modelos SQLAlchemy a modelos Pydantic

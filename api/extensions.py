@@ -16,6 +16,29 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/extensions", tags=["extensions"])
 
+
+async def require_admin_for_extensions(
+    account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session),
+) -> Account:
+    """Guard de administración para instalación/desinstalación de extensiones.
+
+    Instalar una extensión ejecuta DDL y registra código en runtime, por lo que
+    no puede quedar al alcance de cualquier usuario autenticado.
+    """
+    if os.getenv("ALLOW_RUNTIME_EXTENSION_INSTALL", "true").lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="La instalación de extensiones en caliente está deshabilitada.",
+        )
+    account = await db.get(Account, uuid.UUID(account_id))
+    if not account or not bool(account.is_admin):  # type: ignore[attr-defined]
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo administradores pueden instalar o desinstalar extensiones.",
+        )
+    return account
+
 # Lista estática de extensiones disponibles con sus metadatos
 AVAILABLE_EXTENSIONS = [
     {
@@ -24,14 +47,6 @@ AVAILABLE_EXTENSIONS = [
         "category": "UI / Media",
         "description": "Panel de selección colaborativa de fotos al estilo Google Photos.",
         "icon": "ImageIcon",
-        "requires_db": True
-    },
-    {
-        "id": "email_management",
-        "name": "KogniMail",
-        "category": "AI / Productivity",
-        "description": "Gestión inteligente de correos con IA, resúmenes de hilos y redacción asistida.",
-        "icon": "Mail",
         "requires_db": True
     },
     {
@@ -74,6 +89,14 @@ AVAILABLE_EXTENSIONS = [
         "description": "Suite de 6 agentes IA para Investigación de Mercado, Copywriting, Outreach, Lanzamiento, Finanzas y Customer Success.",
         "icon": "TrendingUp",
         "requires_db": True
+    },
+    {
+        "id": "kogniboard",
+        "name": "KogniBoard",
+        "category": "AI / Communication",
+        "description": "Empresa de asistentes IA con roles ejecutivos, videollamada WebRTC full-duplex y actas/tareas automáticas.",
+        "icon": "Building2",
+        "requires_db": True
     }
 ]
 
@@ -108,7 +131,8 @@ async def list_available_extensions(
 async def install_extension(
     request: ExtensionInstallRequest,
     account_id: str = Depends(get_current_account_id),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
+    _admin: Account = Depends(require_admin_for_extensions)
 ):
     ext_id = request.extension_id
     ext_meta = next((ext for ext in AVAILABLE_EXTENSIONS if ext["id"] == ext_id), None)
@@ -142,18 +166,6 @@ async def install_extension(
                     await conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS workspace_id UUID;"))
                 except Exception as db_err:
                     logger.warning(f"Error al alterar tabla albums: {db_err}")
-                await conn.run_sync(Base.metadata.create_all)
-
-        elif ext_id == "email_management":
-            try:
-                import extensions.email_management.backend.models # noqa: F401
-            except ImportError:
-                try:
-                    import api.email_management.models # noqa: F401
-                except ImportError:
-                    logger.warning("No se pudo importar el modelo de email_management")
-            
-            async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
 
         elif ext_id == "jitsi_meet":
@@ -233,6 +245,14 @@ async def install_extension(
                 except Exception as install_err:
                     logger.warning(f"No se pudo ejecutar install.py de KogniGrowth: {install_err}")
 
+        elif ext_id == "kogniboard":
+            try:
+                import extensions.kogniboard.backend.models  # noqa: F401
+            except ImportError:
+                logger.warning("No se pudo importar el modelo de kogniboard")
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+
         # 2. Registrar como instalada en la cuenta
         installed.append(ext_id)
         account.installed_extensions = installed
@@ -254,7 +274,8 @@ async def install_extension(
 async def uninstall_extension(
     request: ExtensionInstallRequest,
     account_id: str = Depends(get_current_account_id),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
+    _admin: Account = Depends(require_admin_for_extensions)
 ):
     ext_id = request.extension_id
     ext_meta = next((ext for ext in AVAILABLE_EXTENSIONS if ext["id"] == ext_id), None)

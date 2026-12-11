@@ -22,6 +22,13 @@ from langchain_core.messages import (
 )  # Importar BaseMessage y HumanMessage
 from core.config import settings
 from core.database import SessionLocal, Account, UserSecret
+from core.llm_cache import (
+    current_active_workspace_id,
+    get_active_workspace_id,
+    reset_active_workspace_id,
+    set_active_workspace_id,
+    wrap_llm_with_cache,
+)
 from core.repositories.secret_repository import SecretRepository
 from utils.url_safety import SSRFValidationError, require_safe_llm_api_base
 from contextvars import ContextVar
@@ -469,8 +476,8 @@ def get_main_llm() -> Optional[ChatLiteLLM]:  # More specific return type
     if acc_id and (acc_id, "main") in _llm_cache:
         instance, ts = _llm_cache[(acc_id, "main")]
         if time.time() - ts < _LLM_CACHE_TTL:
-            return instance
-    return _main_agent_llm_instance
+            return wrap_llm_with_cache(instance, account_id=acc_id)
+    return wrap_llm_with_cache(_main_agent_llm_instance, account_id=acc_id)
 
 
 def get_fast_llm() -> Optional[ChatLiteLLM]:  # More specific return type
@@ -480,12 +487,15 @@ def get_fast_llm() -> Optional[ChatLiteLLM]:  # More specific return type
         if (acc_id, "fast") in _llm_cache:
             instance, ts = _llm_cache[(acc_id, "fast")]
             if time.time() - ts < _LLM_CACHE_TTL:
-                return instance
+                return wrap_llm_with_cache(instance, account_id=acc_id)
         if (acc_id, "main") in _llm_cache:
             instance, ts = _llm_cache[(acc_id, "main")]
             if time.time() - ts < _LLM_CACHE_TTL:
-                return instance
-    return _fast_task_llm_instance or _main_agent_llm_instance
+                return wrap_llm_with_cache(instance, account_id=acc_id)
+    return wrap_llm_with_cache(
+        _fast_task_llm_instance or _main_agent_llm_instance,
+        account_id=acc_id,
+    )
 
 
 def get_vision_llm() -> Optional[ChatLiteLLM]:
@@ -495,12 +505,15 @@ def get_vision_llm() -> Optional[ChatLiteLLM]:
         if (acc_id, "vision") in _llm_cache:
             instance, ts = _llm_cache[(acc_id, "vision")]
             if time.time() - ts < _LLM_CACHE_TTL:
-                return instance
+                return wrap_llm_with_cache(instance, account_id=acc_id)
         if (acc_id, "main") in _llm_cache:
             instance, ts = _llm_cache[(acc_id, "main")]
             if time.time() - ts < _LLM_CACHE_TTL:
-                return instance
-    return _vision_llm_instance or _main_agent_llm_instance
+                return wrap_llm_with_cache(instance, account_id=acc_id)
+    return wrap_llm_with_cache(
+        _vision_llm_instance or _main_agent_llm_instance,
+        account_id=acc_id,
+    )
 
 
 def _get_llm_signature(
@@ -723,11 +736,16 @@ async def get_llm_for_user(
             account_uuid = None
 
     # Check cache first to avoid repeated DB queries (solo si no es dynamic override)
+    cache_account_id = (
+        str(account_uuid or eff_account_id)
+        if (account_uuid or (eff_account_id and eff_account_id != "api_user"))
+        else None
+    )
     cache_key = (str(account_uuid or eff_account_id or "default_client"), purpose)
     if not account and cache_key in _llm_cache:
         instance, ts = _llm_cache[cache_key]
         if time.time() - ts < _LLM_CACHE_TTL:
-            return instance
+            return wrap_llm_with_cache(instance, account_id=cache_account_id)
         else:
             del _llm_cache[cache_key]
 
@@ -923,8 +941,9 @@ async def get_llm_for_user(
                 )
                 admin_llm = _get_global_llm_for_purpose(purpose)
                 if admin_llm:
-                    _llm_cache[cache_key] = (admin_llm, time.time())
-                    return admin_llm
+                    wrapped_admin = wrap_llm_with_cache(admin_llm, account_id=cache_account_id)
+                    _llm_cache[cache_key] = (wrapped_admin, time.time())
+                    return wrapped_admin
 
             # 3. Construir instancia personalizada
             llm_kwargs = {
@@ -1019,12 +1038,15 @@ async def get_llm_for_user(
                     f"☁️ Ollama Cloud (Direct): model={actual_model}, base={api_base_str}"
                 )
 
-                llm_instance = OllamaDirectChatModel(
-                    model_name=actual_model,
-                    base_url=api_base_str,
-                    fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
-                    api_key=api_key,
-                    timeout=settings.llm_request_timeout,
+                llm_instance = wrap_llm_with_cache(
+                    OllamaDirectChatModel(
+                        model_name=actual_model,
+                        base_url=api_base_str,
+                        fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                        api_key=api_key,
+                        timeout=settings.llm_request_timeout,
+                    ),
+                    account_id=cache_account_id,
                 )
                 _llm_cache[cache_key] = (llm_instance, time.time())
                 return llm_instance
@@ -1043,11 +1065,14 @@ async def get_llm_for_user(
                     f"☁️ Ollama Local (Direct): model={actual_model}, base={api_base_str}"
                 )
 
-                llm_instance = OllamaDirectChatModel(
-                    model_name=actual_model,
-                    base_url=api_base_str,
-                    fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
-                    timeout=settings.llm_request_timeout,
+                llm_instance = wrap_llm_with_cache(
+                    OllamaDirectChatModel(
+                        model_name=actual_model,
+                        base_url=api_base_str,
+                        fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                        timeout=settings.llm_request_timeout,
+                    ),
+                    account_id=cache_account_id,
                 )
                 _llm_cache[cache_key] = (llm_instance, time.time())
                 return llm_instance
@@ -1060,10 +1085,13 @@ async def get_llm_for_user(
                     f"🛸 Google Antigravity (Direct): model={actual_model}"
                 )
 
-                llm_instance = AntigravityChatModel(
-                    model_name=actual_model,
-                    temperature=account.llm_temperature if account and hasattr(account, "llm_temperature") else None,
-                    timeout=settings.llm_request_timeout,
+                llm_instance = wrap_llm_with_cache(
+                    AntigravityChatModel(
+                        model_name=actual_model,
+                        temperature=account.llm_temperature if account and hasattr(account, "llm_temperature") else None,
+                        timeout=settings.llm_request_timeout,
+                    ),
+                    account_id=cache_account_id,
                 )
                 _llm_cache[cache_key] = (llm_instance, time.time())
                 return llm_instance
@@ -1193,6 +1221,7 @@ async def get_llm_for_user(
             llm_instance = ChatLiteLLM(**llm_kwargs)
             if "custom_llm_provider" in llm_kwargs:
                 llm_instance.custom_llm_provider = llm_kwargs["custom_llm_provider"]
+            llm_instance = wrap_llm_with_cache(llm_instance, account_id=cache_account_id)
             # Cache the instance for future calls
             _llm_cache[cache_key] = (llm_instance, time.time())
             return llm_instance
@@ -1331,7 +1360,8 @@ async def _invoke_llm_cached(
             "El prompt debe ser una cadena o una lista de objetos BaseMessage."
         )
 
-    return await llm.ainvoke(messages)
+    cached_llm = wrap_llm_with_cache(llm)
+    return await cached_llm.ainvoke(messages)
 
 
 async def initialize_llms():

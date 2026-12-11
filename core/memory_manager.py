@@ -1107,6 +1107,7 @@ async def add_memory_to_vector_db(
             "scope": "personal",
             "topic": final_topic,
             "category": final_category,
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         if workspace_id:
             metadata["workspace_id"] = str(workspace_id)

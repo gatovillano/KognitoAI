@@ -85,7 +85,7 @@ async def run_skill(
     logger.info(f"Solicitud de ejecución de habilidad: {tool_name} por usuario {current_user.get('user_id')}")
 
     try:
-        skill_manager = SkillManager()
+        skill_manager = get_skill_manager()
         
         # Cargar las habilidades disponibles para el contexto actual
         loaded_skills = await skill_manager.load_skills(

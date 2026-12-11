@@ -14,10 +14,40 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Kognito AI",
-  description: "Plataforma de IA para productividad y colaboración",
+  metadataBase: new URL("https://kognitoai.cloud"),
+  title: "Kognito A.I. — Tu Exocerebro Digital, con cita verificable",
+  description:
+    "Tu Exocerebro Digital en navegador con memoria en 3 capas. Reúne documentos, notas y agenda con cita verificable al archivo. Prueba la Beta gratuita en kognitoai.cloud/beta.",
   icons: {
-    icon: "/logo-simple.png",
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon-32x32.png", sizes: "32x32", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  openGraph: {
+    type: "website",
+    locale: "es_CL",
+    url: "https://kognitoai.cloud/",
+    siteName: "Kognito A.I.",
+    title: "Kognito A.I. — Tu Exocerebro Digital, con cita verificable",
+    description:
+      "Tu Exocerebro Digital en navegador con memoria en 3 capas. Reúne documentos, notas y agenda con cita verificable al archivo. Prueba la Beta gratuita en kognitoai.cloud/beta.",
+    images: [
+      {
+        url: "/og/kognito-og-1200x630.png",
+        width: 1200,
+        height: 630,
+        alt: "Kognito A.I. — Tu Exocerebro Digital, con cita verificable",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Kognito A.I. — Tu Exocerebro Digital, con cita verificable",
+    description:
+      "Tu Exocerebro Digital en navegador con memoria en 3 capas. Reúne documentos, notas y agenda con cita verificable al archivo. Prueba la Beta gratuita en kognitoai.cloud/beta.",
+    images: ["/og/kognito-og-1200x630.png"],
   },
 };
 

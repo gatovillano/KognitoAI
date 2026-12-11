@@ -21,6 +21,7 @@ class UserSettingsResponse(BaseModel):
     notifications_email: bool
     notifications_push: bool
     language: str
+    timezone: Optional[str] = "UTC"
     privacy_data_sharing: bool
     # Campos de LLM
     llm_provider: Optional[str]
@@ -88,6 +89,7 @@ class UserSettingsUpdateRequest(BaseModel):
     notifications_email: Optional[bool] = None
     notifications_push: Optional[bool] = None
     language: Optional[str] = None
+    timezone: Optional[str] = None
     privacy_data_sharing: Optional[bool] = None
     # Campos de LLM
     llm_provider: Optional[str] = None

@@ -71,6 +71,8 @@ class SafeAutoMockFinder(MetaPathFinder):
             # Image.open with a MagicMock and any image assertion would pass
             # vacuously (or fail confusingly).
             "PIL",
+            # redis must stay real so llm_cache integration tests talk to kognito_redis
+            "redis",
         )
         if any(fullname == p or fullname.startswith(p + ".") or fullname.startswith("test") for p in allowed_prefixes):
             return None

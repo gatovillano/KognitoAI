@@ -17,7 +17,14 @@ from core.config import settings
 config = context.config
 
 # Use synchronous driver for Alembic (not asyncpg)
-config.set_main_option("sqlalchemy.url", "postgresql+psycopg://postgres:postgres@localhost:5432/kognito_db")
+_db_url = os.environ.get("DATABASE_URL", "")
+if not _db_url:
+    raise RuntimeError(
+        "DATABASE_URL no definida: Alembic requiere la URL de conexión por entorno (sin credenciales por defecto)."
+    )
+if _db_url.startswith("postgresql://"):
+    _db_url = "postgresql+psycopg://" + _db_url[len("postgresql://"):]
+config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

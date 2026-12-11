@@ -7,18 +7,18 @@ services:
     container_name: kognito_db
     restart: always
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-kognito_db}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER requerida}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB requerida}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     command: postgres -c synchronous_commit=off -c checkpoint_timeout=30min -c checkpoint_completion_target=0.9
     volumes:
       - /home/gato/kognito-db-data:/var/lib/postgresql/data
     networks:
       - kognito_network
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-kognito_db}" ]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER requerida} -d ${POSTGRES_DB:?POSTGRES_DB requerida}" ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -48,8 +48,8 @@ services:
     container_name: kognito_neo4j
     restart: unless-stopped
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
@@ -116,8 +116,9 @@ services:
     image: redis:7.0-alpine
     container_name: kognito_redis
     restart: always
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     networks:
       - kognito_network
 
@@ -150,7 +151,7 @@ services:
     container_name: kokoro-tts
     restart: always
     ports:
-      - "8011:8011"
+      - "127.0.0.1:8011:8011"
     networks:
       - kognito_network
     healthcheck:
@@ -165,7 +166,7 @@ services:
     container_name: prometheus
     restart: always
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
@@ -180,9 +181,9 @@ services:
     container_name: grafana
     restart: always
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD requerida}
     volumes:
       - ./monitoring/grafana:/etc/grafana/provisioning
       - grafana_data:/var/lib/grafana
@@ -195,9 +196,9 @@ services:
     container_name: postgres_exporter
     restart: always
     ports:
-      - "9187:9187"
+      - "127.0.0.1:9187:9187"
     environment:
-      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-kognito_db}?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER:?POSTGRES_USER requerida}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}@db:5432/${POSTGRES_DB:?POSTGRES_DB requerida}?sslmode=disable"
     depends_on:
       db:
         condition: service_healthy
@@ -209,7 +210,7 @@ services:
     container_name: redis_exporter
     restart: always
     ports:
-      - "9121:9121"
+      - "127.0.0.1:9121:9121"
     environment:
       REDIS_ADDR: "redis://redis:6379"
     depends_on:
@@ -245,10 +246,10 @@ services:
     container_name: kognito_onlyoffice
     restart: always
     ports:
-      - "8081:80"
+      - "127.0.0.1:8081:80"
     environment:
       - JWT_ENABLED=${ONLYOFFICE_JWT_ENABLED:-true}
-      - JWT_SECRET=${ONLYOFFICE_JWT_SECRET:-sQc6rBGkZOdi9PxKlPOKCiYvCq1TvC4L}
+      - JWT_SECRET=${ONLYOFFICE_JWT_SECRET:?ONLYOFFICE_JWT_SECRET requerida}
       - JWT_HEADER=Authorization
       - JWT_IN_BODY=true
     volumes:

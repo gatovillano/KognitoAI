@@ -11,16 +11,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from 'sonner';
 import { useUserSettings } from '@/contexts/UserSettingsContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { EmailSettingsModal } from '@/components/EmailSettingsModal';
 import apiClient from '@/lib/api'; // Importar apiClient
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Plus, Edit, Trash2, Eye, Calendar, User, Sparkles, Brain, Zap, Image as ImageIcon, Wrench, Puzzle, Info, RefreshCw, Globe, Github, Slack, ShieldCheck, Menu, X, Server, Mail, Video, Bug, FlaskConical } from 'lucide-react';
+import { Plus, Edit, Trash2, Eye, Calendar, User, Sparkles, Brain, Zap, Image as ImageIcon, Wrench, Puzzle, Info, RefreshCw, Globe, Github, Slack, ShieldCheck, Menu, X, Server, Mail, Video, Bug, FlaskConical, Terminal, Clock } from 'lucide-react';
+import { detectBrowserTimeZone, getTimeZoneOptions } from '@/lib/timezone';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MCPSettings } from '@/components/settings/MCPSettings';
 import { BetaFeedbackSettings } from '@/components/settings/BetaFeedbackSettings';
+import { CliInstallerSettings } from '@/components/settings/CliInstallerSettings';
 
 interface Memory {
   id: string;
@@ -460,7 +461,6 @@ const ExtensionsSettings: React.FC = () => {
             {/* Gradient accent top line */}
             <div className={`h-1.5 w-full bg-gradient-to-r ${
               ext.id === 'gallery_selection_panel' ? 'from-pink-500 via-rose-500 to-amber-500' :
-              ext.id === 'email_management' ? 'from-violet-500 via-purple-500 to-pink-500' :
               ext.id === 'jitsi_meet' ? 'from-cyan-500 via-blue-500 to-indigo-500' :
               ext.id === 'fediverso' ? 'from-emerald-500 via-teal-500 to-cyan-500' :
               ext.id === 'anthropological_research' ? 'from-indigo-500 via-violet-500 to-purple-600' :
@@ -1819,6 +1819,7 @@ const SETTINGS_MENU = [
   { id: 'sync', label: 'Sincronización', icon: RefreshCw },
   { id: 'extensions', label: 'Tienda de Extensiones', icon: Puzzle },
   { id: 'integrations', label: 'Integraciones', icon: Puzzle },
+  { id: 'cli', label: 'Terminal CLI (kai)', icon: Terminal },
   { id: 'beta-feedback', label: 'Beta Tester / Feedback', icon: Bug },
 ];
 
@@ -1826,6 +1827,14 @@ const SettingsPage: React.FC = () => {
   const { settings, loading, error, getSettings, updateSettings } = useUserSettings();
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('personal-data');
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    if (tabParam && SETTINGS_MENU.some(item => item.id === tabParam)) {
+      setActiveTab(tabParam);
+    }
+  }, []);
   const [isEmailSettingsOpen, setIsEmailSettingsOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [localSettings, setLocalSettings] = useState(settings);
@@ -2170,6 +2179,7 @@ const SettingsPage: React.FC = () => {
         notifications_email: localSettings.notifications_email,
         notifications_push: localSettings.notifications_push,
         language: localSettings.language,
+        timezone: localSettings.timezone || 'UTC',
         privacy_data_sharing: localSettings.privacy_data_sharing,
       });
       toast.success('Módulos y preferencias actualizados exitosamente.');
@@ -2347,6 +2357,7 @@ const SettingsPage: React.FC = () => {
           <TabsTrigger value="email">Correo Electrónico</TabsTrigger>
           <TabsTrigger value="extensions">Tienda de Extensiones</TabsTrigger>
           <TabsTrigger value="integrations">Integraciones</TabsTrigger>
+          <TabsTrigger value="cli">Terminal CLI (kai)</TabsTrigger>
           <TabsTrigger value="beta-feedback">Beta Feedback</TabsTrigger>
         </TabsList>
         <TabsContent value="personal-data">
@@ -2580,6 +2591,47 @@ const SettingsPage: React.FC = () => {
                   </SelectContent>
                 </Select>
               </div>
+              <div className="grid w-full max-w-lg items-center gap-1.5">
+                <Label htmlFor="timezone" className="flex items-center gap-1.5">
+                  <Clock className="h-4 w-4 text-muted-foreground" />
+                  Zona Horaria
+                </Label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Select
+                    value={localSettings.timezone || 'UTC'}
+                    onValueChange={(value) => handleSelectChange('timezone', value)}
+                    disabled={loading}
+                  >
+                    <SelectTrigger id="timezone" className="w-full sm:w-[340px]">
+                      <SelectValue placeholder="Selecciona una zona horaria" />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {getTimeZoneOptions([localSettings.timezone, detectBrowserTimeZone()]).map((tz) => (
+                        <SelectItem key={tz.value} value={tz.value}>
+                          {tz.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-10 shrink-0"
+                    disabled={loading}
+                    onClick={() => {
+                      const detected = detectBrowserTimeZone();
+                      handleSelectChange('timezone', detected);
+                      toast.info(`Zona horaria detectada: ${detected}`);
+                    }}
+                  >
+                    Detectar actual
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Se utiliza para el calendario de la agenda, recordatorios y programación de eventos.
+                </p>
+              </div>
               <div className="flex items-center space-x-2">
                 <Switch
                   id="privacy_data_sharing"
@@ -2713,6 +2765,9 @@ const SettingsPage: React.FC = () => {
         </TabsContent>
         <TabsContent value="mcp">
           <MCPSettings />
+        </TabsContent>
+        <TabsContent value="cli">
+          <CliInstallerSettings />
         </TabsContent>
         <TabsContent value="beta-feedback">
           <BetaFeedbackSettings />

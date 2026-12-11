@@ -256,6 +256,14 @@ async def _update_event_attendees(
         if to_remove_external_attendees:
             await remove_attendees_from_event(current_account_id, event.id, external_attendees=to_remove_external_attendees)
 
+def _resolve_user_tz(account: Optional[Account]):
+    tz_name = account.timezone if account and account.timezone else "UTC"
+    try:
+        return pytz.timezone(tz_name)
+    except pytz.UnknownTimeZoneError:
+        return pytz.utc
+
+
 @router.put("/agenda/events/{event_id}", summary="Actualizar un evento")
 async def update_event_endpoint(
     event_id: int,
@@ -296,10 +304,7 @@ async def update_event_endpoint(
         # Manejar la actualización de la fecha y hora de inicio
         if ('event_date' in update_data and update_data['event_date']) or ('event_time' in update_data and update_data['event_time']):
             account = await session.get(Account, uuid.UUID(current_account_id))
-            if not account or not account.timezone:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No se pudo determinar la zona horaria del usuario.")
-            
-            user_tz = pytz.timezone(account.timezone)
+            user_tz = _resolve_user_tz(account)
             
             # Obtener la fecha/hora local actual del evento para usarla como base
             current_local_datetime = event.event_datetime_utc.astimezone(user_tz)
@@ -331,7 +336,7 @@ async def update_event_endpoint(
                 del update_data['event_time']
         elif 'event_datetime' in update_data: # Mantener compatibilidad si se envía event_datetime (ej. desde el agente)
             account = await session.get(Account, uuid.UUID(current_account_id))
-            user_tz = pytz.timezone(account.timezone)
+            user_tz = _resolve_user_tz(account)
             date_settings = {
                 'TO_TIMEZONE': 'UTC', 
                 'RETURN_AS_TIMEZONE_AWARE': True, 
@@ -350,10 +355,7 @@ async def update_event_endpoint(
         # Manejar la actualización de la fecha y hora de finalización
         if 'end_date' in update_data or 'end_time' in update_data:
             account = await session.get(Account, uuid.UUID(current_account_id))
-            if not account or not account.timezone:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No se pudo determinar la zona horaria del usuario.")
-            
-            user_tz = pytz.timezone(account.timezone)
+            user_tz = _resolve_user_tz(account)
             
             # Obtener los nuevos valores, convirtiendo cadenas vacías a None
             new_end_date_str = update_data.get('end_date')
@@ -368,10 +370,11 @@ async def update_event_endpoint(
             if new_end_date_str is None and new_end_time_str is None:
                 event.end_date = None
             else:
-                # Usar los nuevos valores si se proporcionan, de lo contrario, mantener los actuales del evento
+                # Usar los nuevos valores si se proporcionan, de lo contrario, mantener los actuales del evento en la zona horaria del usuario
                 # Si event.end_date es None, strftime fallará, así que manejamos eso.
-                current_end_date_str = event.end_date.strftime('%Y-%m-%d') if event.end_date else None
-                current_end_time_str = event.end_date.strftime('%H:%M') if event.end_date else None
+                current_end_local = event.end_date.astimezone(user_tz) if event.end_date else None
+                current_end_date_str = current_end_local.strftime('%Y-%m-%d') if current_end_local else None
+                current_end_time_str = current_end_local.strftime('%H:%M') if current_end_local else None
 
                 final_end_date_str = new_end_date_str if new_end_date_str is not None else current_end_date_str
                 final_end_time_str = new_end_time_str if new_end_time_str is not None else current_end_time_str

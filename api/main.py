@@ -54,6 +54,7 @@ from api.note_search import router as note_search_router # Importar el router de
 from api.tables import router as tables_router
 from api.extensions import router as extensions_router # Importar router de la tienda de extensiones
 from api.feedback import router as feedback_router # Importar router de beta feedback
+from api.cli_installer import router as cli_installer_router # Instalador curl del CLI kai
 from core.config import settings
 from core.database import create_tables, Account
 from core.llm_manager import initialize_llms
@@ -183,7 +184,7 @@ app.add_middleware(
 
 from api.galleries import router as galleries_router, MEDIA_ROOT, THUMBNAIL_ROOT
 from api.gallery_selection_panel.router import router as gallery_selection_extension_router
-from api.email_management.router import router as email_extension_router
+from api.email_management.router import router as email_native_router
 
 app.mount("/media", StaticFiles(directory=MEDIA_ROOT), name="media")
 
@@ -231,6 +232,11 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """Se ejecuta al apagar el servidor."""
+    try:
+        from core.agent_engines import shutdown_acp_pool
+        await shutdown_acp_pool()
+    except Exception as e:
+        logger.warning(f"Error cerrando procesos ACP en shutdown: {e}")
     await ws_shutdown()
     tool_scheduler.shutdown() # Detener el scheduler de APScheduler
 
@@ -426,6 +432,8 @@ app.include_router(scheduled_tools_router, prefix="/api", tags=["scheduled-tools
 app.include_router(tasks_router, prefix="/api", tags=["tasks"]) # Incluir el router de tasks
 app.include_router(caldav_router, prefix="/api", tags=["caldav"]) # Incluir el router de caldav
 app.include_router(llm_router, prefix="/api", tags=["llm"]) # Incluir el router de llm
+from api.agent_engines import router as agent_engines_router
+app.include_router(agent_engines_router, prefix="/api/agent-engines", tags=["agent-engines"])
 app.include_router(admin_llm_router, prefix="/api", tags=["admin-llm"])
 app.include_router(admin_pipeline_router, prefix="/api", tags=["admin-pipeline"])
 app.include_router(knowledge_graph_router, prefix="/api/knowledge-graph", tags=["knowledge-graph"])
@@ -435,7 +443,9 @@ app.include_router(galleries_router, prefix="/api/galleries", tags=["galleries"]
 app.include_router(gallery_selection_extension_router)
 if jitsi_meet_router is not None:
     app.include_router(jitsi_meet_router)
-app.include_router(email_extension_router)
+# Módulo nativo de Correo (KogniMail): debe montarse antes de api.email (email_router)
+# para mantener precedencia en POST /api/email/send usado por EmailComposeModal.tsx
+app.include_router(email_native_router)
 app.include_router(forms_router, prefix="/api", tags=["forms"])
 app.include_router(collections_router, prefix="/api", tags=["collections"])
 app.include_router(universal_search_router, prefix="/api", tags=["universal-search"])
@@ -462,6 +472,7 @@ from skills.media_and_generation_skill.scripts.html_generator_tool import HTMLGe
 from utils.security import get_current_account_id # Importar get_current_account_id
 
 app.include_router(terminal_router, tags=["terminal"])  # PTY terminal interactiva (WS)
+app.include_router(cli_installer_router, tags=["cli-installer"])  # Instalador curl del CLI kai
 app.include_router(skills_router, prefix="/api/skills", tags=["skills"])
 app.include_router(skills_router, prefix="/api/tools", tags=["skills"]) # Alias para retrocompatibilidad
 if onlyoffice_router:
@@ -499,6 +510,13 @@ try:
     app.include_router(growth_router)
 except Exception as e:
     logger.warning(f"No se pudo cargar el router de growth: {e}")
+
+# Extension KogniBoard
+try:
+    from extensions.kogniboard.backend.router import router as kogniboard_router
+    app.include_router(kogniboard_router)
+except Exception as e:
+    logger.warning(f"No se pudo cargar el router de kogniboard: {e}")
 
 
 

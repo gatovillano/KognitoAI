@@ -27,6 +27,8 @@ export interface TaskResponse {
   updated_at: string;
   account_id: string;
   workspace_id?: string;
+  workspace_name?: string;
+  workspace_color?: string;
   linked_profiles?: any[];
   start_date?: string;
   status?: string;

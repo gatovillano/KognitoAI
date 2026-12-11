@@ -14,6 +14,7 @@ interface UserSettings {
   notifications_email: boolean;
   notifications_push: boolean;
   language: string;
+  timezone: string;
   privacy_data_sharing: boolean;
   // Campos de LLM
   llm_provider: string;

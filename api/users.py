@@ -5,6 +5,7 @@ import logging
 import uuid
 from typing import List, Optional, AsyncGenerator
 from datetime import datetime, timezone
+import pytz
 
 from fastapi import APIRouter, HTTPException, Depends, status, Query, Body
 from pydantic import BaseModel, EmailStr
@@ -197,7 +198,7 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
 
     installed_exts = list(account.installed_extensions or [])
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for ext_name in ["kognito_chat", "fediverso", "email_management", "jitsi_meet", "gallery_selection_panel"]:
+    for ext_name in ["kognito_chat", "fediverso", "jitsi_meet", "gallery_selection_panel"]:
         if ext_name not in installed_exts:
             ext_path = os.path.join(project_root, "extensions", ext_name)
             if os.path.exists(ext_path):
@@ -217,6 +218,7 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
         notifications_email=account.notifications_email,
         notifications_push=account.notifications_push,
         language=account.language,
+        timezone=account.timezone or "UTC",
         privacy_data_sharing=account.privacy_data_sharing,
         llm_provider=account.llm_provider,
         llm_model=account.llm_model,
@@ -275,6 +277,20 @@ async def update_user_settings(
 
     update_data = settings_update.dict(exclude_unset=True)
     email_password_secret = update_data.pop("email_password_secret", None)
+
+    if "timezone" in update_data and update_data["timezone"] is not None:
+        tz_value = str(update_data["timezone"]).strip()
+        if not tz_value:
+            update_data["timezone"] = "UTC"
+        else:
+            try:
+                pytz.timezone(tz_value)
+                update_data["timezone"] = tz_value
+            except pytz.UnknownTimeZoneError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Zona horaria inválida: {tz_value}"
+                )
 
     if update_data.get("llm_api_base"):
         provider = (
@@ -395,7 +411,7 @@ async def update_user_settings(
 
     installed_exts = list(account.installed_extensions or [])
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for ext_name in ["kognito_chat", "kognichat", "fediverso", "email_management", "jitsi_meet", "gallery_selection_panel"]:
+    for ext_name in ["kognito_chat", "kognichat", "fediverso", "jitsi_meet", "gallery_selection_panel"]:
         if ext_name not in installed_exts:
             ext_path = os.path.join(project_root, "extensions", ext_name)
             if os.path.exists(ext_path):
@@ -415,6 +431,7 @@ async def update_user_settings(
         notifications_email=account.notifications_email,
         notifications_push=account.notifications_push,
         language=account.language,
+        timezone=account.timezone or "UTC",
         privacy_data_sharing=account.privacy_data_sharing,
         llm_provider=account.llm_provider,
         llm_model=account.llm_model,

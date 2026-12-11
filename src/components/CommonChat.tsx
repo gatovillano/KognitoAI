@@ -13,6 +13,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { ArrowLeft, ArrowDown, FolderKanban, Bot, BrainCircuit, Search, X, Folder, File as FileIcon, Share2, Zap, ArrowUpRight } from 'lucide-react';
 import { ChatMessage } from '@/components/ChatMessage';
 import ChatInputBar from '@/components/ChatInputBar';
+import { getSelectedAgentEngine } from '@/components/AgentEngineSelector';
 import { stripMarkdown } from '@/lib/chatUtils';
 import { BackgroundTaskIndicator } from '@/components/BackgroundTaskIndicator';
 import { useWebSocketContext } from '@/contexts/WebSocketContext';
@@ -385,6 +386,9 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const newMessageRef = useRef(newMessage);
   useEffect(() => { newMessageRef.current = newMessage; }, [newMessage]);
 
+  const isRespondingRef = useRef(isResponding);
+  useEffect(() => { isRespondingRef.current = isResponding; }, [isResponding]);
+
   // Other refs
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -472,6 +476,7 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
       // Mover los side-effects fuera del updater de setMessages
       switch (type) {
         case 'stream_start':
+          isRespondingRef.current = true;
           setIsResponding(true);
           setIsThinking(true);
           break;
@@ -480,6 +485,7 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
           setIsThinking(false);
           break;
         case 'stream_end':
+          isRespondingRef.current = false;
           setIsResponding(false);
           setIsThinking(false);
           setToolName(undefined);
@@ -610,6 +616,7 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
           break;
         }
         case 'error': {
+          isRespondingRef.current = false;
           setIsResponding(false);
           setIsThinking(false);
           setToolName(undefined);
@@ -967,26 +974,46 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         return;
       }
 
+      if (isRespondingRef.current) {
+        return;
+      }
+
+      const imagesToSend = uploadedImages;
+
       if (!threadId) {
+        isRespondingRef.current = true;
         setIsResponding(true);
         let newThreadId = '';
         try {
           const threadResponse = await apiClient.post('/api/threads', { workspace_id: workspaceId });
           newThreadId = threadResponse.data.id;
 
+          const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
           const formData = new FormData();
           formData.append('thread_id', newThreadId);
           formData.append('account_id', user.id);
           formData.append('user_message', messageToProcess || '');
+          if (activeEngine && activeEngine !== 'native') {
+            formData.append('engine', activeEngine);
+            if (activeEngineModel) {
+              formData.append('engine_model', activeEngineModel);
+            }
+          }
           if (selectedContext.length > 0) {
             formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
           }
-          if (uploadedImages.length > 0) {
-            uploadedImages.forEach(image => {
+          if (imagesToSend.length > 0) {
+            imagesToSend.forEach(image => {
               formData.append('images_base64', image.base64);
             });
           }
           await apiClient.post('/api/chat-form', formData); // CORRECTED ENDPOINT
+
+          setNewMessage('');
+          if (imagesToSend.length > 0) {
+            imagesToSend.forEach(img => URL.revokeObjectURL(img.preview));
+            setUploadedImages([]);
+          }
 
           const newSearchParams = new URLSearchParams();
           if (selectedContext.length > 0) {
@@ -998,22 +1025,17 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
           } else {
             router.replace(`/chat/${newThreadId}?${newSearchParams.toString()}`);
           }
+          isRespondingRef.current = false;
+          setIsResponding(false);
+          return;
         } catch (error) {
           console.error('Error creando nuevo hilo de chat o enviando mensaje inicial:', error);
-          console.error('Error creating chat thread:', error);
+          isRespondingRef.current = false;
+          setIsResponding(false);
+          setIsThinking(false);
           toast.error('Error al crear la conversación');
           return;
         }
-      }
-
-      if (isResponding) {
-        return;
-      }
-
-      if (!threadId) {
-        console.error("No threadId available to send message");
-        toast.error("Error: No hay una conversación activa.");
-        return;
       }
 
       // Reiniciar estado de investigación cuando el usuario envía un nuevo mensaje explícito
@@ -1022,7 +1044,8 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         localStorage.removeItem('deep_research_active_' + threadIdRef.current);
       }
 
-      if (uploadedImages.length === 0) {
+      isRespondingRef.current = true;
+      if (imagesToSend.length === 0) {
         setIsResponding(true);
         setIsThinking(true);
       } else {
@@ -1055,26 +1078,33 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         sender: 'user',
         created_at: new Date().toISOString(),
         ragContext: selectedContext.length > 0 ? selectedContext : undefined,
-        images_base64: uploadedImages.map(img => img.base64),
+        images_base64: imagesToSend.map(img => img.base64),
       };
       setMessages((prev) => [...prev, userMessage]);
       setNewMessage('');
-      if (uploadedImages.length > 0) {
-        uploadedImages.forEach(img => URL.revokeObjectURL(img.preview));
+      if (imagesToSend.length > 0) {
+        imagesToSend.forEach(img => URL.revokeObjectURL(img.preview));
         setUploadedImages([]);
       }
       setTimeout(() => scrollToBottom('smooth'), 50);
 
       try {
+        const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
         const formData = new FormData();
         formData.append('thread_id', threadId || '');
         formData.append('account_id', user.id);
         formData.append('user_message', messageToProcess || '');
+        if (activeEngine && activeEngine !== 'native') {
+          formData.append('engine', activeEngine);
+          if (activeEngineModel) {
+            formData.append('engine_model', activeEngineModel);
+          }
+        }
         if (selectedContext.length > 0) {
           formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
         }
-        if (uploadedImages.length > 0) {
-          uploadedImages.forEach(image => {
+        if (imagesToSend.length > 0) {
+          imagesToSend.forEach(image => {
             formData.append('images_base64', image.base64);
           });
         }
@@ -1090,6 +1120,9 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
 
       } catch (error: any) {
         console.error('Error sending message:', error);
+        isRespondingRef.current = false;
+        setIsResponding(false);
+        setIsThinking(false);
         setMessages((prev) => [...prev, { text: 'Lo siento, ocurrió un error.', sender: 'ai', created_at: new Date().toISOString() }]);
       }
     },
@@ -1266,10 +1299,17 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
     try {
       setIsResponding(true);
 
+      const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
       const formData = new FormData();
       formData.append('thread_id', threadId || '');
       formData.append('account_id', user?.id || '');
       formData.append('user_message', text || '');
+      if (activeEngine && activeEngine !== 'native') {
+        formData.append('engine', activeEngine);
+        if (activeEngineModel) {
+          formData.append('engine_model', activeEngineModel);
+        }
+      }
       if (selectedContext.length > 0) {
         formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
       }
@@ -1527,13 +1567,16 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const handlePaste = useCallback(() => { }, []);
 
   const handleStopResponding = useCallback(async () => {
-    if (!currentTaskId) return;
     try {
-      await apiClient.post(`/api/tasks/${currentTaskId}/cancel`);
+      if (currentTaskId) {
+        await apiClient.post(`/api/tasks/${currentTaskId}/cancel`);
+      }
     } catch (error) {
       console.error('Error cancelling task:', error);
     } finally {
+      isRespondingRef.current = false;
       setIsResponding(false);
+      setIsThinking(false);
       setCurrentTaskId(null);
       currentTaskIdRef.current = null;
     }

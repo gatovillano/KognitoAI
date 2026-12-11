@@ -71,7 +71,8 @@ class QueryMemoryGraphTool(BaseTool):
     )
     args_schema: Type[BaseModel] = QueryMemoryGraphInput
     account_id: str = Field(..., description="El ID de cuenta del usuario, inyectado automáticamente.")
-    
+    workspace_id: Optional[str] = Field(None, description="Workspace asociado, inyectado automáticamente.")
+
     _graph_integration: Optional[GraphIntegration] = None
 
     def __init__(self, **data):
@@ -103,9 +104,16 @@ class QueryMemoryGraphTool(BaseTool):
         if not query or not str(query).strip():
             query = "conceptos clave y memorias recientes"
 
-        logger.info(f"🧠 Consultando el grafo de memorias para la cuenta {account_id_value} con la consulta: '{query}'")
-        
-        dataset_name = f"agent_memories_{account_id_value.replace('-', '_')}"
+        workspace_id_value = str(self.workspace_id).strip() if self.workspace_id else None
+        if workspace_id_value == "None":
+            workspace_id_value = None
+
+        logger.info(
+            f"🧠 Consultando el grafo de memorias para la cuenta {account_id_value} "
+            f"(workspace={workspace_id_value or 'global'}) con la consulta: '{query}'"
+        )
+
+        dataset_name = "Agent Memories"
 
         try:
             # Usar el método de búsqueda de la integración de grafos
@@ -113,7 +121,8 @@ class QueryMemoryGraphTool(BaseTool):
                 query=query,
                 dataset_name=dataset_name,
                 return_type="summary", # Pedir un resumen en lenguaje natural
-                account_id=account_id_value  # Pasar explícitamente el account_id
+                account_id=account_id_value,  # Pasar explícitamente el account_id
+                workspace_id=workspace_id_value,
             )
             
             if not search_result or not search_result.get('results'):

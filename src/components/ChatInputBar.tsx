@@ -9,6 +9,7 @@ import { ArrowUp, X, Paperclip, Loader2, Mic, Square, BookMarked, FlaskConical, 
 import { MoreActionsMenu } from './MoreActionsMenu';
 import ContextSelectorDialog from './ContextSelectorDialog';
 import { LLMSelectorMenu } from './LLMSelectorMenu';
+import { AgentEngineSelector } from './AgentEngineSelector';
 import { useAuth } from '@/contexts/AuthContext';
 import { SelectedContextItem } from '@/types/context';
 
@@ -868,6 +869,7 @@ const ChatInputBarComponent: React.FC<ChatInputBarProps> = ({
                 >
                   <FlaskConical className="h-4 w-4" />
                 </Button>
+                <AgentEngineSelector />
                 <LLMSelectorMenu />
               </div>
               <div className="flex items-center gap-1">

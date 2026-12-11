@@ -188,10 +188,15 @@ class Neo4jAdapter:
             rels_by_type[rel_type].append(rel)
 
         for rel_type, type_rels in rels_by_type.items():
+            workspace_match_clause = ""
+            if rel_type.startswith("MEMORY_"):
+                workspace_match_clause = "WHERE COALESCE(s.workspace_id, '') = COALESCE(t.workspace_id, '')"
+
             query = f"""
             UNWIND $rels AS rel
             MATCH (s {{id: rel.source_id, account_id: $account_id}})
             MATCH (t {{id: rel.target_id, account_id: $account_id}})
+            {workspace_match_clause}
             MERGE (s)-[r:`{rel_type}`]->(t)
             SET r.description = rel.description,
                 r.importance = rel.importance,
@@ -915,6 +920,7 @@ class Neo4jAdapter:
         UNWIND $pairs AS pair
         MATCH (m:MEMORY {{id: pair.memory_id, account_id: $account_id}})
         MATCH (e {{id: pair.entity_id, account_id: $account_id}})
+        WHERE COALESCE(e.workspace_id, '') = COALESCE(m.workspace_id, '')
         MERGE (m)-[r:{relationship_type}]->(e)
         SET r.created_at = toString(datetime()),
             r.extraction_method = 'memory_entity_linking',
@@ -931,10 +937,21 @@ class Neo4jAdapter:
             logger.warning(f"⚠️ Error enlazando memoria {memory_id} con entidades: {e}")
             return 0
 
-    async def get_existing_entity_ids_for_account(self, account_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+    async def get_existing_entity_ids_for_account(
+        self,
+        account_id: str,
+        limit: int = 500,
+        workspace_id: Optional[str] = None,
+        restrict_workspace: bool = False,
+    ) -> List[Dict[str, Any]]:
         """
         Devuelve id + embedding de entidades existentes del usuario para enlazar con memorias.
         Excluye nodos que ya sean memorias (label MEMORY o id con prefijo 'memory_').
+
+        Si ``restrict_workspace=True``, sólo devuelve entidades del mismo
+        workspace. ``workspace_id=None`` selecciona entidades sin workspace;
+        ``workspace_id=""`` también se normaliza a entidades sin workspace.
+        ``restrict_workspace=False`` conserva el comportamiento histórico.
         """
         query = """
         MATCH (e {account_id: $account_id})
@@ -945,10 +962,23 @@ class Neo4jAdapter:
         RETURN e.id AS id, e.embedding AS embedding, e.name AS name
         LIMIT $limit
         """
+        params: Dict[str, Any] = {"account_id": account_id, "limit": limit}
+
+        if restrict_workspace:
+            if workspace_id:
+                query = query.replace(
+                    "RETURN e.id AS id",
+                    "AND e.workspace_id = $workspace_id\n        RETURN e.id AS id",
+                )
+                params["workspace_id"] = str(workspace_id)
+            else:
+                query = query.replace(
+                    "RETURN e.id AS id",
+                    "AND (e.workspace_id IS NULL OR e.workspace_id = '')\n        RETURN e.id AS id",
+                )
+
         try:
-            result = await self.graph_db.execute_query(
-                query, {"account_id": account_id, "limit": limit}
-            )
+            result = await self.graph_db.execute_query(query, params)
             return result or []
         except Exception as e:
             logger.warning(f"⚠️ Error obteniendo entidades existentes: {e}")

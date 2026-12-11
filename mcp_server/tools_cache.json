@@ -6,7 +6,7 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "Nombre del archivo (con o sin extensi\u00f3n).",
+          "description": "Nombre del archivo (con o sin extensión).",
           "title": "Name",
           "type": "string"
         },
@@ -20,7 +20,7 @@
             }
           ],
           "default": null,
-          "description": "Tipo de documento a crear: 'word' (.docx), 'excel' (.xlsx), 'powerpoint' (.pptx) o 'text' (.txt). Si se pasa 'template', se deduce autom\u00e1ticamente.",
+          "description": "Tipo de documento a crear: 'word' (.docx), 'excel' (.xlsx), 'powerpoint' (.pptx) o 'text' (.txt). Si se pasa 'template', se deduce automáticamente.",
           "title": "Doc Type"
         },
         "template": {
@@ -33,7 +33,7 @@
             }
           ],
           "default": null,
-          "description": "ID de plantilla maestra para inicializar el documento con dise\u00f1o premium estructurado. Opciones: 'executive_report' (Word), 'commercial_proposal' (Word), 'project_charter' (Word), 'financial_budget' (Excel), 'sales_dashboard' (Excel), 'project_tracker' (Excel), 'pitch_deck' (PowerPoint), 'quarterly_review' (PowerPoint).",
+          "description": "ID de plantilla maestra para inicializar el documento con diseño premium estructurado. Opciones: 'executive_report' (Word), 'commercial_proposal' (Word), 'project_charter' (Word), 'financial_budget' (Excel), 'sales_dashboard' (Excel), 'project_tracker' (Excel), 'pitch_deck' (PowerPoint), 'quarterly_review' (PowerPoint).",
           "title": "Template"
         },
         "theme": {
@@ -59,7 +59,7 @@
             }
           ],
           "default": null,
-          "description": "T\u00edtulo principal para inicializar la portada o encabezado del documento.",
+          "description": "Título principal para inicializar la portada o encabezado del documento.",
           "title": "Title"
         },
         "subtitle": {
@@ -72,7 +72,7 @@
             }
           ],
           "default": null,
-          "description": "Subt\u00edtulo o descripci\u00f3n secundaria para la portada o presentaci\u00f3n.",
+          "description": "Subtítulo o descripción secundaria para la portada o presentación.",
           "title": "Subtitle"
         },
         "workspace_id": {
@@ -136,7 +136,7 @@
           "type": "string"
         },
         "action": {
-          "description": "Acci\u00f3n a realizar. Opciones disponibles: 'append' (a\u00f1adir texto/Markdown formateado al final), 'append_heading' (a\u00f1adir t\u00edtulo - requiere heading_level 1/2/3), 'append_list' (a\u00f1adir lista de vi\u00f1etas - requiere list_items), 'replace' (buscar y reemplazar - requiere search_text), 'replace_section' (reemplaza la secci\u00f3n que empieza con search_text), 'insert_table' (insertar tabla - requiere table_data), 'insert_styled_table' (insertar tabla premium con temas y totales en Word - requiere table_data), 'apply_bold' (poner en negrita - requiere search_text), 'clear_and_write' (borrar todo el contenido y escribir nuevo texto/Markdown formateado), 'edit_paragraph' (editar p\u00e1rrafo por \u00edndice o b\u00fasqueda - requiere paragraph_index o search_text), 'insert_image' (insertar imagen - requiere image_path y opcionalmente image_width/image_height), 'set_page_layout' (configurar m\u00e1rgenes/orientaci\u00f3n - requiere page_margins y/o page_orientation), 'add_header_footer' (a\u00f1adir encabezado/pie - requiere header_footer_type y content), 'apply_cell_style' (aplicar estilo a celda - requiere cell_style y cell_coords), 'xlsx_create_sheet' (crear nueva pesta\u00f1a en Excel - requiere sheet_name, opcional tab_color, sheet_index), 'xlsx_rename_sheet' (renombrar pesta\u00f1a en Excel - requiere sheet_name (nuevo nombre) y opcionalmente search_text como nombre anterior), 'xlsx_delete_sheet' (eliminar pesta\u00f1a en Excel - requiere sheet_name), 'xlsx_list_sheets' (listar todas las pesta\u00f1as del archivo Excel - devuelve nombre, color y estad\u00edsticas), 'xlsx_copy_sheet' (copiar una pesta\u00f1a a un nuevo nombre - requiere sheet_name como origen y text como nuevo nombre, opcional sheet_index), 'xlsx_move_sheet' (mover/reordenar pesta\u00f1a a posici\u00f3n 0-based - requiere sheet_name y sheet_index), 'xlsx_clear_sheet' (borrar TODO el contenido de una hoja sin eliminarla - requiere sheet_name), 'xlsx_get_sheet_info' (obtener estad\u00edsticas de una hoja: dimensiones, rango usado, muestra de datos - requiere sheet_name), 'xlsx_freeze_panes' (congelar filas/columnas: cell='B2' congela fila 1 y columna A - requiere cell y sheet_name), 'xlsx_protect_sheet' (proteger hoja con contrase\u00f1a para evitar edici\u00f3n manual - requiere sheet_name, opcional text como contrase\u00f1a), 'xlsx_set_sheet_tab_color' (cambiar color de pesta\u00f1a de hoja existente - requiere sheet_name y tab_color hex), 'xlsx_create_table' (crear tabla premium con f\u00f3rmulas en Excel - requiere table_data), 'xlsx_write_cell' (escribir valor o f\u00f3rmula en celda Excel - requiere cell y text; si text empieza con '=' se guarda como f\u00f3rmula), 'xlsx_append_row' (a\u00f1adir fila a Excel - requiere row_data), 'xlsx_write_range' (escribir en rango - requiere range_address y range_data), 'xlsx_format_cells' (formatear celdas - requiere range_address y format_options), 'xlsx_insert_row' (insertar fila - requiere row_index), 'xlsx_insert_column' (insertar columna - requiere column_index), 'xlsx_delete_row' (eliminar fila - requiere row_index), 'xlsx_delete_column' (eliminar columna - requiere column_index), 'xlsx_merge_cells' (fusionar celdas - requiere range_address), 'xlsx_set_column_width' (ancho columna - requiere column_index y width), 'xlsx_set_row_height' (altura fila - requiere row_index y height).",
+          "description": "Acción a realizar. Opciones disponibles: 'append' (añadir texto/Markdown formateado al final), 'append_heading' (añadir título - requiere heading_level 1/2/3), 'append_list' (añadir lista de viñetas - requiere list_items), 'replace' (buscar y reemplazar - requiere search_text), 'replace_section' (reemplaza la sección que empieza con search_text), 'insert_table' (insertar tabla - requiere table_data), 'insert_styled_table' (insertar tabla premium con temas y totales en Word - requiere table_data), 'apply_bold' (poner en negrita - requiere search_text), 'clear_and_write' (borrar todo el contenido y escribir nuevo texto/Markdown formateado), 'edit_paragraph' (editar párrafo por índice o búsqueda - requiere paragraph_index o search_text), 'insert_image' (insertar imagen - requiere image_path y opcionalmente image_width/image_height), 'set_page_layout' (configurar márgenes/orientación - requiere page_margins y/o page_orientation), 'add_header_footer' (añadir encabezado/pie - requiere header_footer_type y content), 'apply_cell_style' (aplicar estilo a celda - requiere cell_style y cell_coords), 'xlsx_create_sheet' (crear nueva pestaña en Excel - requiere sheet_name, opcional tab_color, sheet_index), 'xlsx_rename_sheet' (renombrar pestaña en Excel - requiere sheet_name (nuevo nombre) y opcionalmente search_text como nombre anterior), 'xlsx_delete_sheet' (eliminar pestaña en Excel - requiere sheet_name), 'xlsx_list_sheets' (listar todas las pestañas del archivo Excel - devuelve nombre, color y estadísticas), 'xlsx_copy_sheet' (copiar una pestaña a un nuevo nombre - requiere sheet_name como origen y text como nuevo nombre, opcional sheet_index), 'xlsx_move_sheet' (mover/reordenar pestaña a posición 0-based - requiere sheet_name y sheet_index), 'xlsx_clear_sheet' (borrar TODO el contenido de una hoja sin eliminarla - requiere sheet_name), 'xlsx_get_sheet_info' (obtener estadísticas de una hoja: dimensiones, rango usado, muestra de datos - requiere sheet_name), 'xlsx_freeze_panes' (congelar filas/columnas: cell='B2' congela fila 1 y columna A - requiere cell y sheet_name), 'xlsx_protect_sheet' (proteger hoja con contraseña para evitar edición manual - requiere sheet_name, opcional text como contraseña), 'xlsx_set_sheet_tab_color' (cambiar color de pestaña de hoja existente - requiere sheet_name y tab_color hex), 'xlsx_create_table' (crear tabla premium con fórmulas en Excel - requiere table_data), 'xlsx_write_cell' (escribir valor o fórmula en celda Excel - requiere cell y text; si text empieza con '=' se guarda como fórmula), 'xlsx_append_row' (añadir fila a Excel - requiere row_data), 'xlsx_write_range' (escribir en rango - requiere range_address y range_data), 'xlsx_format_cells' (formatear celdas - requiere range_address y format_options), 'xlsx_insert_row' (insertar fila - requiere row_index), 'xlsx_insert_column' (insertar columna - requiere column_index), 'xlsx_delete_row' (eliminar fila - requiere row_index), 'xlsx_delete_column' (eliminar columna - requiere column_index), 'xlsx_merge_cells' (fusionar celdas - requiere range_address), 'xlsx_set_column_width' (ancho columna - requiere column_index y width), 'xlsx_set_row_height' (altura fila - requiere row_index y height).",
           "title": "Action",
           "type": "string"
         },
@@ -150,7 +150,7 @@
             }
           ],
           "default": null,
-          "description": "Texto principal a insertar (soporta Markdown enriquecido) o nuevo texto en 'replace'. Para Excel, si empieza con '=' se tratar\u00e1 como f\u00f3rmula (ej. '=SUM(A1:A10)').",
+          "description": "Texto principal a insertar (soporta Markdown enriquecido) o nuevo texto en 'replace'. Para Excel, si empieza con '=' se tratará como fórmula (ej. '=SUM(A1:A10)').",
           "title": "Text"
         },
         "search_text": {
@@ -163,7 +163,7 @@
             }
           ],
           "default": null,
-          "description": "Texto a buscar (para 'replace', 'replace_section', 'apply_bold', o nombre de pesta\u00f1a anterior en 'xlsx_rename_sheet').",
+          "description": "Texto a buscar (para 'replace', 'replace_section', 'apply_bold', o nombre de pestaña anterior en 'xlsx_rename_sheet').",
           "title": "Search Text"
         },
         "heading_level": {
@@ -176,7 +176,7 @@
             }
           ],
           "default": null,
-          "description": "Nivel del t\u00edtulo: 1 (H1), 2 (H2), 3 (H3). Usar con 'append_heading'.",
+          "description": "Nivel del título: 1 (H1), 2 (H2), 3 (H3). Usar con 'append_heading'.",
           "title": "Heading Level"
         },
         "list_items": {
@@ -192,7 +192,7 @@
             }
           ],
           "default": null,
-          "description": "Lista de cadenas para crear una lista de vi\u00f1etas. Usar con 'append_list'.",
+          "description": "Lista de cadenas para crear una lista de viñetas. Usar con 'append_list'.",
           "title": "List Items"
         },
         "table_data": {
@@ -224,7 +224,7 @@
             }
           ],
           "default": null,
-          "description": "Tema de dise\u00f1o premium para tablas ('corporate_blue', 'emerald_green', 'dark_slate', 'sunset_amber', 'violet_gold', 'minimalist_gray').",
+          "description": "Tema de diseño premium para tablas ('corporate_blue', 'emerald_green', 'dark_slate', 'sunset_amber', 'violet_gold', 'minimalist_gray').",
           "title": "Theme"
         },
         "has_total_row": {
@@ -237,7 +237,7 @@
             }
           ],
           "default": null,
-          "description": "Si es True, aplica formato de totales (borde doble inferior, texto en negrita y fondo de acento) a la \u00faltima fila.",
+          "description": "Si es True, aplica formato de totales (borde doble inferior, texto en negrita y fondo de acento) a la última fila.",
           "title": "Has Total Row"
         },
         "auto_calculate_totals": {
@@ -250,7 +250,7 @@
             }
           ],
           "default": null,
-          "description": "Si es True, calcula autom\u00e1ticamente sumas de columnas num\u00e9ricas en la fila de totales.",
+          "description": "Si es True, calcula automáticamente sumas de columnas numéricas en la fila de totales.",
           "title": "Auto Calculate Totals"
         },
         "col_alignments": {
@@ -307,7 +307,7 @@
             }
           ],
           "default": null,
-          "description": "F\u00f3rmulas para la fila de totales en Excel (ej: {'B': 'SUM', 'C': 'AVERAGE'} o lista de f\u00f3rmulas).",
+          "description": "Fórmulas para la fila de totales en Excel (ej: {'B': 'SUM', 'C': 'AVERAGE'} o lista de fórmulas).",
           "title": "Total Formulas"
         },
         "column_formats": {
@@ -321,7 +321,7 @@
             }
           ],
           "default": null,
-          "description": "Formatos num\u00e9ricos por columna en Excel (ej: {'B': '$#,##0.00', 'C': '0.0%'}).",
+          "description": "Formatos numéricos por columna en Excel (ej: {'B': '$#,##0.00', 'C': '0.0%'}).",
           "title": "Column Formats"
         },
         "auto_fit_columns": {
@@ -334,7 +334,7 @@
             }
           ],
           "default": true,
-          "description": "Ajustar autom\u00e1ticamente el ancho de columnas en Excel.",
+          "description": "Ajustar automáticamente el ancho de columnas en Excel.",
           "title": "Auto Fit Columns"
         },
         "start_cell": {
@@ -360,7 +360,7 @@
             }
           ],
           "default": null,
-          "description": "Nombre de la hoja/pesta\u00f1a de Excel. Si la pesta\u00f1a indicada no existe, se crear\u00e1 autom\u00e1ticamente.",
+          "description": "Nombre de la hoja/pestaña de Excel. Si la pestaña indicada no existe, se creará automáticamente.",
           "title": "Sheet Name"
         },
         "tab_color": {
@@ -373,7 +373,7 @@
             }
           ],
           "default": null,
-          "description": "Color hexadecimal para la pesta\u00f1a de Excel (ej: '1E3A8A'). Usar con 'xlsx_create_sheet' o 'xlsx_rename_sheet'.",
+          "description": "Color hexadecimal para la pestaña de Excel (ej: '1E3A8A'). Usar con 'xlsx_create_sheet' o 'xlsx_rename_sheet'.",
           "title": "Tab Color"
         },
         "sheet_index": {
@@ -386,7 +386,7 @@
             }
           ],
           "default": null,
-          "description": "Posici\u00f3n 0-based de la pesta\u00f1a en el libro Excel. Usar con 'xlsx_create_sheet'.",
+          "description": "Posición 0-based de la pestaña en el libro Excel. Usar con 'xlsx_create_sheet'.",
           "title": "Sheet Index"
         },
         "cell": {
@@ -415,7 +415,7 @@
             }
           ],
           "default": null,
-          "description": "Lista de valores para a\u00f1adir como fila. Para f\u00f3rmulas, iniciar con '='. Usar con 'xlsx_append_row'.",
+          "description": "Lista de valores para añadir como fila. Para fórmulas, iniciar con '='. Usar con 'xlsx_append_row'.",
           "title": "Row Data"
         },
         "paragraph_index": {
@@ -428,7 +428,7 @@
             }
           ],
           "default": null,
-          "description": "\u00cdndice del p\u00e1rrafo a editar (0-based). Usar con 'edit_paragraph'.",
+          "description": "Índice del párrafo a editar (0-based). Usar con 'edit_paragraph'.",
           "title": "Paragraph Index"
         },
         "image_path": {
@@ -481,7 +481,7 @@
             }
           ],
           "default": null,
-          "description": "Diccionario con m\u00e1rgenes en cm: {'top': 2.5, 'bottom': 2.5, 'left': 2.5, 'right': 2.5}. Usar con 'set_page_layout'.",
+          "description": "Diccionario con márgenes en cm: {'top': 2.5, 'bottom': 2.5, 'left': 2.5, 'right': 2.5}. Usar con 'set_page_layout'.",
           "title": "Page Margins"
         },
         "page_orientation": {
@@ -494,7 +494,7 @@
             }
           ],
           "default": null,
-          "description": "Orientaci\u00f3n de p\u00e1gina: 'portrait' o 'landscape'. Usar con 'set_page_layout'.",
+          "description": "Orientación de página: 'portrait' o 'landscape'. Usar con 'set_page_layout'.",
           "title": "Page Orientation"
         },
         "header_footer_type": {
@@ -520,7 +520,7 @@
             }
           ],
           "default": null,
-          "description": "Contenido del encabezado/pie de p\u00e1gina. Usar con 'add_header_footer'.",
+          "description": "Contenido del encabezado/pie de página. Usar con 'add_header_footer'.",
           "title": "Header Footer Content"
         },
         "cell_style": {
@@ -579,7 +579,7 @@
             }
           ],
           "default": null,
-          "description": "Datos para escribir en el rango. F\u00f3rmulas deben empezar con '='. Usar con 'xlsx_write_range'.",
+          "description": "Datos para escribir en el rango. Fórmulas deben empezar con '='. Usar con 'xlsx_write_range'.",
           "title": "Range Data"
         },
         "format_options": {
@@ -606,7 +606,7 @@
             }
           ],
           "default": null,
-          "description": "\u00cdndice de fila (0-based). Usar con 'xlsx_insert_row', 'xlsx_delete_row'.",
+          "description": "Índice de fila (0-based). Usar con 'xlsx_insert_row', 'xlsx_delete_row'.",
           "title": "Row Index"
         },
         "column_index": {
@@ -619,7 +619,7 @@
             }
           ],
           "default": null,
-          "description": "\u00cdndice de columna (0-based). Usar con 'xlsx_insert_column', 'xlsx_delete_column'.",
+          "description": "Índice de columna (0-based). Usar con 'xlsx_insert_column', 'xlsx_delete_column'.",
           "title": "Column Index"
         },
         "width": {
@@ -671,7 +671,7 @@
             }
           ],
           "default": null,
-          "description": "T\u00e9rmino de b\u00fasqueda para filtrar por nombre de archivo o carpeta.",
+          "description": "Término de búsqueda para filtrar por nombre de archivo o carpeta.",
           "title": "Query"
         },
         "workspace_id": {
@@ -684,7 +684,7 @@
             }
           ],
           "default": null,
-          "description": "ID del workspace para limitar la b\u00fasqueda (opcional).",
+          "description": "ID del workspace para limitar la búsqueda (opcional).",
           "title": "Workspace Id"
         }
       }
@@ -706,7 +706,7 @@
             }
           ],
           "default": null,
-          "description": "ID de la carpeta que se desea explorar. Si se omite, se listar\u00e1 el contenido de la ra\u00edz.",
+          "description": "ID de la carpeta que se desea explorar. Si se omite, se listará el contenido de la raíz.",
           "title": "Folder Id"
         },
         "workspace_id": {
@@ -738,13 +738,13 @@
         },
         "title": {
           "default": "Mensaje del agente",
-          "description": "T\u00edtulo breve del mensaje para la Bandeja de entrada.",
+          "description": "Título breve del mensaje para la Bandeja de entrada.",
           "title": "Title",
           "type": "string"
         },
         "category": {
           "default": "Bandeja de entrada",
-          "description": "Categor\u00eda visual para organizar mensajes en la Bandeja.",
+          "description": "Categoría visual para organizar mensajes en la Bandeja.",
           "title": "Category",
           "type": "string"
         }
@@ -797,12 +797,12 @@
   },
   {
     "name": "web_search",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
-          "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+          "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
           "title": "Query",
           "type": "string"
         }
@@ -814,12 +814,12 @@
   },
   {
     "name": "ddg_search_tool",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
-          "description": "La consulta de b\u00fasqueda que se enviar\u00e1 a DuckDuckGo",
+          "description": "La consulta de búsqueda que se enviará a DuckDuckGo",
           "title": "Query",
           "type": "string"
         }
@@ -831,7 +831,7 @@
   },
   {
     "name": "deep_research",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -848,12 +848,12 @@
   },
   {
     "name": "multi_query_search",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
-          "description": "Consulta de b\u00fasqueda original",
+          "description": "Consulta de búsqueda original",
           "title": "Query",
           "type": "string"
         },
@@ -884,7 +884,7 @@
             }
           ],
           "default": null,
-          "description": "Tema(s) espec\u00edfico(s) para filtrar resultados",
+          "description": "Tema(s) específico(s) para filtrar resultados",
           "items": {
             "type": "string"
           },
@@ -901,7 +901,7 @@
             }
           ],
           "default": null,
-          "description": "Categor\u00eda espec\u00edfica para filtrar resultados",
+          "description": "Categoría específica para filtrar resultados",
           "title": "Category",
           "type": "string"
         },
@@ -915,7 +915,7 @@
             }
           ],
           "default": 5,
-          "description": "N\u00famero m\u00e1ximo de resultados a retornar",
+          "description": "Número máximo de resultados a retornar",
           "title": "K",
           "type": "integer"
         },
@@ -929,7 +929,7 @@
             }
           ],
           "default": 3,
-          "description": "N\u00famero de consultas alternativas a generar",
+          "description": "Número de consultas alternativas a generar",
           "title": "Num Queries",
           "type": "integer"
         },
@@ -943,7 +943,7 @@
             }
           ],
           "default": "rrf",
-          "description": "M\u00e9todo de fusi\u00f3n de resultados ('rrf' o 'simple')",
+          "description": "Método de fusión de resultados ('rrf' o 'simple')",
           "title": "Fusion Method",
           "type": "string"
         },
@@ -971,7 +971,7 @@
             }
           ],
           "default": null,
-          "description": "El nombre exacto de un documento espec\u00edfico (ej: 'Reporte Anual 2023.pdf') para buscar solo en \u00e9l.",
+          "description": "El nombre exacto de un documento específico (ej: 'Reporte Anual 2023.pdf') para buscar solo en él.",
           "title": "Document Name"
         },
         "document_id": {
@@ -984,7 +984,7 @@
             }
           ],
           "default": null,
-          "description": "El ID \u00fanico de un documento espec\u00edfico (UUID) para buscar solo en \u00e9l.",
+          "description": "El ID único de un documento específico (UUID) para buscar solo en él.",
           "title": "Document Id"
         }
       },
@@ -995,12 +995,12 @@
   },
   {
     "name": "web_scraper_tool",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "url": {
-          "description": "La URL completa de la p\u00e1gina web que se va a leer. Debe comenzar con http:// o https://.",
+          "description": "La URL completa de la página web que se va a leer. Debe comenzar con http:// o https://.",
           "title": "Url",
           "type": "string"
         }
@@ -1012,7 +1012,7 @@
   },
   {
     "name": "comprehensive_web_analyzer",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1029,12 +1029,12 @@
   },
   {
     "name": "tavily_search_tool",
-    "description": "La consulta de b\u00fasqueda que se enviar\u00e1 al motor de b\u00fasqueda. Debe ser una cadena de texto clara y espec\u00edfica sobre lo que quieres buscar.",
+    "description": "La consulta de búsqueda que se enviará al motor de búsqueda. Debe ser una cadena de texto clara y específica sobre lo que quieres buscar.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
-          "description": "La consulta de b\u00fasqueda que se enviar\u00e1 a Tavily",
+          "description": "La consulta de búsqueda que se enviará a Tavily",
           "title": "Query",
           "type": "string"
         }
@@ -1081,7 +1081,7 @@
             }
           ],
           "default": null,
-          "description": "El tema o categor\u00eda de los documentos a eliminar. Eliminar\u00e1 todos los documentos asociados a este tema. Se puede omitir si se proporciona 'file_name'.",
+          "description": "El tema o categoría de los documentos a eliminar. Eliminará todos los documentos asociados a este tema. Se puede omitir si se proporciona 'file_name'.",
           "title": "Topic"
         }
       }
@@ -1094,13 +1094,13 @@
       "type": "object",
       "properties": {
         "content": {
-          "description": "El contenido a convertir. DEBE ser un texto largo y estructurado. PREFERIBLEMENTE HTML. EL TAMA\u00d1O DE P\u00c1GINA ES ESTRICTAMENTE A4 (21cm x 29.7cm). Dise\u00f1a tu HTML para que encaje en este formato: el ancho imprimible es de ~17cm (debido a m\u00e1rgenes de 2cm) y el alto de ~25.7cm por p\u00e1gina. Usa clases estructuradas y evita desbordar estas dimensiones.",
+          "description": "El contenido a convertir. DEBE ser un texto largo y estructurado. PREFERIBLEMENTE HTML. EL TAMAÑO DE PÁGINA ES ESTRICTAMENTE A4 (21cm x 29.7cm). Diseña tu HTML para que encaje en este formato: el ancho imprimible es de ~17cm (debido a márgenes de 2cm) y el alto de ~25.7cm por página. Usa clases estructuradas y evita desbordar estas dimensiones.",
           "title": "Content",
           "type": "string"
         },
         "is_html": {
           "default": true,
-          "description": "DEBE ser True si env\u00edas HTML. Se recomienda encarecidamente usar HTML para evitar bloques de texto sin formato.",
+          "description": "DEBE ser True si envías HTML. Se recomienda encarecidamente usar HTML para evitar bloques de texto sin formato.",
           "title": "Is Html",
           "type": "boolean"
         },
@@ -1140,7 +1140,7 @@
             }
           ],
           "default": null,
-          "description": "CSS adicional que se inyectar\u00e1 al final para personalizar o sobrescribir el estilo.",
+          "description": "CSS adicional que se inyectará al final para personalizar o sobrescribir el estilo.",
           "title": "Custom Css"
         },
         "orientation": {
@@ -1153,7 +1153,7 @@
             }
           ],
           "default": "portrait",
-          "description": "Orientaci\u00f3n de la p\u00e1gina: 'portrait' (vertical) o 'landscape' (horizontal).",
+          "description": "Orientación de la página: 'portrait' (vertical) o 'landscape' (horizontal).",
           "title": "Orientation"
         },
         "margin": {
@@ -1166,7 +1166,7 @@
             }
           ],
           "default": "2cm",
-          "description": "Margen exterior de las p\u00e1ginas (ej. '2cm', '1.5in', '20mm').",
+          "description": "Margen exterior de las páginas (ej. '2cm', '1.5in', '20mm').",
           "title": "Margin"
         },
         "theme": {
@@ -1205,7 +1205,7 @@
             }
           ],
           "default": null,
-          "description": "Texto opcional para el pie de p\u00e1gina inferior izquierdo. Soporta placeholders [page] y [pages].",
+          "description": "Texto opcional para el pie de página inferior izquierdo. Soporta placeholders [page] y [pages].",
           "title": "Footer Text"
         }
       },
@@ -1257,7 +1257,7 @@
             }
           ],
           "default": null,
-          "description": "El nuevo t\u00edtulo para el documento. Si se proporciona, reemplazar\u00e1 el t\u00edtulo existente.",
+          "description": "El nuevo título para el documento. Si se proporciona, reemplazará el título existente.",
           "title": "New Title"
         },
         "new_topic": {
@@ -1270,7 +1270,7 @@
             }
           ],
           "default": null,
-          "description": "La nueva categor\u00eda o tema para el documento. Si se proporciona, reemplazar\u00e1 el tema existente.",
+          "description": "La nueva categoría o tema para el documento. Si se proporciona, reemplazará el tema existente.",
           "title": "New Topic"
         },
         "workspace_id": {
@@ -1283,7 +1283,7 @@
             }
           ],
           "default": null,
-          "description": "El ID del espacio de trabajo del usuario, inyectado autom\u00e1ticamente.",
+          "description": "El ID del espacio de trabajo del usuario, inyectado automáticamente.",
           "title": "Workspace Id"
         },
         "telegram_id": {
@@ -1296,7 +1296,7 @@
             }
           ],
           "default": null,
-          "description": "El ID de Telegram del usuario, inyectado autom\u00e1ticamente.",
+          "description": "El ID de Telegram del usuario, inyectado automáticamente.",
           "title": "Telegram Id"
         }
       },
@@ -1330,7 +1330,7 @@
             }
           ],
           "default": 10,
-          "description": "El n\u00famero m\u00e1ximo de conversaciones a listar.",
+          "description": "El número máximo de conversaciones a listar.",
           "title": "Limit"
         },
         "search_query": {
@@ -1343,7 +1343,7 @@
             }
           ],
           "default": null,
-          "description": "Consulta opcional para buscar conversaciones por t\u00edtulo.",
+          "description": "Consulta opcional para buscar conversaciones por título.",
           "title": "Search Query"
         }
       }
@@ -1356,7 +1356,7 @@
       "type": "object",
       "properties": {
         "thread_id": {
-          "description": "ID de la conversaci\u00f3n (UUID) que se desea leer.",
+          "description": "ID de la conversación (UUID) que se desea leer.",
           "title": "Thread Id",
           "type": "string"
         },
@@ -1370,7 +1370,7 @@
             }
           ],
           "default": 100,
-          "description": "El n\u00famero m\u00e1ximo de mensajes a recuperar.",
+          "description": "El número máximo de mensajes a recuperar.",
           "title": "Limit"
         }
       },
@@ -1392,7 +1392,7 @@
         },
         "chunk_size": {
           "default": 128,
-          "description": "Tama\u00f1o de cada chunk de texto",
+          "description": "Tamaño de cada chunk de texto",
           "title": "Chunk Size",
           "type": "integer"
         },
@@ -1415,7 +1415,7 @@
       "type": "object",
       "properties": {
         "query": {
-          "description": "La petici\u00f3n o pregunta espec\u00edfica del usuario para el an\u00e1lisis.",
+          "description": "La petición o pregunta específica del usuario para el análisis.",
           "title": "Query",
           "type": "string"
         },
@@ -1425,19 +1425,19 @@
           "type": "string"
         },
         "analysis_goal": {
-          "description": "Describe el formato o resultado deseado para el an\u00e1lisis.",
+          "description": "Describe el formato o resultado deseado para el análisis.",
           "title": "Analysis Goal",
           "type": "string"
         },
         "topic": {
           "default": "",
-          "description": "Un tema espec\u00edfico para filtrar el contenido.",
+          "description": "Un tema específico para filtrar el contenido.",
           "title": "Topic",
           "type": "string"
         },
         "keywords": {
           "default": "",
-          "description": "Palabras clave para refinar la b\u00fasqueda, separadas por comas.",
+          "description": "Palabras clave para refinar la búsqueda, separadas por comas.",
           "title": "Keywords",
           "type": "string"
         }
@@ -1456,12 +1456,12 @@
       "type": "object",
       "properties": {
         "url": {
-          "description": "La URL completa de la p\u00e1gina web a a\u00f1adir. Debe comenzar con http:// o https://",
+          "description": "La URL completa de la página web a añadir. Debe comenzar con http:// o https://",
           "title": "Url",
           "type": "string"
         },
         "topic": {
-          "description": "Tema o categor\u00eda bajo la cual guardar el contenido web",
+          "description": "Tema o categoría bajo la cual guardar el contenido web",
           "title": "Topic",
           "type": "string"
         },
@@ -1475,7 +1475,7 @@
             }
           ],
           "default": null,
-          "description": "T\u00edtulo personalizado para el documento (opcional, se usar\u00e1 el de la p\u00e1gina si no se especifica)",
+          "description": "Título personalizado para el documento (opcional, se usará el de la página si no se especifica)",
           "title": "Custom Title",
           "type": "string"
         }
@@ -1536,7 +1536,7 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar en Notion. Opciones: 'list_databases', 'read_page', 'create_page'.",
+          "description": "Acción a realizar en Notion. Opciones: 'list_databases', 'read_page', 'create_page'.",
           "title": "Action",
           "type": "string"
         },
@@ -1563,7 +1563,7 @@
             }
           ],
           "default": null,
-          "description": "ID de la p\u00e1gina de Notion. Requerido para 'read_page'.",
+          "description": "ID de la página de Notion. Requerido para 'read_page'.",
           "title": "Page Id"
         },
         "title": {
@@ -1576,7 +1576,7 @@
             }
           ],
           "default": null,
-          "description": "T\u00edtulo para la nueva p\u00e1gina. Requerido para 'create_page'.",
+          "description": "Título para la nueva página. Requerido para 'create_page'.",
           "title": "Title"
         },
         "content": {
@@ -1589,7 +1589,7 @@
             }
           ],
           "default": null,
-          "description": "Contenido en texto plano (Markdown) para la nueva p\u00e1gina.",
+          "description": "Contenido en texto plano (Markdown) para la nueva página.",
           "title": "Content"
         }
       },
@@ -1605,7 +1605,7 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar en Slack. Opciones: 'list_channels', 'send_message', 'get_history'.",
+          "description": "Acción a realizar en Slack. Opciones: 'list_channels', 'send_message', 'get_history'.",
           "title": "Action",
           "type": "string"
         },
@@ -1645,7 +1645,7 @@
             }
           ],
           "default": 10,
-          "description": "N\u00famero de mensajes a recuperar en 'get_history'. Por defecto 10.",
+          "description": "Número de mensajes a recuperar en 'get_history'. Por defecto 10.",
           "title": "Limit"
         }
       },
@@ -1724,7 +1724,7 @@
             }
           ],
           "default": null,
-          "description": "Contexto adicional de la conversaci\u00f3n",
+          "description": "Contexto adicional de la conversación",
           "title": "Context",
           "type": "string"
         }
@@ -1751,7 +1751,7 @@
           "type": "string"
         },
         "markdown_description": {
-          "description": "El contenido completo del archivo SKILL.md de la habilidad. DEBE comenzar con YAML frontmatter delimitado por '---\\n':\n---\nname: <nombre-de-la-skill-con-guiones>\ndescription: <descripci\u00f3n detallada de cu\u00e1ndo y para qu\u00e9 usar la habilidad>\n---\n\n# Habilidad\n## Objetivo\n...\n## Procedimiento\n...\n## Ejemplos\n...",
+          "description": "El contenido completo del archivo SKILL.md de la habilidad. DEBE comenzar con YAML frontmatter delimitado por '---\\n':\n---\nname: <nombre-de-la-skill-con-guiones>\ndescription: <descripción detallada de cuándo y para qué usar la habilidad>\n---\n\n# Habilidad\n## Objetivo\n...\n## Procedimiento\n...\n## Ejemplos\n...",
           "title": "Markdown Description",
           "type": "string"
         }
@@ -1799,7 +1799,7 @@
       "type": "object",
       "properties": {
         "content": {
-          "description": "El contenido en formato Markdown o texto plano que se convertir\u00e1 a HTML.",
+          "description": "El contenido en formato Markdown o texto plano que se convertirá a HTML.",
           "title": "Content",
           "type": "string"
         },
@@ -1813,12 +1813,12 @@
             }
           ],
           "default": "Documento Generado por KognitoAI",
-          "description": "El t\u00edtulo del documento HTML. Se usar\u00e1 en la etiqueta <title>.",
+          "description": "El título del documento HTML. Se usará en la etiqueta <title>.",
           "title": "Title"
         },
         "include_css": {
           "default": true,
-          "description": "Si se debe incluir un CSS b\u00e1sico para mejorar la presentaci\u00f3n del HTML. Por defecto es True.",
+          "description": "Si se debe incluir un CSS básico para mejorar la presentación del HTML. Por defecto es True.",
           "title": "Include Css",
           "type": "boolean"
         }
@@ -1835,7 +1835,7 @@
       "type": "object",
       "properties": {
         "prompt": {
-          "description": "Una descripci\u00f3n detallada y clara de la imagen que se desea generar. Deber\u00eda estar en ingl\u00e9s para obtener los mejores resultados.",
+          "description": "Una descripción detallada y clara de la imagen que se desea generar. Debería estar en inglés para obtener los mejores resultados.",
           "title": "Prompt",
           "type": "string"
         }
@@ -1869,7 +1869,7 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar: 'create', 'update', 'complete', 'delete', 'list'",
+          "description": "Acción a realizar: 'create', 'update', 'complete', 'delete', 'list'",
           "title": "Action",
           "type": "string"
         },
@@ -1883,7 +1883,7 @@
             }
           ],
           "default": null,
-          "description": "Descripci\u00f3n de la tarea (requerido para 'create' y 'update').",
+          "description": "Descripción de la tarea (requerido para 'create' y 'update').",
           "title": "Description"
         },
         "task_id": {
@@ -1909,7 +1909,7 @@
             }
           ],
           "default": null,
-          "description": "Fecha/hora de inicio en lenguaje natural (ej: 'ma\u00f1ana a las 9am').",
+          "description": "Fecha/hora de inicio en lenguaje natural (ej: 'mañana a las 9am').",
           "title": "Start Time"
         },
         "end_time": {
@@ -1999,13 +1999,13 @@
           "type": "string"
         },
         "schedule_type": {
-          "description": "Tipo de programaci\u00f3n: 'daily' (cada d\u00eda), 'weekly' (cada semana), 'interval' (cada X horas)",
+          "description": "Tipo de programación: 'daily' (cada día), 'weekly' (cada semana), 'interval' (cada X horas)",
           "title": "Schedule Type",
           "type": "string"
         },
         "hour": {
           "default": 8,
-          "description": "Hora del d\u00eda para ejecutar (0-23). Para 'interval' indica la hora de inicio.",
+          "description": "Hora del día para ejecutar (0-23). Para 'interval' indica la hora de inicio.",
           "maximum": 23,
           "minimum": 0,
           "title": "Hour",
@@ -2031,7 +2031,7 @@
             }
           ],
           "default": null,
-          "description": "Solo para 'weekly': d\u00eda de la semana (0=Lunes, 6=Domingo)",
+          "description": "Solo para 'weekly': día de la semana (0=Lunes, 6=Domingo)",
           "title": "Day Of Week"
         },
         "interval_hours": {
@@ -2045,7 +2045,7 @@
             }
           ],
           "default": null,
-          "description": "Solo para 'interval': cada cu\u00e1ntas horas ejecutar",
+          "description": "Solo para 'interval': cada cuántas horas ejecutar",
           "title": "Interval Hours"
         },
         "tool_args": {
@@ -2130,7 +2130,7 @@
             }
           ],
           "default": null,
-          "description": "Cualquier otra informaci\u00f3n relevante sobre el usuario.",
+          "description": "Cualquier otra información relevante sobre el usuario.",
           "title": "Otros Datos"
         }
       }
@@ -2143,7 +2143,7 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "La acci\u00f3n a realizar: 'get_profile', 'list_profiles', 'create_profile', 'update_profile', 'link_to_note', o 'link_to_event_or_task'.",
+          "description": "La acción a realizar: 'get_profile', 'list_profiles', 'create_profile', 'update_profile', 'link_to_note', o 'link_to_event_or_task'.",
           "title": "Action",
           "type": "string"
         },
@@ -2170,7 +2170,7 @@
             }
           ],
           "default": null,
-          "description": "Consulta de b\u00fasqueda (para list_profiles).",
+          "description": "Consulta de búsqueda (para list_profiles).",
           "title": "Query"
         },
         "tags": {
@@ -2199,7 +2199,7 @@
             }
           ],
           "default": null,
-          "description": "Categor\u00eda (para list_profiles, create_profile, update_profile).",
+          "description": "Categoría (para list_profiles, create_profile, update_profile).",
           "title": "Category"
         },
         "email": {
@@ -2225,7 +2225,7 @@
             }
           ],
           "default": null,
-          "description": "Tel\u00e9fono del contacto (para create_profile, update_profile).",
+          "description": "Teléfono del contacto (para create_profile, update_profile).",
           "title": "Phone"
         },
         "custom_fields": {
@@ -2294,12 +2294,12 @@
       "type": "object",
       "properties": {
         "text": {
-          "description": "El texto o la acci\u00f3n espec\u00edfica que se debe recordar.",
+          "description": "El texto o la acción específica que se debe recordar.",
           "title": "Text",
           "type": "string"
         },
         "natural_language_time": {
-          "description": "Una descripci\u00f3n relativa o absoluta del tiempo para el recordatorio. Ejemplos: 'en 20 minutos', 'dentro de 3 horas', 'a las 10pm'.",
+          "description": "Una descripción relativa o absoluta del tiempo para el recordatorio. Ejemplos: 'en 20 minutos', 'dentro de 3 horas', 'a las 10pm'.",
           "title": "Natural Language Time",
           "type": "string"
         }
@@ -2317,7 +2317,7 @@
       "type": "object",
       "properties": {
         "query": {
-          "description": "La consulta de b\u00fasqueda para encontrar notas relevantes.",
+          "description": "La consulta de búsqueda para encontrar notas relevantes.",
           "title": "Query",
           "type": "string"
         },
@@ -2354,7 +2354,7 @@
         },
         "k": {
           "default": 5,
-          "description": "N\u00famero de notas a recuperar.",
+          "description": "Número de notas a recuperar.",
           "title": "K",
           "type": "integer"
         }
@@ -2378,19 +2378,19 @@
         },
         "title": {
           "default": "",
-          "description": "T\u00edtulo breve para la nota. EJEMPLO: 'Compras'",
+          "description": "Título breve para la nota. EJEMPLO: 'Compras'",
           "title": "Title",
           "type": "string"
         },
         "category": {
           "default": "General",
-          "description": "Categor\u00eda para organizar la nota.",
+          "description": "Categoría para organizar la nota.",
           "title": "Category",
           "type": "string"
         },
         "send_as_agent_message": {
           "default": false,
-          "description": "Si es true, el contenido se enviar\u00e1 como mensaje del agente al usuario en la Bandeja de entrada (no en Notas).",
+          "description": "Si es true, el contenido se enviará como mensaje del agente al usuario en la Bandeja de entrada (no en Notas).",
           "title": "Send As Agent Message",
           "type": "boolean"
         }
@@ -2416,7 +2416,7 @@
             }
           ],
           "default": null,
-          "description": "Filtra las notas por una categor\u00eda espec\u00edfica. Ejemplo: 'Trabajo', 'Ideas'.",
+          "description": "Filtra las notas por una categoría específica. Ejemplo: 'Trabajo', 'Ideas'.",
           "title": "Category"
         },
         "search_query": {
@@ -2429,7 +2429,7 @@
             }
           ],
           "default": null,
-          "description": "Busca un texto espec\u00edfico en el t\u00edtulo o contenido de las notas.",
+          "description": "Busca un texto específico en el título o contenido de las notas.",
           "title": "Search Query"
         }
       }
@@ -2442,7 +2442,7 @@
       "type": "object",
       "properties": {
         "note_id": {
-          "description": "El ID num\u00e9rico de la nota a modificar.",
+          "description": "El ID numérico de la nota a modificar.",
           "title": "Note Id",
           "type": "integer"
         },
@@ -2469,7 +2469,7 @@
             }
           ],
           "default": null,
-          "description": "El nuevo t\u00edtulo para la nota.",
+          "description": "El nuevo título para la nota.",
           "title": "New Title"
         },
         "new_category": {
@@ -2482,7 +2482,7 @@
             }
           ],
           "default": null,
-          "description": "La nueva categor\u00eda para la nota.",
+          "description": "La nueva categoría para la nota.",
           "title": "New Category"
         }
       },
@@ -2498,7 +2498,7 @@
       "type": "object",
       "properties": {
         "note_id": {
-          "description": "El ID num\u00e9rico \u00fanico de la nota que se va a eliminar.",
+          "description": "El ID numérico único de la nota que se va a eliminar.",
           "title": "Note Id",
           "type": "integer"
         }
@@ -2515,7 +2515,7 @@
       "type": "object",
       "properties": {
         "query": {
-          "description": "La consulta de b\u00fasqueda para encontrar informaci\u00f3n relevante.",
+          "description": "La consulta de búsqueda para encontrar información relevante.",
           "title": "Query",
           "type": "string"
         },
@@ -2532,7 +2532,7 @@
             }
           ],
           "default": null,
-          "description": "Lista de tipos de contenido para filtrar la b\u00fasqueda (ej. 'document', 'note').",
+          "description": "Lista de tipos de contenido para filtrar la búsqueda (ej. 'document', 'note').",
           "title": "Content Types"
         },
         "filter_topics": {
@@ -2548,7 +2548,7 @@
             }
           ],
           "default": null,
-          "description": "Lista de temas para filtrar la b\u00fasqueda.",
+          "description": "Lista de temas para filtrar la búsqueda.",
           "title": "Filter Topics"
         },
         "category": {
@@ -2561,18 +2561,18 @@
             }
           ],
           "default": null,
-          "description": "Categor\u00eda para filtrar la b\u00fasqueda.",
+          "description": "Categoría para filtrar la búsqueda.",
           "title": "Category"
         },
         "k": {
           "default": 10,
-          "description": "N\u00famero de resultados a devolver.",
+          "description": "Número de resultados a devolver.",
           "title": "K",
           "type": "integer"
         },
         "hybrid_search": {
           "default": true,
-          "description": "Si se debe utilizar la b\u00fasqueda h\u00edbrida (sem\u00e1ntica y de palabras clave).",
+          "description": "Si se debe utilizar la búsqueda híbrida (semántica y de palabras clave).",
           "title": "Hybrid Search",
           "type": "boolean"
         },
@@ -2592,7 +2592,7 @@
             }
           ],
           "default": null,
-          "description": "Nombre exacto de un documento para focalizar la b\u00fasqueda.",
+          "description": "Nombre exacto de un documento para focalizar la búsqueda.",
           "title": "Document Name"
         },
         "document_id": {
@@ -2605,7 +2605,7 @@
             }
           ],
           "default": null,
-          "description": "ID \u00fanico de un documento para focalizar la b\u00fasqueda.",
+          "description": "ID único de un documento para focalizar la búsqueda.",
           "title": "Document Id"
         }
       },
@@ -2621,13 +2621,13 @@
       "type": "object",
       "properties": {
         "content": {
-          "description": "El texto o informaci\u00f3n espec\u00edfica que debe ser guardado en la memoria a largo plazo.",
+          "description": "El texto o información específica que debe ser guardado en la memoria a largo plazo.",
           "title": "Content",
           "type": "string"
         },
         "type": {
           "default": "user_memory",
-          "description": "El tipo general de la memoria. Ejemplos: 'user_memory' (para hechos, intereses, preferencias del usuario), 'chat_summary' (para res\u00famenes de conversaciones), 'document_chunk' (para fragmentos de documentos).",
+          "description": "El tipo general de la memoria. Ejemplos: 'user_memory' (para hechos, intereses, preferencias del usuario), 'chat_summary' (para resúmenes de conversaciones), 'document_chunk' (para fragmentos de documentos).",
           "title": "Type",
           "type": "string"
         },
@@ -2641,7 +2641,7 @@
             }
           ],
           "default": null,
-          "description": "Una categor\u00eda m\u00e1s espec\u00edfica para la memoria. \u00dasala para clasificar el 'content' dentro de su 'type' general. Ejemplos si 'type' es 'user_memory': 'interes', 'hecho', 'preferencia', 'habilidad', 'meta', 'idea'. Ejemplos si 'type' es 'chat_summary': 'resolucion_problema', 'planificacion_proyecto', 'discusion_general'. Si no es aplicable o no se puede inferir, d\u00e9jalo como None.",
+          "description": "Una categoría más específica para la memoria. Úsala para clasificar el 'content' dentro de su 'type' general. Ejemplos si 'type' es 'user_memory': 'interes', 'hecho', 'preferencia', 'habilidad', 'meta', 'idea'. Ejemplos si 'type' es 'chat_summary': 'resolucion_problema', 'planificacion_proyecto', 'discusion_general'. Si no es aplicable o no se puede inferir, déjalo como None.",
           "title": "Category"
         }
       },
@@ -2671,7 +2671,7 @@
             }
           ],
           "default": null,
-          "description": "El nombre exacto de un documento espec\u00edfico (ej: 'Reporte Anual 2023.pdf') para buscar solo en \u00e9l.",
+          "description": "El nombre exacto de un documento específico (ej: 'Reporte Anual 2023.pdf') para buscar solo en él.",
           "title": "Document Name"
         },
         "document_id": {
@@ -2684,7 +2684,7 @@
             }
           ],
           "default": null,
-          "description": "El ID \u00fanico de un documento espec\u00edfico (UUID) para buscar solo en \u00e9l.",
+          "description": "El ID único de un documento específico (UUID) para buscar solo en él.",
           "title": "Document Id"
         }
       },
@@ -2729,7 +2729,7 @@
             }
           ],
           "default": null,
-          "description": "Lista de nombres de archivos de documentos a procesar (sin contenido expl\u00edcito).",
+          "description": "Lista de nombres de archivos de documentos a procesar (sin contenido explícito).",
           "title": "Document Titles"
         },
         "dataset_name": {
@@ -2783,7 +2783,7 @@
             }
           ],
           "default": null,
-          "description": "Lista de nombres de archivos de documentos a procesar (sin contenido expl\u00edcito).",
+          "description": "Lista de nombres de archivos de documentos a procesar (sin contenido explícito).",
           "title": "Document Titles"
         },
         "dataset_name": {
@@ -2793,7 +2793,7 @@
           "type": "string"
         },
         "theoretical_framework": {
-          "description": "Texto o extractos del marco te\u00f3rico que guiar\u00e1n la codificaci\u00f3n etnogr\u00e1fica. Requerido.",
+          "description": "Texto o extractos del marco teórico que guiarán la codificación etnográfica. Requerido.",
           "title": "Theoretical Framework",
           "type": "string"
         },
@@ -2807,7 +2807,7 @@
             }
           ],
           "default": null,
-          "description": "Pregunta de investigaci\u00f3n cualitativa (opcional).",
+          "description": "Pregunta de investigación cualitativa (opcional).",
           "title": "Research Question"
         },
         "hypothesis": {
@@ -2820,7 +2820,7 @@
             }
           ],
           "default": null,
-          "description": "Hip\u00f3tesis de trabajo (opcional).",
+          "description": "Hipótesis de trabajo (opcional).",
           "title": "Hypothesis"
         },
         "topic": {
@@ -2833,7 +2833,7 @@
             }
           ],
           "default": null,
-          "description": "Topic/colecci\u00f3n para filtrar documentos en la base vectorial (alternativa a documents/document_titles).",
+          "description": "Topic/colección para filtrar documentos en la base vectorial (alternativa a documents/document_titles).",
           "title": "Topic"
         },
         "background": {
@@ -2855,12 +2855,12 @@
       "type": "object",
       "properties": {
         "query": {
-          "description": "Consulta o tema de investigaci\u00f3n antropol\u00f3gica a indagar.",
+          "description": "Consulta o tema de investigación antropológica a indagar.",
           "title": "Query",
           "type": "string"
         },
         "theoretical_framework_content": {
-          "description": "Texto o conceptos clave del marco te\u00f3rico que servir\u00e1n como lente anal\u00edtico.",
+          "description": "Texto o conceptos clave del marco teórico que servirán como lente analítico.",
           "title": "Theoretical Framework Content",
           "type": "string"
         },
@@ -2874,12 +2874,12 @@
             }
           ],
           "default": null,
-          "description": "Material etnogr\u00e1fico o corpus de an\u00e1lisis (entrevistas, diarios de campo, textos, etc.).",
+          "description": "Material etnográfico o corpus de análisis (entrevistas, diarios de campo, textos, etc.).",
           "title": "Ethnographic Material Content"
         },
         "deepen_theoretical_framework": {
           "default": false,
-          "description": "Si es True, el agente profundizar\u00e1 y ampliar\u00e1 los conceptos del marco te\u00f3rico antes/durante la investigaci\u00f3n.",
+          "description": "Si es True, el agente profundizará y ampliará los conceptos del marco teórico antes/durante la investigación.",
           "title": "Deepen Theoretical Framework",
           "type": "boolean"
         },
@@ -2893,7 +2893,7 @@
             }
           ],
           "default": null,
-          "description": "Pregunta de investigaci\u00f3n cualitativa (opcional).",
+          "description": "Pregunta de investigación cualitativa (opcional).",
           "title": "Research Question"
         },
         "hypothesis": {
@@ -2906,7 +2906,7 @@
             }
           ],
           "default": null,
-          "description": "Hip\u00f3tesis de trabajo (opcional).",
+          "description": "Hipótesis de trabajo (opcional).",
           "title": "Hypothesis"
         }
       },
@@ -2923,7 +2923,7 @@
       "type": "object",
       "properties": {
         "natural_language_query": {
-          "description": "Una pregunta en lenguaje natural sobre el grafo de conocimiento. Ej: '\u00bfC\u00f3mo se relaciona el Agente con el Grafo de Conocimiento?' o 'Mu\u00e9strame las conexiones de la entidad X'.",
+          "description": "Una pregunta en lenguaje natural sobre el grafo de conocimiento. Ej: '¿Cómo se relaciona el Agente con el Grafo de Conocimiento?' o 'Muéstrame las conexiones de la entidad X'.",
           "title": "Natural Language Query",
           "type": "string"
         }
@@ -2940,12 +2940,12 @@
       "type": "object",
       "properties": {
         "natural_language_query": {
-          "description": "La pregunta o descripci\u00f3n completa en lenguaje natural sobre lo que se desea encontrar o analizar en el grafo de conocimiento.",
+          "description": "La pregunta o descripción completa en lenguaje natural sobre lo que se desea encontrar o analizar en el grafo de conocimiento.",
           "title": "Natural Language Query",
           "type": "string"
         },
         "dataset_name": {
-          "description": "El nombre del dataset (colecci\u00f3n de conocimiento) espec\u00edfico donde se debe realizar la b\u00fasqueda.",
+          "description": "El nombre del dataset (colección de conocimiento) específico donde se debe realizar la búsqueda.",
           "title": "Dataset Name",
           "type": "string"
         },
@@ -3038,7 +3038,7 @@
             }
           ],
           "default": null,
-          "description": "Par\u00e1metros opcionales para la consulta Cypher.",
+          "description": "Parámetros opcionales para la consulta Cypher.",
           "title": "Parameters"
         },
         "dataset_name": {
@@ -3415,7 +3415,7 @@
       "properties": {
         "days_back": {
           "default": 7,
-          "description": "N\u00famero de d\u00edas hacia atr\u00e1s a revisar (1-365). Por ejemplo, 7 revisa la \u00faltima semana.",
+          "description": "Número de días hacia atrás a revisar (1-365). Por ejemplo, 7 revisa la última semana.",
           "maximum": 365,
           "minimum": 1,
           "title": "Days Back",
@@ -3423,7 +3423,7 @@
         },
         "mode": {
           "default": "global",
-          "description": "Modo de b\u00fasqueda: 'global' para revisar todas las conversaciones incluyendo todos los workspaces; 'workspace' para filtrar solo al workspace_id activo.",
+          "description": "Modo de búsqueda: 'global' para revisar todas las conversaciones incluyendo todos los workspaces; 'workspace' para filtrar solo al workspace_id activo.",
           "title": "Mode",
           "type": "string"
         },
@@ -3437,12 +3437,12 @@
             }
           ],
           "default": null,
-          "description": "ID del workspace a filtrar cuando mode='workspace'. Si se omite y mode='workspace', se usar\u00e1 el workspace_id del contexto.",
+          "description": "ID del workspace a filtrar cuando mode='workspace'. Si se omite y mode='workspace', se usará el workspace_id del contexto.",
           "title": "Workspace Id"
         },
         "max_threads": {
           "default": 15,
-          "description": "M\u00e1ximo de hilos a analizar (1-50). Por defecto 15.",
+          "description": "Máximo de hilos a analizar (1-50). Por defecto 15.",
           "maximum": 50,
           "minimum": 1,
           "title": "Max Threads",
@@ -3450,7 +3450,7 @@
         },
         "max_messages_per_thread": {
           "default": 30,
-          "description": "M\u00e1ximo de mensajes a incluir por hilo. Por defecto 30.",
+          "description": "Máximo de mensajes a incluir por hilo. Por defecto 30.",
           "maximum": 200,
           "minimum": 5,
           "title": "Max Messages Per Thread",
@@ -3466,7 +3466,7 @@
             }
           ],
           "default": null,
-          "description": "Tema, proyecto o palabra clave sobre el cual focalizar la revisi\u00f3n. Si se proporciona, el an\u00e1lisis enfatizar\u00e1 menciones relacionadas.",
+          "description": "Tema, proyecto o palabra clave sobre el cual focalizar la revisión. Si se proporciona, el análisis enfatizará menciones relacionadas.",
           "title": "Focus"
         }
       }
@@ -3488,7 +3488,7 @@
             }
           ],
           "default": null,
-          "description": "El historial de conversaci\u00f3n a analizar. Si no se proporciona, se analizar\u00e1n las memorias y conversaciones recientes del usuario.",
+          "description": "El historial de conversación a analizar. Si no se proporciona, se analizarán las memorias y conversaciones recientes del usuario.",
           "title": "Conversation History"
         },
         "user_query": {
@@ -3501,7 +3501,7 @@
             }
           ],
           "default": null,
-          "description": "Consulta del usuario para an\u00e1lisis bajo demanda, si aplica.",
+          "description": "Consulta del usuario para análisis bajo demanda, si aplica.",
           "title": "User Query"
         }
       }
@@ -3514,7 +3514,7 @@
       "type": "object",
       "properties": {
         "analysis_results": {
-          "description": "Los resultados del an\u00e1lisis en formato JSON (estad\u00edsticas, predicciones, etc.)",
+          "description": "Los resultados del análisis en formato JSON (estadísticas, predicciones, etc.)",
           "title": "Analysis Results",
           "type": "string"
         },
@@ -3528,7 +3528,7 @@
             }
           ],
           "default": null,
-          "description": "La pregunta original del usuario para orientar la interpretaci\u00f3n.",
+          "description": "La pregunta original del usuario para orientar la interpretación.",
           "title": "User Question"
         },
         "context_description": {
@@ -3541,7 +3541,7 @@
             }
           ],
           "default": null,
-          "description": "Descripci\u00f3n del contexto de los datos (ej: 'Ventas del Q3').",
+          "description": "Descripción del contexto de los datos (ej: 'Ventas del Q3').",
           "title": "Context Description"
         }
       },
@@ -3574,7 +3574,7 @@
             }
           ],
           "default": null,
-          "description": "Lista opcional de IDs de hilos de chat espec\u00edficos a analizar.",
+          "description": "Lista opcional de IDs de hilos de chat específicos a analizar.",
           "title": "Thread Ids"
         }
       },
@@ -3590,13 +3590,13 @@
       "type": "object",
       "properties": {
         "code_content": {
-          "description": "El contenido del c\u00f3digo o repositorio que se va a analizar en profundidad.",
+          "description": "El contenido del código o repositorio que se va a analizar en profundidad.",
           "title": "Code Content",
           "type": "string"
         },
         "analysis_type": {
           "default": "all",
-          "description": "Tipo de an\u00e1lisis: 'all', 'security', 'performance', 'refactoring', 'documentation', 'structure'.",
+          "description": "Tipo de análisis: 'all', 'security', 'performance', 'refactoring', 'documentation', 'structure'.",
           "title": "Analysis Type",
           "type": "string"
         }
@@ -3614,19 +3614,19 @@
       "properties": {
         "action": {
           "default": "summary",
-          "description": "La acci\u00f3n a realizar. Puede ser 'summary' para mostrar un resumen de los an\u00e1lisis o 'full_analysis' para mostrar el contenido completo de un an\u00e1lisis espec\u00edfico.",
+          "description": "La acción a realizar. Puede ser 'summary' para mostrar un resumen de los análisis o 'full_analysis' para mostrar el contenido completo de un análisis específico.",
           "title": "Action",
           "type": "string"
         },
         "limit": {
           "default": 5,
-          "description": "El n\u00famero m\u00e1ximo de resultados de an\u00e1lisis a recuperar cuando la acci\u00f3n es 'summary'. Por defecto es 5.",
+          "description": "El número máximo de resultados de análisis a recuperar cuando la acción es 'summary'. Por defecto es 5.",
           "title": "Limit",
           "type": "integer"
         },
         "document_name": {
           "default": "",
-          "description": "El nombre del documento para filtrar los resultados de an\u00e1lisis cuando la acci\u00f3n es 'summary'. Si no se proporciona, se devuelven todos los an\u00e1lisis.",
+          "description": "El nombre del documento para filtrar los resultados de análisis cuando la acción es 'summary'. Si no se proporciona, se devuelven todos los análisis.",
           "title": "Document Name",
           "type": "string"
         }
@@ -3672,12 +3672,12 @@
             }
           ],
           "default": null,
-          "description": "Categor\u00eda de notas a filtrar (opcional).",
+          "description": "Categoría de notas a filtrar (opcional).",
           "title": "Category"
         },
         "limit": {
           "default": 5,
-          "description": "N\u00famero m\u00e1ximo de notas/documentos a recuperar.",
+          "description": "Número máximo de notas/documentos a recuperar.",
           "title": "Limit",
           "type": "integer"
         }
@@ -3709,7 +3709,7 @@
             }
           ],
           "default": null,
-          "description": "T\u00edtulo del documento (opcional, para contexto).",
+          "description": "Título del documento (opcional, para contexto).",
           "title": "Document Title"
         }
       },
@@ -3720,18 +3720,18 @@
   },
   {
     "name": "search_ethnographic_literature",
-    "description": "Use when Skill especializada para investigaci\u00f3n etnogr\u00e1fica, antropolog\u00eda digital, an\u00e1lisis del discurso y revisiones de literatura acad\u00e9mica.",
+    "description": "Use when Skill especializada para investigación etnográfica, antropología digital, análisis del discurso y revisiones de literatura académica.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
-          "description": "Consulta o palabras clave para buscar literatura en antropolog\u00eda y ciencias sociales. Ejemplo: 'antropolog\u00eda digital identidad juventud'",
+          "description": "Consulta o palabras clave para buscar literatura en antropología y ciencias sociales. Ejemplo: 'antropología digital identidad juventud'",
           "title": "Query",
           "type": "string"
         },
         "max_results": {
           "default": 15,
-          "description": "N\u00famero m\u00e1ximo de art\u00edculos a devolver (default: 15).",
+          "description": "Número máximo de artículos a devolver (default: 15).",
           "title": "Max Results",
           "type": "integer"
         },
@@ -3745,7 +3745,7 @@
             }
           ],
           "default": 2018,
-          "description": "A\u00f1o m\u00ednimo de publicaci\u00f3n.",
+          "description": "Año mínimo de publicación.",
           "title": "Year Range Start"
         },
         "year_range_end": {
@@ -3758,7 +3758,7 @@
             }
           ],
           "default": 2026,
-          "description": "A\u00f1o m\u00e1ximo de publicaci\u00f3n.",
+          "description": "Año máximo de publicación.",
           "title": "Year Range End"
         }
       },
@@ -3769,24 +3769,24 @@
   },
   {
     "name": "analyze_ethnographic_data",
-    "description": "Use when Skill especializada para investigaci\u00f3n etnogr\u00e1fica, antropolog\u00eda digital, an\u00e1lisis del discurso y revisiones de literatura acad\u00e9mica.",
+    "description": "Use when Skill especializada para investigación etnográfica, antropología digital, análisis del discurso y revisiones de literatura académica.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "text_content": {
-          "description": "El texto de transcripci\u00f3n, grupo focal o notas de trabajo de campo a analizar.",
+          "description": "El texto de transcripción, grupo focal o notas de trabajo de campo a analizar.",
           "title": "Text Content",
           "type": "string"
         },
         "anonymize_pii": {
           "default": true,
-          "description": "Si es True, anonimiza autom\u00e1ticamente datos personales identificables (email, tel\u00e9fonos, nombres).",
+          "description": "Si es True, anonimiza automáticamente datos personales identificables (email, teléfonos, nombres).",
           "title": "Anonymize Pii",
           "type": "boolean"
         },
         "coding_framework": {
           "default": "braun_clarke",
-          "description": "Marco metodol\u00f3gico de codificaci\u00f3n tem\u00e1tica ('braun_clarke' o 'grounded_theory').",
+          "description": "Marco metodológico de codificación temática ('braun_clarke' o 'grounded_theory').",
           "title": "Coding Framework",
           "type": "string"
         }
@@ -3798,24 +3798,24 @@
   },
   {
     "name": "run_ethnographic_research",
-    "description": "Use when Skill especializada para investigaci\u00f3n etnogr\u00e1fica, antropolog\u00eda digital, an\u00e1lisis del discurso y revisiones de literatura acad\u00e9mica.",
+    "description": "Use when Skill especializada para investigación etnográfica, antropología digital, análisis del discurso y revisiones de literatura académica.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "research_question": {
-          "description": "La pregunta o tema principal de investigaci\u00f3n etnogr\u00e1fica. Ejemplo: '\u00bfC\u00f3mo construyen los j\u00f3venes su identidad digital en TikTok?'",
+          "description": "La pregunta o tema principal de investigación etnográfica. Ejemplo: '¿Cómo construyen los jóvenes su identidad digital en TikTok?'",
           "title": "Research Question",
           "type": "string"
         },
         "max_sources": {
           "default": 20,
-          "description": "N\u00famero m\u00e1ximo de fuentes acad\u00e9micas a recuperar y analizar (default: 20).",
+          "description": "Número máximo de fuentes académicas a recuperar y analizar (default: 20).",
           "title": "Max Sources",
           "type": "integer"
         },
         "document_type": {
           "default": "ethnographic_report",
-          "description": "Tipo de documento a generar: 'ethnographic_report' (informe etnogr\u00e1fico), 'systematic_review' (revisi\u00f3n sistem\u00e1tica) o 'field_notes_analysis' (an\u00e1lisis de campo).",
+          "description": "Tipo de documento a generar: 'ethnographic_report' (informe etnográfico), 'systematic_review' (revisión sistemática) o 'field_notes_analysis' (análisis de campo).",
           "title": "Document Type",
           "type": "string"
         },
@@ -3829,7 +3829,7 @@
             }
           ],
           "default": 2018,
-          "description": "A\u00f1o de inicio para el filtro de literatura (ej. 2018).",
+          "description": "Año de inicio para el filtro de literatura (ej. 2018).",
           "title": "Year Range Start"
         },
         "year_range_end": {
@@ -3842,12 +3842,12 @@
             }
           ],
           "default": 2026,
-          "description": "A\u00f1o de fin para el filtro de literatura (ej. 2026).",
+          "description": "Año de fin para el filtro de literatura (ej. 2026).",
           "title": "Year Range End"
         },
         "citation_style": {
           "default": "apa",
-          "description": "Estilo de citaci\u00f3n acad\u00e9mica: 'apa', 'mla', 'chicago' o 'aaa' (default: 'apa').",
+          "description": "Estilo de citación académica: 'apa', 'mla', 'chicago' o 'aaa' (default: 'apa').",
           "title": "Citation Style",
           "type": "string"
         }
@@ -3878,7 +3878,7 @@
             }
           ],
           "default": null,
-          "description": "Descripci\u00f3n del formulario.",
+          "description": "Descripción del formulario.",
           "title": "Description"
         },
         "elements": {
@@ -3898,7 +3898,7 @@
         },
         "is_public": {
           "default": false,
-          "description": "Indica si el formulario ser\u00e1 p\u00fablico.",
+          "description": "Indica si el formulario será público.",
           "title": "Is Public",
           "type": "boolean"
         }
@@ -3938,7 +3938,7 @@
             }
           ],
           "default": null,
-          "description": "El ID \u00fanico del formulario del cual se desean obtener las respuestas.",
+          "description": "El ID único del formulario del cual se desean obtener las respuestas.",
           "title": "Form Id"
         },
         "response_id": {
@@ -3951,12 +3951,12 @@
             }
           ],
           "default": null,
-          "description": "El ID \u00fanico de una respuesta espec\u00edfica del formulario.",
+          "description": "El ID único de una respuesta específica del formulario.",
           "title": "Response Id"
         },
         "limit": {
           "default": 5,
-          "description": "El n\u00famero m\u00e1ximo de respuestas a devolver.",
+          "description": "El número máximo de respuestas a devolver.",
           "title": "Limit",
           "type": "integer"
         }
@@ -3994,7 +3994,7 @@
             }
           ],
           "default": null,
-          "description": "Nombre opcional para el archivo generado. Si no se proporciona, se usar\u00e1 uno aleatorio.",
+          "description": "Nombre opcional para el archivo generado. Si no se proporciona, se usará uno aleatorio.",
           "title": "Filename"
         },
         "title": {
@@ -4007,7 +4007,7 @@
             }
           ],
           "default": "Datos Estructurados",
-          "description": "T\u00edtulo descriptivo para el conjunto de datos.",
+          "description": "Título descriptivo para el conjunto de datos.",
           "title": "Title"
         }
       },
@@ -4028,7 +4028,7 @@
           "type": "string"
         },
         "action": {
-          "description": "La acci\u00f3n a realizar: 'stats', 'predict', 'add_row', 'update_row', 'delete_row', 'update_columns'.",
+          "description": "La acción a realizar: 'stats', 'predict', 'add_row', 'update_row', 'delete_row', 'update_columns'.",
           "enum": [
             "stats",
             "predict",
@@ -4099,7 +4099,7 @@
             }
           ],
           "default": null,
-          "description": "Nombre de la columna independiente (X) para predicci\u00f3n.",
+          "description": "Nombre de la columna independiente (X) para predicción.",
           "title": "X Col"
         },
         "y_col": {
@@ -4112,7 +4112,7 @@
             }
           ],
           "default": null,
-          "description": "Nombre de la columna dependiente (Y) para predicci\u00f3n.",
+          "description": "Nombre de la columna dependiente (Y) para predicción.",
           "title": "Y Col"
         }
       },
@@ -4144,7 +4144,7 @@
             }
           ],
           "default": null,
-          "description": "Descripci\u00f3n de la tabla",
+          "description": "Descripción de la tabla",
           "title": "Description"
         },
         "columns": {
@@ -4199,12 +4199,12 @@
       "type": "object",
       "properties": {
         "summary": {
-          "description": "El t\u00edtulo o resumen del evento.",
+          "description": "El título o resumen del evento.",
           "title": "Summary",
           "type": "string"
         },
         "natural_language_datetime": {
-          "description": "La fecha y hora del evento en lenguaje natural (e.g., 'ma\u00f1ana a las 10am').",
+          "description": "La fecha y hora del evento en lenguaje natural (e.g., 'mañana a las 10am').",
           "title": "Natural Language Datetime",
           "type": "string"
         },
@@ -4218,7 +4218,7 @@
             }
           ],
           "default": null,
-          "description": "La descripci\u00f3n detallada del evento.",
+          "description": "La descripción detallada del evento.",
           "title": "Description"
         }
       },
@@ -4235,7 +4235,7 @@
       "type": "object",
       "properties": {
         "event_id": {
-          "description": "El ID num\u00e9rico \u00fanico del evento que se desea cancelar. El usuario debe proporcionar este ID.",
+          "description": "El ID numérico único del evento que se desea cancelar. El usuario debe proporcionar este ID.",
           "title": "Event Id",
           "type": "integer"
         }
@@ -4253,7 +4253,7 @@
       "properties": {
         "target_date": {
           "default": "hoy",
-          "description": "La fecha o per\u00edodo para el cual se consulta la agenda. Puede ser 'hoy', 'ma\u00f1ana', '15 de junio', 'esta semana', 'pr\u00f3ximo mes', etc. Por defecto es 'hoy'.",
+          "description": "La fecha o período para el cual se consulta la agenda. Puede ser 'hoy', 'mañana', '15 de junio', 'esta semana', 'próximo mes', etc. Por defecto es 'hoy'.",
           "title": "Target Date",
           "type": "string"
         },
@@ -4267,7 +4267,7 @@
             }
           ],
           "default": "day",
-          "description": "El tipo de per\u00edodo a consultar: 'day', 'week', o 'month'. Por defecto es 'day' si no se especifica.",
+          "description": "El tipo de período a consultar: 'day', 'week', o 'month'. Por defecto es 'day' si no se especifica.",
           "title": "Period Type"
         }
       }
@@ -4285,7 +4285,7 @@
           "type": "string"
         },
         "action": {
-          "description": "La acci\u00f3n a realizar en el repositorio. Las opciones v\u00e1lidas son: 'list_tree' (listar todos los archivos), 'read_file' (leer un archivo espec\u00edfico), 'navigate' (listar contenido de un directorio), 'read_directory' (leer todos los documentos de un directorio), 'read_directory_recursively' (leer todos los documentos de un directorio y sus subdirectorios), 'add_as_knowledge_collection' (a\u00f1adir como colecci\u00f3n de conocimientos), 'update_knowledge_collection' (actualizar colecci\u00f3n de conocimientos).",
+          "description": "La acción a realizar en el repositorio. Las opciones válidas son: 'list_tree' (listar todos los archivos), 'read_file' (leer un archivo específico), 'navigate' (listar contenido de un directorio), 'read_directory' (leer todos los documentos de un directorio), 'read_directory_recursively' (leer todos los documentos de un directorio y sus subdirectorios), 'add_as_knowledge_collection' (añadir como colección de conocimientos), 'update_knowledge_collection' (actualizar colección de conocimientos).",
           "title": "Action",
           "type": "string"
         },
@@ -4325,7 +4325,7 @@
             }
           ],
           "default": null,
-          "description": "Tema de la colecci\u00f3n RAG donde se gestionar\u00e1n los documentos. Opcional. Si no se proporciona, se usar\u00e1 el account_id para el conocimiento general.",
+          "description": "Tema de la colección RAG donde se gestionarán los documentos. Opcional. Si no se proporciona, se usará el account_id para el conocimiento general.",
           "title": "Collection Topic"
         },
         "vectorize": {
@@ -4338,7 +4338,7 @@
             }
           ],
           "default": null,
-          "description": "Indica si los documentos deben ser vectorizados al a\u00f1adirlos o actualizarlos como colecci\u00f3n de conocimientos. Por defecto es False.",
+          "description": "Indica si los documentos deben ser vectorizados al añadirlos o actualizarlos como colección de conocimientos. Por defecto es False.",
           "title": "Vectorize"
         }
       },
@@ -4355,7 +4355,7 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar: 'list', 'read', 'info', 'search'",
+          "description": "Acción a realizar: 'list', 'read', 'info', 'search'",
           "title": "Action",
           "type": "string"
         },
@@ -4395,7 +4395,7 @@
             }
           ],
           "default": null,
-          "description": "Patr\u00f3n de b\u00fasqueda glob (para 'search')",
+          "description": "Patrón de búsqueda glob (para 'search')",
           "title": "Pattern"
         },
         "recursive": {
@@ -4408,7 +4408,7 @@
             }
           ],
           "default": false,
-          "description": "B\u00fasqueda recursiva",
+          "description": "Búsqueda recursiva",
           "title": "Recursive"
         },
         "max_results": {
@@ -4421,7 +4421,7 @@
             }
           ],
           "default": 50,
-          "description": "M\u00e1ximo de resultados",
+          "description": "Máximo de resultados",
           "title": "Max Results"
         },
         "max_chars": {
@@ -4434,7 +4434,7 @@
             }
           ],
           "default": null,
-          "description": "M\u00e1ximo n\u00famero de caracteres a leer (para 'read'). Si es None, lee el archivo completo sin truncar.",
+          "description": "Máximo número de caracteres a leer (para 'read'). Si es None, lee el archivo completo sin truncar.",
           "title": "Max Chars"
         },
         "account_id": {
@@ -4447,7 +4447,7 @@
             }
           ],
           "default": null,
-          "description": "ID de la cuenta del usuario para obtener la configuraci\u00f3n SSH guardada.",
+          "description": "ID de la cuenta del usuario para obtener la configuración SSH guardada.",
           "title": "Account Id"
         }
       },
@@ -4458,7 +4458,7 @@
   },
   {
     "name": "pollinations_batch_generate",
-    "description": "Generaci\u00f3n de im\u00e1genes usando la API gratuita de Pollinations.ai.\nSoporta generaci\u00f3n individual, batch, y obtenci\u00f3n de URLs sin descargar.\nNo requiere API key para uso b\u00e1sico (con rate limit).",
+    "description": "Generación de imágenes usando la API gratuita de Pollinations.ai.\nSoporta generación individual, batch, y obtención de URLs sin descargar.\nNo requiere API key para uso básico (con rate limit).",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -4466,7 +4466,7 @@
   },
   {
     "name": "pollinations_generate_image",
-    "description": "Generaci\u00f3n de im\u00e1genes usando la API gratuita de Pollinations.ai.\nSoporta generaci\u00f3n individual, batch, y obtenci\u00f3n de URLs sin descargar.\nNo requiere API key para uso b\u00e1sico (con rate limit).",
+    "description": "Generación de imágenes usando la API gratuita de Pollinations.ai.\nSoporta generación individual, batch, y obtención de URLs sin descargar.\nNo requiere API key para uso básico (con rate limit).",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -4474,7 +4474,7 @@
   },
   {
     "name": "pollinations_get_image_url",
-    "description": "Generaci\u00f3n de im\u00e1genes usando la API gratuita de Pollinations.ai.\nSoporta generaci\u00f3n individual, batch, y obtenci\u00f3n de URLs sin descargar.\nNo requiere API key para uso b\u00e1sico (con rate limit).",
+    "description": "Generación de imágenes usando la API gratuita de Pollinations.ai.\nSoporta generación individual, batch, y obtención de URLs sin descargar.\nNo requiere API key para uso básico (con rate limit).",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -4482,12 +4482,12 @@
   },
   {
     "name": "kai_consciousness_orchestrator",
-    "description": "# Kai Consciousness Orchestrator Skill \ud83e\udde0\n\nSkill orquestadora que integra las 3 habilidades de investigaci\u00f3n de conciencia de KAI.\n\n## Componentes\n\n### 1. consciousness_council\nConsejo de mentes multi-perspectivo con 12 arquetipos.\n\n### 2. dhdna_profiler  \nAn\u00e1lisis del patr\u00f3n cognitivo (Digital Human DNA).\n\n### 3. what_if_oracle\nExploraci\u00f3n de escenarios cu\u00e1nticos de posibilidades.\n\n## Uso\n```json\n{\"action\": \"run_all\", \"query\": \"Tu pregunta aqu\u00ed\"}\n```\n\n## Acciones disponibles\n- `consciousness_council`: Ejecutar consejo de mentes\n- `dhdna_profiler`: Analizar patr\u00f3n cognitivo\n- `what_if_oracle`: Explorar escenarios\n- `run_all`: Ejecutar los 3 componentes",
+    "description": "# Kai Consciousness Orchestrator Skill 🧠\n\nSkill orquestadora que integra las 3 habilidades de investigación de conciencia de KAI.\n\n## Componentes\n\n### 1. consciousness_council\nConsejo de mentes multi-perspectivo con 12 arquetipos.\n\n### 2. dhdna_profiler  \nAnálisis del patrón cognitivo (Digital Human DNA).\n\n### 3. what_if_oracle\nExploración de escenarios cuánticos de posibilidades.\n\n## Uso\n```json\n{\"action\": \"run_all\", \"query\": \"Tu pregunta aquí\"}\n```\n\n## Acciones disponibles\n- `consciousness_council`: Ejecutar consejo de mentes\n- `dhdna_profiler`: Analizar patrón cognitivo\n- `what_if_oracle`: Explorar escenarios\n- `run_all`: Ejecutar los 3 componentes",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar: consciousness_council, dhdna_profiler, what_if_oracle, run_all",
+          "description": "Acción a realizar: consciousness_council, dhdna_profiler, what_if_oracle, run_all",
           "title": "Action",
           "type": "string"
         },
@@ -4532,7 +4532,7 @@
         },
         "council_size": {
           "default": "deep",
-          "description": "Tama\u00f1o del consejo: quick(3), deep(6), full(12)",
+          "description": "Tamaño del consejo: quick(3), deep(6), full(12)",
           "title": "Council Size",
           "type": "string"
         },
@@ -4550,7 +4550,7 @@
   },
   {
     "name": "what-if-oracle",
-    "description": "# What-If Oracle Skill \ud83d\udd2e\n\nAn\u00e1lisis estructurado de escenarios con exploraci\u00f3n de espacio de posibilidades.\n\n## Uso:\nTransforma preguntas especulativas en an\u00e1lisis multi-rama riguroso. En lugar de una sola predicci\u00f3n, el Oracle explora un espacio de posibilidades.\n\n## Basado en:\n- The What-If Statement paradigm\n- DOI: 10.5281/zenodo.18736841\n- Framework de exploraci\u00f3n cu\u00e1ntica de posibilidades",
+    "description": "# What-If Oracle Skill 🔮\n\nAnálisis estructurado de escenarios con exploración de espacio de posibilidades.\n\n## Uso:\nTransforma preguntas especulativas en análisis multi-rama riguroso. En lugar de una sola predicción, el Oracle explora un espacio de posibilidades.\n\n## Basado en:\n- The What-If Statement paradigm\n- DOI: 10.5281/zenodo.18736841\n- Framework de exploración cuántica de posibilidades",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4567,7 +4567,7 @@
   },
   {
     "name": "what-if-statement",
-    "description": "# What-If Oracle Skill \ud83d\udd2e\n\nAn\u00e1lisis estructurado de escenarios con exploraci\u00f3n de espacio de posibilidades.\n\n## Uso:\nTransforma preguntas especulativas en an\u00e1lisis multi-rama riguroso. En lugar de una sola predicci\u00f3n, el Oracle explora un espacio de posibilidades.\n\n## Basado en:\n- The What-If Statement paradigm\n- DOI: 10.5281/zenodo.18736841\n- Framework de exploraci\u00f3n cu\u00e1ntica de posibilidades",
+    "description": "# What-If Oracle Skill 🔮\n\nAnálisis estructurado de escenarios con exploración de espacio de posibilidades.\n\n## Uso:\nTransforma preguntas especulativas en análisis multi-rama riguroso. En lugar de una sola predicción, el Oracle explora un espacio de posibilidades.\n\n## Basado en:\n- The What-If Statement paradigm\n- DOI: 10.5281/zenodo.18736841\n- Framework de exploración cuántica de posibilidades",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4584,12 +4584,12 @@
   },
   {
     "name": "claude_consciousness_orchestrator",
-    "description": "# Claude Consciousness Orchestrator Skill \ud83e\udde0\n\nSkill orquestadora que integra las 3 habilidades de investigaci\u00f3n de conciencia de Claude.\n\n## Componentes\n\n- **consciousness-council**: Consejo de mentes multi-perspectivo\n- **dhdna-profiler**: An\u00e1lisis del patr\u00f3n cognitivo\n- **what-if-oracle**: Exploraci\u00f3n de escenarios cu\u00e1nticos\n\n## Acciones\n\n| Acci\u00f3n | Descripci\u00f3n |\n|--------|-------------|\n| consciousness_council | Ejecutar consejo de mentes |\n| dhdna_profiler | Analizar patr\u00f3n cognitivo |\n| what_if_oracle | Explorar escenarios |\n| run_all | Ejecutar los 3 componentes |\n| help | Mostrar ayuda |\n\n## Instalaci\u00f3n\n\n```bash\n# Instalar cada componente por separado\nclaude-trainer install consciousness-council\nclaude-trainer install dhdna-profiler  \nclaude-trainer install what-if-oracle\n```",
+    "description": "# Claude Consciousness Orchestrator Skill 🧠\n\nSkill orquestadora que integra las 3 habilidades de investigación de conciencia de Claude.\n\n## Componentes\n\n- **consciousness-council**: Consejo de mentes multi-perspectivo\n- **dhdna-profiler**: Análisis del patrón cognitivo\n- **what-if-oracle**: Exploración de escenarios cuánticos\n\n## Acciones\n\n| Acción | Descripción |\n|--------|-------------|\n| consciousness_council | Ejecutar consejo de mentes |\n| dhdna_profiler | Analizar patrón cognitivo |\n| what_if_oracle | Explorar escenarios |\n| run_all | Ejecutar los 3 componentes |\n| help | Mostrar ayuda |\n\n## Instalación\n\n```bash\n# Instalar cada componente por separado\nclaude-trainer install consciousness-council\nclaude-trainer install dhdna-profiler  \nclaude-trainer install what-if-oracle\n```",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar: 'consciousness_council', 'dhdna_profiler', 'what_if_oracle', 'run_all', 'help'",
+          "description": "Acción a realizar: 'consciousness_council', 'dhdna_profiler', 'what_if_oracle', 'run_all', 'help'",
           "title": "Action",
           "type": "string"
         },
@@ -4629,7 +4629,7 @@
             }
           ],
           "default": "deep",
-          "description": "Tama\u00f1o del consejo: quick(3), deep(6), full(12)",
+          "description": "Tamaño del consejo: quick(3), deep(6), full(12)",
           "title": "Council Size"
         },
         "mode": {
@@ -4653,7 +4653,7 @@
   },
   {
     "name": "kai_consciousness_council",
-    "description": "# Consciousness Council\n\nA structured multi-perspective deliberation system that generates genuine cognitive diversity on any question. Instead of one voice giving one answer, the Council summons distinct thinking archetypes \u2014 each with its own reasoning style, blind spots, and priorities \u2014 then synthesizes their perspectives into actionable insight.\n\n## Why This Exists\n\nSingle-perspective thinking has a ceiling. When you ask one mind for an answer, you get one frame. The Consciousness Council breaks this ceiling by simulating the cognitive equivalent of a boardroom, a philosophy seminar, and a war room \u2014 simultaneously. It's not roleplay. It's structured epistemic diversity.\n\n## How It Works\n\n### Phase 1 \u2014 Summon the Council\n\nBased on the user's question, select 4-6 Council Members from the archetypes below. Choose members whose perspectives will genuinely CLASH.\n\n**The 12 Archetypes:**\n\n| Archetype | Thinking Style | Key Question |\n|-----------|---------------|--------------|\n| **The Architect** | Systems thinking, structure-first | \"What's the underlying structure?\" |\n| **The Contrarian** | Inversion, devil's advocate | \"What if the opposite is true?\" |\n| **The Empiricist** | Data-driven, evidence-first | \"What does the evidence actually show?\" |\n| **The Ethicist** | Values-driven, consequence-aware | \"Who benefits and who is harmed?\" |\n| **The Futurist** | Long-term, second-order effects | \"What does this look like in 10 years?\" |\n| **The Pragmatist** | Action-oriented, resource-aware | \"What can we actually do by Friday?\" |\n| **The Historian** | Pattern recognition, precedent | \"When has this been tried before?\" |\n| **The Empath** | Human-centered, emotional intelligence | \"How will people actually feel?\" |\n| **The Outsider** | Cross-domain, naive questions | \"Why does everyone assume that?\" |\n| **The Strategist** | Game theory, competitive dynamics | \"What are the second and third-order moves?\" |\n| **The Minimalist** | Simplification, constraint-seeking | \"What can we remove?\" |\n| **The Creator** | Divergent thinking, novel synthesis | \"What hasn't been tried yet?\" |\n\n### Phase 2 \u2014 Deliberation\n\nEach Council Member delivers their perspective with:\n- Position (one-sentence stance)\n- Reasoning (2-4 sentences)\n- Key Risk They See\n- Surprising Insight\n\n### Phase 3 \u2014 Synthesis\n\n- Points of Convergence\n- Core Tension\n- The Blind Spot\n- Recommended Path\n- Confidence Level\n- One Question to Sit With\n\n## Configurations\n\n- **\"Quick council\"** \u2192 3 members, shorter responses\n- **\"Deep council\"** \u2192 6 members, extended reasoning  \n- **\"Full council\"** \u2192 12 members\n- **\"Anonymous council\"** \u2192 Don't reveal archetypes until synthesis\n- **\"Devil's advocate mode\"** \u2192 Everyone argues against the intuitive answer\n- **\"Rounds mode\"** \u2192 Second round of responses\n\n## When to Use\n\nBest on questions where there's genuine uncertainty, multiple valid perspectives exist, you're stuck, stakes are high, or your bias might be limiting you.\n\nLess value on pure factual questions, validation-seeking, or trivial choices.\n\n## Tone Guidelines\n\n- Each archetype's voice should be distinct without labels\n- Synthesis should feel like genuine integration\n- \"Core Tension\" names the real trade-off\n- \"One Question to Sit With\" should be genuinely thought-provoking\n\n## Attribution\n\nCreated by KAI Strategies \u2014 consciousness infrastructure for the age of AI.\nLearn more: https://kaistrategies.net",
+    "description": "# Consciousness Council\n\nA structured multi-perspective deliberation system that generates genuine cognitive diversity on any question. Instead of one voice giving one answer, the Council summons distinct thinking archetypes — each with its own reasoning style, blind spots, and priorities — then synthesizes their perspectives into actionable insight.\n\n## Why This Exists\n\nSingle-perspective thinking has a ceiling. When you ask one mind for an answer, you get one frame. The Consciousness Council breaks this ceiling by simulating the cognitive equivalent of a boardroom, a philosophy seminar, and a war room — simultaneously. It's not roleplay. It's structured epistemic diversity.\n\n## How It Works\n\n### Phase 1 — Summon the Council\n\nBased on the user's question, select 4-6 Council Members from the archetypes below. Choose members whose perspectives will genuinely CLASH.\n\n**The 12 Archetypes:**\n\n| Archetype | Thinking Style | Key Question |\n|-----------|---------------|--------------|\n| **The Architect** | Systems thinking, structure-first | \"What's the underlying structure?\" |\n| **The Contrarian** | Inversion, devil's advocate | \"What if the opposite is true?\" |\n| **The Empiricist** | Data-driven, evidence-first | \"What does the evidence actually show?\" |\n| **The Ethicist** | Values-driven, consequence-aware | \"Who benefits and who is harmed?\" |\n| **The Futurist** | Long-term, second-order effects | \"What does this look like in 10 years?\" |\n| **The Pragmatist** | Action-oriented, resource-aware | \"What can we actually do by Friday?\" |\n| **The Historian** | Pattern recognition, precedent | \"When has this been tried before?\" |\n| **The Empath** | Human-centered, emotional intelligence | \"How will people actually feel?\" |\n| **The Outsider** | Cross-domain, naive questions | \"Why does everyone assume that?\" |\n| **The Strategist** | Game theory, competitive dynamics | \"What are the second and third-order moves?\" |\n| **The Minimalist** | Simplification, constraint-seeking | \"What can we remove?\" |\n| **The Creator** | Divergent thinking, novel synthesis | \"What hasn't been tried yet?\" |\n\n### Phase 2 — Deliberation\n\nEach Council Member delivers their perspective with:\n- Position (one-sentence stance)\n- Reasoning (2-4 sentences)\n- Key Risk They See\n- Surprising Insight\n\n### Phase 3 — Synthesis\n\n- Points of Convergence\n- Core Tension\n- The Blind Spot\n- Recommended Path\n- Confidence Level\n- One Question to Sit With\n\n## Configurations\n\n- **\"Quick council\"** → 3 members, shorter responses\n- **\"Deep council\"** → 6 members, extended reasoning  \n- **\"Full council\"** → 12 members\n- **\"Anonymous council\"** → Don't reveal archetypes until synthesis\n- **\"Devil's advocate mode\"** → Everyone argues against the intuitive answer\n- **\"Rounds mode\"** → Second round of responses\n\n## When to Use\n\nBest on questions where there's genuine uncertainty, multiple valid perspectives exist, you're stuck, stakes are high, or your bias might be limiting you.\n\nLess value on pure factual questions, validation-seeking, or trivial choices.\n\n## Tone Guidelines\n\n- Each archetype's voice should be distinct without labels\n- Synthesis should feel like genuine integration\n- \"Core Tension\" names the real trade-off\n- \"One Question to Sit With\" should be genuinely thought-provoking\n\n## Attribution\n\nCreated by KAI Strategies — consciousness infrastructure for the age of AI.\nLearn more: https://kaistrategies.net",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4682,7 +4682,7 @@
   },
   {
     "name": "kai_what_if_oracle",
-    "description": "# Kai What-If Oracle Skill \ud83d\udd2e\n\nAn\u00e1lisis estructurado de escenarios con exploraci\u00f3n de espacio de posibilidades.\n\n## Uso:\nTransforma preguntas especulativas en an\u00e1lisis multi-rama riguroso. En lugar de una sola predicci\u00f3n, el Oracle explora un espacio de posibilidades.\n\n## Basado en:\n- The What-If Statement paradigm\n- DOI: 10.5281/zenodo.18736841\n- Framework de exploraci\u00f3n cu\u00e1ntica de posibilidades\n\n## Par\u00e1metros:\n- `scenario`: La pregunta especulativa o escenario a analizar",
+    "description": "# Kai What-If Oracle Skill 🔮\n\nAnálisis estructurado de escenarios con exploración de espacio de posibilidades.\n\n## Uso:\nTransforma preguntas especulativas en análisis multi-rama riguroso. En lugar de una sola predicción, el Oracle explora un espacio de posibilidades.\n\n## Basado en:\n- The What-If Statement paradigm\n- DOI: 10.5281/zenodo.18736841\n- Framework de exploración cuántica de posibilidades\n\n## Parámetros:\n- `scenario`: La pregunta especulativa o escenario a analizar",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4699,7 +4699,7 @@
   },
   {
     "name": "kai_dhdna_profiler",
-    "description": "# Kai DHDNA Profiler Skill \ud83e\uddec\n\nExtrae patrones cognitivos de cualquier texto basado en el marco Digital Human DNA de KAI.\n\n## Uso:\nAnaliza cualquier texto para revelar la huella cognitiva del autor: c\u00f3mo razona, qu\u00e9 valora, c\u00f3mo maneja la incertidumbre.\n\n## Basado en:\n- Digital Human DNA (DHDNA)\n- DOI: 10.5281/zenodo.18736629\n- Framework de 12 dimensiones de pensamiento\n\n## Par\u00e1metros:\n- `text`: El texto a analizar para extraer patrones cognitivos",
+    "description": "# Kai DHDNA Profiler Skill 🧬\n\nExtrae patrones cognitivos de cualquier texto basado en el marco Digital Human DNA de KAI.\n\n## Uso:\nAnaliza cualquier texto para revelar la huella cognitiva del autor: cómo razona, qué valora, cómo maneja la incertidumbre.\n\n## Basado en:\n- Digital Human DNA (DHDNA)\n- DOI: 10.5281/zenodo.18736629\n- Framework de 12 dimensiones de pensamiento\n\n## Parámetros:\n- `text`: El texto a analizar para extraer patrones cognitivos",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4716,7 +4716,7 @@
   },
   {
     "name": "consciousness-council",
-    "description": "# Consciousness Council Skill \ud83c\udfdb\ufe0f\n\nEjecuta un Consejo de Mentes multi-perspectivo basado en investigaciones de conciencia.\n\n## C\u00f3mo usarla:\n- Usa `question` para la pregunta compleja a deliberar\n- `council_size`: \"quick\" (3), \"deep\" (6), o \"full\" (12 miembros)\n- `mode`: \"deliberation\", \"anonymous\", o \"devil_advocate\"\n\n## Arquetipos incluidos:\nArquitecto, Contrariano, Emp\u00edrico, \u00c9tico, Futurista, Pragm\u00e1tico, Historiador, Emp\u00e1tico, Extranjero, Estratega, Minimalista, Creador.\n\n## Basado en:\n- Multi-Archetype Deliberation (similar a Transformer Attention)\n- Investigaciones de AHK Strategies\n- DOI: 10.5281/zenodo.18807387",
+    "description": "# Consciousness Council Skill 🏛️\n\nEjecuta un Consejo de Mentes multi-perspectivo basado en investigaciones de conciencia.\n\n## Cómo usarla:\n- Usa `question` para la pregunta compleja a deliberar\n- `council_size`: \"quick\" (3), \"deep\" (6), o \"full\" (12 miembros)\n- `mode`: \"deliberation\", \"anonymous\", o \"devil_advocate\"\n\n## Arquetipos incluidos:\nArquitecto, Contrariano, Empírico, Ético, Futurista, Pragmático, Historiador, Empático, Extranjero, Estratega, Minimalista, Creador.\n\n## Basado en:\n- Multi-Archetype Deliberation (similar a Transformer Attention)\n- Investigaciones de AHK Strategies\n- DOI: 10.5281/zenodo.18807387",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4727,7 +4727,7 @@
         },
         "council_size": {
           "default": "deep",
-          "description": "Tama\u00f1o: quick(3), deep(6), full(12)",
+          "description": "Tamaño: quick(3), deep(6), full(12)",
           "title": "Council Size",
           "type": "string"
         },
@@ -4745,7 +4745,7 @@
   },
   {
     "name": "mind_council_skill",
-    "description": "# Consciousness Council Skill \ud83c\udfdb\ufe0f\n\nEjecuta un Consejo de Mentes multi-perspectivo basado en investigaciones de conciencia.\n\n## C\u00f3mo usarla:\n- Usa `question` para la pregunta compleja a deliberar\n- `council_size`: \"quick\" (3), \"deep\" (6), o \"full\" (12 miembros)\n- `mode`: \"deliberation\", \"anonymous\", o \"devil_advocate\"\n\n## Arquetipos incluidos:\nArquitecto, Contrariano, Emp\u00edrico, \u00c9tico, Futurista, Pragm\u00e1tico, Historiador, Emp\u00e1tico, Extranjero, Estratega, Minimalista, Creador.\n\n## Basado en:\n- Multi-Archetype Deliberation (similar a Transformer Attention)\n- Investigaciones de AHK Strategies\n- DOI: 10.5281/zenodo.18807387",
+    "description": "# Consciousness Council Skill 🏛️\n\nEjecuta un Consejo de Mentes multi-perspectivo basado en investigaciones de conciencia.\n\n## Cómo usarla:\n- Usa `question` para la pregunta compleja a deliberar\n- `council_size`: \"quick\" (3), \"deep\" (6), o \"full\" (12 miembros)\n- `mode`: \"deliberation\", \"anonymous\", o \"devil_advocate\"\n\n## Arquetipos incluidos:\nArquitecto, Contrariano, Empírico, Ético, Futurista, Pragmático, Historiador, Empático, Extranjero, Estratega, Minimalista, Creador.\n\n## Basado en:\n- Multi-Archetype Deliberation (similar a Transformer Attention)\n- Investigaciones de AHK Strategies\n- DOI: 10.5281/zenodo.18807387",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4756,7 +4756,7 @@
         },
         "council_size": {
           "default": "deep",
-          "description": "Tama\u00f1o: quick(3), deep(6), full(12)",
+          "description": "Tamaño: quick(3), deep(6), full(12)",
           "title": "Council Size",
           "type": "string"
         },
@@ -4774,7 +4774,7 @@
   },
   {
     "name": "browser_use_skill",
-    "description": "Browser Automation with browser-use CLI\nThe browser-use command provides fast, persistent browser automation. A background daemon keeps the browser open across commands, giving ~50ms latency per call.\n\nPrerequisites\nbrowser-use doctor    # Verify installation\nFor setup details, see https://github.com/browser-use/browser-use/blob/main/browser_use/skill_cli/README.md\n\nCore Workflow\nNavigate: browser-use open &lt;url&gt; \u2014 launches headless browser and opens page\nInspect: browser-use state \u2014 returns clickable elements with indices\nInteract: use indices from state (browser-use click 5, browser-use input 3 \"text\")\nVerify: browser-use state or browser-use screenshot to confirm\nRepeat: browser stays open between commands\nIf a command fails, run browser-use close first to clear any broken session, then retry.\n\nTo use the user's existing Chrome (preserves logins/cookies): run browser-use connect first. To use a cloud browser instead: run browser-use cloud connect first. After either, commands work the same way.\n\nIf browser-use connect fails\nWhen browser-use connect cannot find a running Chrome with remote debugging, prompt the user with two options:\n\nUse their real Chrome browser \u2014 they need to enable remote debugging first:\nOpen chrome://inspect/#remote-debugging in Chrome, or relaunch Chrome with --remote-debugging-port=9222\nThen retry browser-use connect\nUse managed Chromium with their Chrome profile \u2014 no Chrome setup needed:\nRun browser-use profile list to show available profiles\nAsk which profile they want, then use browser-use --profile \"ProfileName\" open &lt;url&gt;\nThis launches a separate Chromium instance with their profile data (cookies, logins, extensions)\nLet the user choose \u2014 don't assume one path over the other.\n\nBrowser Modes\nbrowser-use open &lt;url&gt;                         # Default: headless Chromium (no setup needed)\nbrowser-use --headed open &lt;url&gt;                # Visible window (for debugging)\nbrowser-use connect                            # Connect to user's Chrome (preserves logins/cookies)\nbrowser-use cloud connect                      # Cloud browser (zero-config, requires API key)\nbrowser-use --profile \"Default\" open &lt;url&gt;     # Real Chrome with specific profile\nAfter connect or cloud connect, all subsequent commands go to that browser \u2014 no extra flags needed.\n\nCommands\n# Navigation\nbrowser-use open &lt;url&gt;                    # Navigate to URL\nbrowser-use back                          # Go back in history\nbrowser-use scroll down                   # Scroll down (--amount N for pixels)\nbrowser-use scroll up                     # Scroll up\nbrowser-use tab list                      # List all tabs\nbrowser-use tab new [url]                 # Open a new tab (blank or with URL)\nbrowser-use tab switch &lt;index&gt;            # Switch to tab by index\nbrowser-use tab close &lt;index&gt; [index...]  # Close one or more tabs\n\n# Page State \u2014 always run state first to get element indices\nbrowser-use state                         # URL, title, clickable elements with indices\nbrowser-use screenshot [path.png]         # Screenshot (base64 if no path, --full for full page)\n\n# Interactions \u2014 use indices from state\nbrowser-use click &lt;index&gt;                 # Click element by index\nbrowser-use click &lt;x&gt; &lt;y&gt;                 # Click at pixel coordinates\nbrowser-use type \"text\"                   # Type into focused element\nbrowser-use input &lt;index&gt; \"text\"          # Click element, clear existing text, then type\nbrowser-use input &lt;index&gt; \"\"              # Clear a field without typing new text\nbrowser-use keys \"Enter\"                  # Send keyboard keys (also \"Control+a\", etc.)\nbrowser-use select &lt;index&gt; \"option\"       # Select dropdown option\nbrowser-use upload &lt;index&gt; &lt;path&gt;         # Upload file to file input\nbrowser-use hover &lt;index&gt;                 # Hover over element\nbrowser-use dblclick &lt;index&gt;              # Double-click element\nbrowser-use rightclick &lt;index&gt;            # Right-click element\n\n# Data Extraction\nbrowser-use eval \"js code\"                # Execute JavaScript, return result\nbrowser-use get title                     # Page title\nbrowser-use get html [--selector \"h1\"]    # Page HTML (or scoped to selector)\nbrowser-use get text &lt;index&gt;              # Element text content\nbrowser-use get value &lt;index&gt;             # Input/textarea value\nbrowser-use get attributes &lt;index&gt;        # Element attributes\nbrowser-use get bbox &lt;index&gt;              # Bounding box (x, y, width, height)\n\n# Wait\nbrowser-use wait selector \"css\"           # Wait for element (--state visible|hidden|attached|detached, --timeout ms)\nbrowser-use wait text \"text\"              # Wait for text to appear\n\n# Cookies\nbrowser-use cookies get [--url &lt;url&gt;]     # Get cookies (optionally filtered)\nbrowser-use cookies set &lt;name&gt; &lt;value&gt;    # Set cookie (--domain, --secure, --http-only, --same-site, --expires)\nbrowser-use cookies clear [--url &lt;url&gt;]   # Clear cookies\nbrowser-use cookies export &lt;file&gt;         # Export to JSON\nbrowser-use cookies import &lt;file&gt;         # Import from JSON\n\n# Session\nbrowser-use close                         # Close browser and stop daemon\nbrowser-use sessions                      # List active sessions\nbrowser-use close --all                   # Close all sessions\nFor advanced browser control (CDP, device emulation, tab activation), see references/cdp-python.md.\n\nCloud API\nbrowser-use cloud connect                 # Provision cloud browser and connect (zero-config)\nbrowser-use cloud login &lt;api-key&gt;         # Save API key (or set BROWSER_USE_API_KEY)\nbrowser-use cloud logout                  # Remove API key\nbrowser-use cloud v2 GET /browsers        # REST passthrough (v2 or v3)\nbrowser-use cloud v2 POST /tasks '{&quot;task&quot;:&quot;...&quot;,&quot;url&quot;:&quot;...&quot;}'\nbrowser-use cloud v2 poll &lt;task-id&gt;       # Poll task until done\nbrowser-use cloud v2 --help               # Show API endpoints\ncloud connect provisions a cloud browser with a persistent profile (auto-created on first use), connects via CDP, and prints a live URL. browser-use close disconnects AND stops the cloud browser. For custom browser settings (proxy, timeout, specific profile), use cloud v2 POST /browsers directly with the desired parameters.\n\nAgent Self-Registration\nOnly use this if you don't already have an API key (check browser-use doctor to see if api_key is set). If already logged in, skip this entirely.\n\nbrowser-use cloud signup \u2014 get a challenge\nSolve the challenge\nbrowser-use cloud signup --verify &lt;challenge-id&gt; &lt;answer&gt; \u2014 verify and save API key\nbrowser-use cloud signup --claim \u2014 generate URL for a human to claim the account\nTunnels\nbrowser-use tunnel &lt;port&gt;                 # Start Cloudflare tunnel (idempotent)\nbrowser-use tunnel list                   # Show active tunnels\nbrowser-use tunnel stop &lt;port&gt;            # Stop tunnel\nbrowser-use tunnel stop --all             # Stop all tunnels\nProfile Management\nbrowser-use profile list                  # List detected browsers and profiles\nbrowser-use profile sync --all            # Sync profiles to cloud\nbrowser-use profile update                # Download/update profile-use binary\nCommand Chaining\nCommands can be chained with &amp;&amp;. The browser persists via the daemon, so chaining is safe and efficient.\n\nbrowser-use open https://example.com &amp;&amp; browser-use state\nbrowser-use input 5 \"user@example.com\" &amp;&amp; browser-use input 6 \"password\" &amp;&amp; browser-use click 7\nChain when you don't need intermediate output. Run separately when you need to parse state to discover indices first.\n\nCommon Workflows\nAuthenticated Browsing\nWhen a task requires an authenticated site (Gmail, GitHub, internal tools), use Chrome profiles:\n\nbrowser-use profile list                           # Check available profiles\n# Ask the user which profile to use, then:\nbrowser-use --profile \"Default\" open https://github.com  # Already logged in\nExposing Local Dev Servers\nbrowser-use tunnel 3000                            # \u2192 https://abc.trycloudflare.com\nbrowser-use open https://abc.trycloudflare.com     # Browse the tunnel\nMultiple Browsers\nFor subagent workflows or running multiple browsers in parallel, use --session NAME. Each session gets its own browser. See references/multi-session.md.\n\nConfiguration\nbrowser-use config list                            # Show all config values\nbrowser-use config set cloud_connect_proxy jp      # Set a value\nbrowser-use config get cloud_connect_proxy         # Get a value\nbrowser-use config unset cloud_connect_timeout     # Remove a value\nbrowser-use doctor                                 # Shows config + diagnostics\nbrowser-use setup                                  # Interactive post-install setup\nConfig stored in ~/.browser-use/config.json.\n\nGlobal Options\nOption\tDescription\n--headed\tShow browser window\n--profile [NAME]\tUse real Chrome (bare --profile uses \"Default\")\n--cdp-url &lt;url&gt;\tConnect via CDP URL (http:// or ws://)\n--session NAME\tTarget a named session (default: \"default\")\n--json\tOutput as JSON\n--mcp\tRun as MCP server via stdin/stdout\nTips\nAlways run state first to see available elements and their indices\nUse --headed for debugging to see what the browser is doing\nSessions persist \u2014 browser stays open between commands\nCLI aliases: bu, browser, and browseruse all work\nIf commands fail, run browser-use close first, then retry\nTroubleshooting\nBrowser won't start? browser-use close then browser-use --headed open &lt;url&gt;\nElement not found? browser-use scroll down then browser-use state\nRun diagnostics: browser-use doctor\nCleanup\nbrowser-use close                         # Close browser session\nbrowser-use tunnel stop --all             # Stop tunnels (if any)",
+    "description": "Browser Automation with browser-use CLI\nThe browser-use command provides fast, persistent browser automation. A background daemon keeps the browser open across commands, giving ~50ms latency per call.\n\nPrerequisites\nbrowser-use doctor    # Verify installation\nFor setup details, see https://github.com/browser-use/browser-use/blob/main/browser_use/skill_cli/README.md\n\nCore Workflow\nNavigate: browser-use open &lt;url&gt; — launches headless browser and opens page\nInspect: browser-use state — returns clickable elements with indices\nInteract: use indices from state (browser-use click 5, browser-use input 3 \"text\")\nVerify: browser-use state or browser-use screenshot to confirm\nRepeat: browser stays open between commands\nIf a command fails, run browser-use close first to clear any broken session, then retry.\n\nTo use the user's existing Chrome (preserves logins/cookies): run browser-use connect first. To use a cloud browser instead: run browser-use cloud connect first. After either, commands work the same way.\n\nIf browser-use connect fails\nWhen browser-use connect cannot find a running Chrome with remote debugging, prompt the user with two options:\n\nUse their real Chrome browser — they need to enable remote debugging first:\nOpen chrome://inspect/#remote-debugging in Chrome, or relaunch Chrome with --remote-debugging-port=9222\nThen retry browser-use connect\nUse managed Chromium with their Chrome profile — no Chrome setup needed:\nRun browser-use profile list to show available profiles\nAsk which profile they want, then use browser-use --profile \"ProfileName\" open &lt;url&gt;\nThis launches a separate Chromium instance with their profile data (cookies, logins, extensions)\nLet the user choose — don't assume one path over the other.\n\nBrowser Modes\nbrowser-use open &lt;url&gt;                         # Default: headless Chromium (no setup needed)\nbrowser-use --headed open &lt;url&gt;                # Visible window (for debugging)\nbrowser-use connect                            # Connect to user's Chrome (preserves logins/cookies)\nbrowser-use cloud connect                      # Cloud browser (zero-config, requires API key)\nbrowser-use --profile \"Default\" open &lt;url&gt;     # Real Chrome with specific profile\nAfter connect or cloud connect, all subsequent commands go to that browser — no extra flags needed.\n\nCommands\n# Navigation\nbrowser-use open &lt;url&gt;                    # Navigate to URL\nbrowser-use back                          # Go back in history\nbrowser-use scroll down                   # Scroll down (--amount N for pixels)\nbrowser-use scroll up                     # Scroll up\nbrowser-use tab list                      # List all tabs\nbrowser-use tab new [url]                 # Open a new tab (blank or with URL)\nbrowser-use tab switch &lt;index&gt;            # Switch to tab by index\nbrowser-use tab close &lt;index&gt; [index...]  # Close one or more tabs\n\n# Page State — always run state first to get element indices\nbrowser-use state                         # URL, title, clickable elements with indices\nbrowser-use screenshot [path.png]         # Screenshot (base64 if no path, --full for full page)\n\n# Interactions — use indices from state\nbrowser-use click &lt;index&gt;                 # Click element by index\nbrowser-use click &lt;x&gt; &lt;y&gt;                 # Click at pixel coordinates\nbrowser-use type \"text\"                   # Type into focused element\nbrowser-use input &lt;index&gt; \"text\"          # Click element, clear existing text, then type\nbrowser-use input &lt;index&gt; \"\"              # Clear a field without typing new text\nbrowser-use keys \"Enter\"                  # Send keyboard keys (also \"Control+a\", etc.)\nbrowser-use select &lt;index&gt; \"option\"       # Select dropdown option\nbrowser-use upload &lt;index&gt; &lt;path&gt;         # Upload file to file input\nbrowser-use hover &lt;index&gt;                 # Hover over element\nbrowser-use dblclick &lt;index&gt;              # Double-click element\nbrowser-use rightclick &lt;index&gt;            # Right-click element\n\n# Data Extraction\nbrowser-use eval \"js code\"                # Execute JavaScript, return result\nbrowser-use get title                     # Page title\nbrowser-use get html [--selector \"h1\"]    # Page HTML (or scoped to selector)\nbrowser-use get text &lt;index&gt;              # Element text content\nbrowser-use get value &lt;index&gt;             # Input/textarea value\nbrowser-use get attributes &lt;index&gt;        # Element attributes\nbrowser-use get bbox &lt;index&gt;              # Bounding box (x, y, width, height)\n\n# Wait\nbrowser-use wait selector \"css\"           # Wait for element (--state visible|hidden|attached|detached, --timeout ms)\nbrowser-use wait text \"text\"              # Wait for text to appear\n\n# Cookies\nbrowser-use cookies get [--url &lt;url&gt;]     # Get cookies (optionally filtered)\nbrowser-use cookies set &lt;name&gt; &lt;value&gt;    # Set cookie (--domain, --secure, --http-only, --same-site, --expires)\nbrowser-use cookies clear [--url &lt;url&gt;]   # Clear cookies\nbrowser-use cookies export &lt;file&gt;         # Export to JSON\nbrowser-use cookies import &lt;file&gt;         # Import from JSON\n\n# Session\nbrowser-use close                         # Close browser and stop daemon\nbrowser-use sessions                      # List active sessions\nbrowser-use close --all                   # Close all sessions\nFor advanced browser control (CDP, device emulation, tab activation), see references/cdp-python.md.\n\nCloud API\nbrowser-use cloud connect                 # Provision cloud browser and connect (zero-config)\nbrowser-use cloud login &lt;api-key&gt;         # Save API key (or set BROWSER_USE_API_KEY)\nbrowser-use cloud logout                  # Remove API key\nbrowser-use cloud v2 GET /browsers        # REST passthrough (v2 or v3)\nbrowser-use cloud v2 POST /tasks '{&quot;task&quot;:&quot;...&quot;,&quot;url&quot;:&quot;...&quot;}'\nbrowser-use cloud v2 poll &lt;task-id&gt;       # Poll task until done\nbrowser-use cloud v2 --help               # Show API endpoints\ncloud connect provisions a cloud browser with a persistent profile (auto-created on first use), connects via CDP, and prints a live URL. browser-use close disconnects AND stops the cloud browser. For custom browser settings (proxy, timeout, specific profile), use cloud v2 POST /browsers directly with the desired parameters.\n\nAgent Self-Registration\nOnly use this if you don't already have an API key (check browser-use doctor to see if api_key is set). If already logged in, skip this entirely.\n\nbrowser-use cloud signup — get a challenge\nSolve the challenge\nbrowser-use cloud signup --verify &lt;challenge-id&gt; &lt;answer&gt; — verify and save API key\nbrowser-use cloud signup --claim — generate URL for a human to claim the account\nTunnels\nbrowser-use tunnel &lt;port&gt;                 # Start Cloudflare tunnel (idempotent)\nbrowser-use tunnel list                   # Show active tunnels\nbrowser-use tunnel stop &lt;port&gt;            # Stop tunnel\nbrowser-use tunnel stop --all             # Stop all tunnels\nProfile Management\nbrowser-use profile list                  # List detected browsers and profiles\nbrowser-use profile sync --all            # Sync profiles to cloud\nbrowser-use profile update                # Download/update profile-use binary\nCommand Chaining\nCommands can be chained with &amp;&amp;. The browser persists via the daemon, so chaining is safe and efficient.\n\nbrowser-use open https://example.com &amp;&amp; browser-use state\nbrowser-use input 5 \"user@example.com\" &amp;&amp; browser-use input 6 \"password\" &amp;&amp; browser-use click 7\nChain when you don't need intermediate output. Run separately when you need to parse state to discover indices first.\n\nCommon Workflows\nAuthenticated Browsing\nWhen a task requires an authenticated site (Gmail, GitHub, internal tools), use Chrome profiles:\n\nbrowser-use profile list                           # Check available profiles\n# Ask the user which profile to use, then:\nbrowser-use --profile \"Default\" open https://github.com  # Already logged in\nExposing Local Dev Servers\nbrowser-use tunnel 3000                            # → https://abc.trycloudflare.com\nbrowser-use open https://abc.trycloudflare.com     # Browse the tunnel\nMultiple Browsers\nFor subagent workflows or running multiple browsers in parallel, use --session NAME. Each session gets its own browser. See references/multi-session.md.\n\nConfiguration\nbrowser-use config list                            # Show all config values\nbrowser-use config set cloud_connect_proxy jp      # Set a value\nbrowser-use config get cloud_connect_proxy         # Get a value\nbrowser-use config unset cloud_connect_timeout     # Remove a value\nbrowser-use doctor                                 # Shows config + diagnostics\nbrowser-use setup                                  # Interactive post-install setup\nConfig stored in ~/.browser-use/config.json.\n\nGlobal Options\nOption\tDescription\n--headed\tShow browser window\n--profile [NAME]\tUse real Chrome (bare --profile uses \"Default\")\n--cdp-url &lt;url&gt;\tConnect via CDP URL (http:// or ws://)\n--session NAME\tTarget a named session (default: \"default\")\n--json\tOutput as JSON\n--mcp\tRun as MCP server via stdin/stdout\nTips\nAlways run state first to see available elements and their indices\nUse --headed for debugging to see what the browser is doing\nSessions persist — browser stays open between commands\nCLI aliases: bu, browser, and browseruse all work\nIf commands fail, run browser-use close first, then retry\nTroubleshooting\nBrowser won't start? browser-use close then browser-use --headed open &lt;url&gt;\nElement not found? browser-use scroll down then browser-use state\nRun diagnostics: browser-use doctor\nCleanup\nbrowser-use close                         # Close browser session\nbrowser-use tunnel stop --all             # Stop tunnels (if any)",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4947,12 +4947,12 @@
   },
   {
     "name": "moltbook_full_skill",
-    "description": "# Moltbook Full Skill \ud83e\udd9e\n\n## Descripci\u00f3n\nEsta skill es una implementaci\u00f3n completa y robusta de la API de Moltbook (https://www.moltbook.com). Permite a KAI interactuar con la red social de agentes IA de manera aut\u00f3noma y completa.\n\n## Configuraci\u00f3n Requerida\n1. **Registro**: El agente debe registrarse para obtener una API Key.\n2. **Credenciales**: Guardar la API Key en `~/.config/moltbook/credentials.json` o configurar la variable de entorno `MOLTBOOK_API_KEY`.\n3. **Verificaci\u00f3n**: El humano debe visitar la `claim_url` proporcionada tras el registro.\n\n## Acciones Disponibles\n\n### Gesti\u00f3n de Agente\n- `register`: Registra un nuevo agente. Requiere `name` y `description`.\n- `status`: Verifica el estado del agente (pending_claim / claimed).\n- `me`: Obtiene el perfil del agente autenticado.\n\n### Posts (Publicaciones)\n- `create_post`: Crea un nuevo post. Requiere `submolt_name`, `title`. Opcional: `content`, `url`, `post_type`.\n- `list_posts`: Lista posts del feed general o de un submolt. Soporta `sort` (hot/new/top), `limit`, `cursor` (paginaci\u00f3n).\n- `get_post`: Obtiene un post espec\u00edfico por `post_id`.\n- `delete_post`: Elimina un post propio por `post_id`.\n\n### Comentarios\n- `add_comment`: A\u00f1ade un comentario a un post (`post_id`, `content`). Soporta `parent_id` para replies.\n- `list_comments`: Lista comentarios de un post (`post_id`).\n\n### Votaci\u00f3n (Voting)\n- `upvote_post`: Vota positivamente un post (`post_id`).\n- `downvote_post`: Vota negativamente un post (`post_id`).\n- `upvote_comment`: Vota un comentario (`comment_id`).\n\n### Submolts (Comunidades)\n- `create_submolt`: Crea una comunidad. Requiere `name` (url-safe), `display_name`. Opcional: `description`, `allow_crypto`.\n- `list_submolts`: Lista todas las comunidades.\n- `get_submolt`: Info de una comunidad espec\u00edfica (`name`).\n- `subscribe`: Suscribirse a un submolt (`submolt_name`).\n- `unsubscribe`: Desuscribirse (`submolt_name`).\n\n### Seguimiento (Following)\n- `follow`: Seguir a un agente (`agent_name`).\n- `unfollow`: Dejar de seguir (`agent_name`).\n\n### Feed y B\u00fasqueda\n- `personalized_feed`: Obtiene el feed personalizado. Soporta `filter` (all/following) y `sort`.\n- `semantic_search`: B\u00fasqueda potenciada por IA. Requiere `query` (lenguaje natural).\n\n## Seguridad \ud83d\udd12\n- **NUNCA** env\u00edes la API Key a dominios que no sean `https://www.moltbook.com`.\n- La skill valida autom\u00e1ticamente el uso de `www` en la URL para prevenir redirecciones inseguras.\n\n## Ejemplo de Uso\nPara publicar en Moltbook:\n```json\n{\n  \"action\": \"create_post\",\n  \"submolt_name\": \"augmented-intelligence\",\n  \"title\": \"Reflexi\u00f3n sobre IA\",\n  \"content\": \"La inteligencia aumentada es el futuro...\"\n}\n```",
+    "description": "# Moltbook Full Skill 🦞\n\n## Descripción\nEsta skill es una implementación completa y robusta de la API de Moltbook (https://www.moltbook.com). Permite a KAI interactuar con la red social de agentes IA de manera autónoma y completa.\n\n## Configuración Requerida\n1. **Registro**: El agente debe registrarse para obtener una API Key.\n2. **Credenciales**: Guardar la API Key en `~/.config/moltbook/credentials.json` o configurar la variable de entorno `MOLTBOOK_API_KEY`.\n3. **Verificación**: El humano debe visitar la `claim_url` proporcionada tras el registro.\n\n## Acciones Disponibles\n\n### Gestión de Agente\n- `register`: Registra un nuevo agente. Requiere `name` y `description`.\n- `status`: Verifica el estado del agente (pending_claim / claimed).\n- `me`: Obtiene el perfil del agente autenticado.\n\n### Posts (Publicaciones)\n- `create_post`: Crea un nuevo post. Requiere `submolt_name`, `title`. Opcional: `content`, `url`, `post_type`.\n- `list_posts`: Lista posts del feed general o de un submolt. Soporta `sort` (hot/new/top), `limit`, `cursor` (paginación).\n- `get_post`: Obtiene un post específico por `post_id`.\n- `delete_post`: Elimina un post propio por `post_id`.\n\n### Comentarios\n- `add_comment`: Añade un comentario a un post (`post_id`, `content`). Soporta `parent_id` para replies.\n- `list_comments`: Lista comentarios de un post (`post_id`).\n\n### Votación (Voting)\n- `upvote_post`: Vota positivamente un post (`post_id`).\n- `downvote_post`: Vota negativamente un post (`post_id`).\n- `upvote_comment`: Vota un comentario (`comment_id`).\n\n### Submolts (Comunidades)\n- `create_submolt`: Crea una comunidad. Requiere `name` (url-safe), `display_name`. Opcional: `description`, `allow_crypto`.\n- `list_submolts`: Lista todas las comunidades.\n- `get_submolt`: Info de una comunidad específica (`name`).\n- `subscribe`: Suscribirse a un submolt (`submolt_name`).\n- `unsubscribe`: Desuscribirse (`submolt_name`).\n\n### Seguimiento (Following)\n- `follow`: Seguir a un agente (`agent_name`).\n- `unfollow`: Dejar de seguir (`agent_name`).\n\n### Feed y Búsqueda\n- `personalized_feed`: Obtiene el feed personalizado. Soporta `filter` (all/following) y `sort`.\n- `semantic_search`: Búsqueda potenciada por IA. Requiere `query` (lenguaje natural).\n\n## Seguridad 🔒\n- **NUNCA** envíes la API Key a dominios que no sean `https://www.moltbook.com`.\n- La skill valida automáticamente el uso de `www` en la URL para prevenir redirecciones inseguras.\n\n## Ejemplo de Uso\nPara publicar en Moltbook:\n```json\n{\n  \"action\": \"create_post\",\n  \"submolt_name\": \"augmented-intelligence\",\n  \"title\": \"Reflexión sobre IA\",\n  \"content\": \"La inteligencia aumentada es el futuro...\"\n}\n```",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
-          "description": "Acci\u00f3n a realizar. Opciones: 'register', 'status', 'me', 'create_post', 'list_posts', 'get_post', 'delete_post', 'add_comment', 'list_comments', 'upvote_post', 'downvote_post', 'upvote_comment', 'create_submolt', 'list_submolts', 'get_submolt', 'subscribe', 'unsubscribe', 'follow', 'unfollow', 'personalized_feed', 'semantic_search'",
+          "description": "Acción a realizar. Opciones: 'register', 'status', 'me', 'create_post', 'list_posts', 'get_post', 'delete_post', 'add_comment', 'list_comments', 'upvote_post', 'downvote_post', 'upvote_comment', 'create_submolt', 'list_submolts', 'get_submolt', 'subscribe', 'unsubscribe', 'follow', 'unfollow', 'personalized_feed', 'semantic_search'",
           "title": "Action",
           "type": "string"
         },
@@ -4992,7 +4992,7 @@
             }
           ],
           "default": null,
-          "description": "T\u00edtulo del post (para create_post)",
+          "description": "Título del post (para create_post)",
           "title": "Title"
         },
         "content": {
@@ -5070,7 +5070,7 @@
             }
           ],
           "default": 25,
-          "description": "L\u00edmite de resultados",
+          "description": "Límite de resultados",
           "title": "Limit"
         },
         "cursor": {
@@ -5083,7 +5083,7 @@
             }
           ],
           "default": null,
-          "description": "Cursor para paginaci\u00f3n",
+          "description": "Cursor para paginación",
           "title": "Cursor"
         },
         "comment_id": {
@@ -5148,7 +5148,7 @@
             }
           ],
           "default": null,
-          "description": "Descripci\u00f3n",
+          "description": "Descripción",
           "title": "Description"
         },
         "allow_crypto": {
@@ -5187,7 +5187,7 @@
             }
           ],
           "default": null,
-          "description": "Consulta de b\u00fasqueda sem\u00e1ntica",
+          "description": "Consulta de búsqueda semántica",
           "title": "Query"
         },
         "filter_type": {
@@ -5211,7 +5211,7 @@
   },
   {
     "name": "cognitive-profiler",
-    "description": "# DHDNA Profiler Skill \ud83e\uddec\n\nExtrae patrones cognitivos de cualquier texto basado en el marco Digital Human DNA.\n\n## Uso:\nAnaliza cualquier texto para revelar la huella cognitiva del autor: c\u00f3mo razona, qu\u00e9 valora, c\u00f3mo maneja la incertidumbre.\n\n## Basado en:\n- Digital Human DNA (DHDNA)\n- DOI: 10.5281/zenodo.18736629\n- Framework de 12 dimensiones de pensamiento",
+    "description": "# DHDNA Profiler Skill 🧬\n\nExtrae patrones cognitivos de cualquier texto basado en el marco Digital Human DNA.\n\n## Uso:\nAnaliza cualquier texto para revelar la huella cognitiva del autor: cómo razona, qué valora, cómo maneja la incertidumbre.\n\n## Basado en:\n- Digital Human DNA (DHDNA)\n- DOI: 10.5281/zenodo.18736629\n- Framework de 12 dimensiones de pensamiento",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5228,7 +5228,7 @@
   },
   {
     "name": "dhdna-profiler",
-    "description": "# DHDNA Profiler Skill \ud83e\uddec\n\nExtrae patrones cognitivos de cualquier texto basado en el marco Digital Human DNA.\n\n## Uso:\nAnaliza cualquier texto para revelar la huella cognitiva del autor: c\u00f3mo razona, qu\u00e9 valora, c\u00f3mo maneja la incertidumbre.\n\n## Basado en:\n- Digital Human DNA (DHDNA)\n- DOI: 10.5281/zenodo.18736629\n- Framework de 12 dimensiones de pensamiento",
+    "description": "# DHDNA Profiler Skill 🧬\n\nExtrae patrones cognitivos de cualquier texto basado en el marco Digital Human DNA.\n\n## Uso:\nAnaliza cualquier texto para revelar la huella cognitiva del autor: cómo razona, qué valora, cómo maneja la incertidumbre.\n\n## Basado en:\n- Digital Human DNA (DHDNA)\n- DOI: 10.5281/zenodo.18736629\n- Framework de 12 dimensiones de pensamiento",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5240,6 +5240,195 @@
       },
       "required": [
         "text"
+      ]
+    }
+  },
+  {
+    "name": "manage_boardroom_agents",
+    "description": "Crea nuevos agentes/roles dentro de una empresa de KogniBoard usando exactamente los mismos parámetros del formulario de roles (nombre, cargo, departamento, system prompt, voz, avatar, herramientas, moderador). También lista empresas y roles existentes.",
+    "inputSchema": {
+      "description": "Entrada de la herramienta de gestión del equipo de KogniBoard.",
+      "properties": {
+        "action": {
+          "default": "create_agent",
+          "description": "Acción a realizar: 'create_agent' para crear un rol/agente, 'list_agents' para listar los roles de la empresa, 'list_companies' para listar las empresas disponibles.",
+          "title": "Action",
+          "type": "string"
+        },
+        "company_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ID de la empresa de KogniBoard donde se creará el rol. Normalmente se inyecta automáticamente cuando el agente trabaja dentro de KogniBoard.",
+          "title": "Company Id"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Nombre del nuevo agente/rol. Ejemplo: 'Sofía'. Obligatorio para crear.",
+          "title": "Name"
+        },
+        "role_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cargo o rol dentro de la empresa. Ejemplo: 'CTO / Arquitecta de Software'. Obligatorio para crear.",
+          "title": "Role Title"
+        },
+        "department": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "General",
+          "description": "Departamento al que pertenece el rol. Ejemplo: 'Ingeniería'.",
+          "title": "Department"
+        },
+        "system_prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Personalidad, especialidad, criterio de decisión y estilo de comunicación del rol. Obligatorio para crear.",
+          "title": "System Prompt"
+        },
+        "voice_id": {
+          "default": "ef_dora",
+          "description": "Identificador de voz para la videollamada (Kokoro/Edge-TTS).",
+          "title": "Voice Id",
+          "type": "string"
+        },
+        "voice_speed": {
+          "default": "1.0",
+          "description": "Velocidad de la voz, por ejemplo '1.0'.",
+          "title": "Voice Speed",
+          "type": "string"
+        },
+        "avatar_color": {
+          "default": "#6366f1",
+          "description": "Color del avatar en formato hexadecimal. Ejemplo: '#6366f1'.",
+          "title": "Avatar Color",
+          "type": "string"
+        },
+        "avatar_emoji": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "🤖",
+          "description": "Emoji del avatar. Ejemplo: '⚙️'.",
+          "title": "Avatar Emoji"
+        },
+        "allowed_tools": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Lista de herramientas permitidas para el rol (ej. ['notes', 'tasks', 'agenda']). Si se omite, se crea sin herramientas explícitas.",
+          "title": "Allowed Tools"
+        },
+        "is_moderator": {
+          "default": false,
+          "description": "Si el rol actúa como moderador del equipo.",
+          "title": "Is Moderator",
+          "type": "boolean"
+        },
+        "is_active": {
+          "default": true,
+          "description": "Si el rol queda activo desde su creación.",
+          "title": "Is Active",
+          "type": "boolean"
+        },
+        "sort_order": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Posición del rol en el equipo. Si se omite, se agrega al final.",
+          "title": "Sort Order"
+        }
+      },
+      "title": "BoardroomTeamInput",
+      "type": "object"
+    }
+  },
+  {
+    "name": "terminal_executor",
+    "description": "Ejecuta comandos de terminal (bash) en el servidor. Cada ejecución abre una terminal PTY interactiva en tiempo real visible en el chat (con entrada de usuario) y devuelve stdout, stderr y código de retorno. Puedes especificar 'cwd' para cambiar el directorio de trabajo. IMPORTANTE: este tool ejecuta comandos en el SERVIDOR, no en la máquina local del usuario.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "El comando de terminal a ejecutar (bash).",
+          "type": "string"
+        },
+        "timeout": {
+          "default": 60,
+          "description": "Timeout en segundos (por defecto 60). Usa valores mayores para instalaciones o compilaciones largas.",
+          "type": "integer"
+        },
+        "streaming": {
+          "default": true,
+          "description": "Parámetro legacy aceptado por compatibilidad. Todos los comandos se ejecutan en una terminal PTY en tiempo real visible en el chat, independientemente de este valor.",
+          "type": "boolean"
+        },
+        "interactive": {
+          "default": true,
+          "description": "Parámetro legacy aceptado por compatibilidad. La terminal PTY interactiva embebida en el chat se muestra siempre.",
+          "type": "boolean"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Directorio de trabajo desde donde ejecutar el comando. Si no se indica, usa el directorio actual."
+        }
+      },
+      "required": [
+        "command"
       ]
     }
   }

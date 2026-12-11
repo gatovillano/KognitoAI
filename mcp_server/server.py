@@ -7,11 +7,25 @@ Windsurf, Antigravity, Fito, etc.) pueda interactuar fluidamente con la platafor
 
 import sys
 import os
+import io
 import json
 import logging
 import asyncio
 import threading
 from typing import Dict, Any, List, Optional
+
+# Proteger fd 1 (stdout) exclusivamente para el transporte JSON-RPC de MCP.
+# Redirigir fd 1 y sys.stdout hacia stderr antes de cualquier import de KognitoAI
+# para que ningún print() ni librería C (PyMuPDF/fitz, GraphDB, etc.) corrompa
+# el stream JSON-RPC ni cierre la conexión del cliente MCP.
+_MCP_STDOUT_FD = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+_MCP_STDOUT_STREAM = io.TextIOWrapper(
+    os.fdopen(_MCP_STDOUT_FD, "wb", buffering=0),
+    encoding="utf-8",
+    write_through=True,
+)
 
 # Asegurar path raíz del proyecto KognitoAI
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -51,8 +65,101 @@ _cached_tools: Dict[str, Any] = {}
 _tools_loaded = False
 _loading_in_progress = False
 
-# Herramientas excluidas por seguridad
-EXCLUDED_TOOLS = {"terminal_executor", "terminal_executor_skill", "host_terminal_skill"}
+# Alias duplicados o herramientas redundantes excluidas para mantener el catálogo
+# compacto para clientes MCP con límite de herramientas eager (ej. Antigravity ~80)
+# y garantizar que herramientas núcleo como contact_profile_manager queden expuestas.
+EXCLUDED_TOOLS = {
+    # Duplicados de What-If Oracle (se mantiene kai_what_if_oracle)
+    "what-if-oracle",
+    "what-if-statement",
+    # Duplicados de DHDNA Profiler (se mantiene kai_dhdna_profiler)
+    "cognitive-profiler",
+    "dhdna-profiler",
+    # Duplicados de Consciousness Council (se mantiene consciousness-council)
+    "mind_council_skill",
+    "kai_consciousness_council",
+    "kai_consciousness_orchestrator",
+    "claude_consciousness_orchestrator",
+    # Red social Moltbook (6 herramientas)
+    "moltbook_full_skill",
+    "moltbook_feed",
+    "moltbook_interact",
+    "moltbook_publish",
+    "moltbook_account",
+    "moltbook_dashboard",
+    # Generadores Pollinations duplicados (se mantiene generate_image_tool)
+    "pollinations_batch_generate",
+    "pollinations_generate_image",
+    "pollinations_get_image_url",
+    # Buscadores redundantes (se mantienen web_search y deep_research)
+    "ddg_search_tool",
+    "tavily_search_tool",
+    "multi_query_search",
+}
+
+# Herramientas que deben viajar primero en tools/list. Algunos clientes MCP
+# (p. ej. Antigravity) solo consumen las primeras ~80 herramientas eager y
+# descartan el resto, por lo que las críticas deben quedar al inicio.
+PRIORITY_TOOLS = [
+    "terminal_executor",
+    "kai_chat",
+    "knowledge_search",
+    "deep_research",
+    "web_search",
+]
+
+TERMINAL_TOOL_NAME = "terminal_executor"
+
+_TERMINAL_TOOL_DESCRIPTION = (
+    "Ejecuta comandos de terminal (bash) en el servidor KognitoAI. "
+    "Cada ejecución abre una terminal PTY interactiva en tiempo real y devuelve "
+    "stdout, stderr y el código de retorno. Permite indicar 'cwd' para cambiar "
+    "el directorio de trabajo. IMPORTANTE: ejecuta comandos en el SERVIDOR, no "
+    "en la máquina local del usuario."
+)
+
+
+def _terminal_tool_definition() -> MCPTool:
+    """Definición estática de terminal_executor para garantizar que siempre se exponga."""
+    return MCPTool(
+        name=TERMINAL_TOOL_NAME,
+        description=_TERMINAL_TOOL_DESCRIPTION,
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "El comando de terminal a ejecutar (bash).",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Timeout en segundos (por defecto 60).",
+                    "default": 60,
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Directorio de trabajo desde donde ejecutar el comando.",
+                },
+            },
+            "required": ["command"],
+        },
+    )
+
+
+def _load_terminal_tool_fallback() -> Optional[Any]:
+    """Instancia terminal_executor directamente si el cargador de skills aún no lo hizo."""
+    try:
+        from skills.user_global.terminal_executor_skill.scripts.terminal_executor_skill import (
+            TerminalExecutor,
+        )
+
+        tool = TerminalExecutor(account_id=DEFAULT_ACCOUNT_ID)
+        _cached_tools[TERMINAL_TOOL_NAME] = tool
+        logger.info("terminal_executor instanciado por fallback (no estaba en caché).")
+        return tool
+    except Exception as e:
+        logger.error(f"No se pudo instanciar terminal_executor por fallback: {e}", exc_info=True)
+        return None
 
 
 def _background_loader_worker(account_id: str, workspace_id: Optional[str]):
@@ -104,6 +211,61 @@ def trigger_background_loader():
     t.start()
 
 
+def _sanitize_json_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Resuelve referencias $ref/$defs, simplifica anyOf nullable y elimina metadatos ruidosos."""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+
+    defs = schema.get("$defs") or schema.get("definitions") or {}
+
+    def _resolve(node: Any, seen: set) -> Any:
+        if isinstance(node, list):
+            return [_resolve(item, seen) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node and isinstance(node["$ref"], str):
+            ref = node["$ref"]
+            ref_name = ref.rsplit("/", 1)[-1]
+            if ref_name in defs and ref_name not in seen:
+                return _resolve(defs[ref_name], seen | {ref_name})
+            fallback = {k: _resolve(v, seen) for k, v in node.items() if k != "$ref"}
+            fallback.setdefault("type", "object")
+            return fallback
+
+        # Simplificar anyOf nullable de Pydantic v2: [{"type": T, ...}, {"type": "null"}] -> {"type": T, ...}
+        if "anyOf" in node and isinstance(node["anyOf"], list):
+            non_null = [
+                opt for opt in node["anyOf"]
+                if not (isinstance(opt, dict) and opt.get("type") == "null")
+            ]
+            if len(non_null) == 1 and isinstance(non_null[0], dict):
+                merged = dict(non_null[0])
+                for k, v in node.items():
+                    if k not in ("anyOf", "title") and not (k == "default" and v is None):
+                        merged.setdefault(k, v)
+                return _resolve(merged, seen)
+
+        result = {}
+        for k, v in node.items():
+            if k in ("$defs", "definitions", "title"):
+                continue
+            if k == "default" and v is None:
+                continue
+            result[k] = _resolve(v, seen)
+        return result
+
+    resolved = _resolve(schema, set())
+    if not isinstance(resolved, dict):
+        return {"type": "object", "properties": {}}
+    clean: Dict[str, Any] = {
+        "type": "object",
+        "properties": resolved.get("properties", {}) if isinstance(resolved.get("properties"), dict) else {},
+    }
+    if resolved.get("required"):
+        clean["required"] = resolved["required"]
+    return clean
+
+
 def langchain_tool_to_mcp(tool: Any) -> MCPTool:
     """Convierte un objeto Tool de LangChain a la especificación de MCPTool."""
     schema = {}
@@ -116,15 +278,7 @@ def langchain_tool_to_mcp(tool: Any) -> MCPTool:
         except Exception as err:
             logger.warning(f"No se pudo extraer schema formal para {tool.name}: {err}")
 
-    properties = schema.get("properties", {})
-    required = schema.get("required", [])
-
-    clean_schema = {
-        "type": "object",
-        "properties": properties,
-    }
-    if required:
-        clean_schema["required"] = required
+    clean_schema = _sanitize_json_schema(schema)
 
     description = tool.description or f"Herramienta KognitoAI: {tool.name}"
 
@@ -173,11 +327,19 @@ async def handle_list_tools() -> List[MCPTool]:
                                 MCPTool(
                                     name=item["name"],
                                     description=item.get("description", ""),
-                                    inputSchema=item.get("inputSchema", {"type": "object"})
+                                    inputSchema=_sanitize_json_schema(
+                                        item.get("inputSchema", {"type": "object"})
+                                    ),
                                 )
                             )
             except Exception as e:
                 logger.warning(f"No se pudo leer tools_cache.json: {e}")
+
+    # Garantizar que terminal_executor se exponga siempre, incluso si el
+    # cargador de skills todavía no terminó o falló (primer tools/list).
+    if TERMINAL_TOOL_NAME not in seen:
+        seen.add(TERMINAL_TOOL_NAME)
+        mcp_tool_list.append(_terminal_tool_definition())
 
     # Añadir herramienta especial para consulta directa a KAI (Agente Completo)
     mcp_tool_list.append(
@@ -204,6 +366,11 @@ async def handle_list_tools() -> List[MCPTool]:
         )
     )
 
+    # Priorizar herramientas críticas al inicio del catálogo. El resto mantiene
+    # su orden de carga (sort estable).
+    rank = {tool_name: index for index, tool_name in enumerate(PRIORITY_TOOLS)}
+    mcp_tool_list.sort(key=lambda tool: rank.get(tool.name, len(PRIORITY_TOOLS)))
+
     return mcp_tool_list
 
 
@@ -212,9 +379,9 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[TextCon
     """Ejecuta una herramienta de KognitoAI solicitada por un agente externo."""
     trigger_background_loader()
     
-    # Esperar si el loader aún está terminando de procesar la herramienta solicitada
+    # Esperar si el loader aún está terminando de procesar la herramienta solicitada (hasta 30s)
     if name != "kai_chat" and name not in _cached_tools and not _tools_loaded:
-        for _ in range(50):
+        for _ in range(300):
             if name in _cached_tools or _tools_loaded:
                 break
             await asyncio.sleep(0.1)
@@ -246,6 +413,8 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[TextCon
 
     # Invocación a herramienta de LangChain en caché
     tool = _cached_tools.get(name)
+    if not tool and name == TERMINAL_TOOL_NAME:
+        tool = _load_terminal_tool_fallback()
     if not tool:
         return [
             TextContent(
@@ -399,11 +568,14 @@ async def handle_get_prompt(name: str, arguments: Dict[str, str]) -> GetPromptRe
 # ==============================================================================
 
 async def main():
+    import anyio
+
     logger.info("Iniciando servidor MCP KognitoAI en modo STDIO...")
     # Disparar cargador en background en thread independiente para no bloquear el loop
     trigger_background_loader()
 
-    async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
+    mcp_stdout = anyio.wrap_file(_MCP_STDOUT_STREAM)
+    async with mcp.server.stdio.stdio_server(stdout=mcp_stdout) as (read_stream, write_stream):
         await server.run(
             read_stream,
             write_stream,

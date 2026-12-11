@@ -825,8 +825,12 @@ class AgendaEvent(Base):
 
     def to_dict(self, timezone_str: str | None = "UTC") -> Dict[str, Any]:
         """Convierte el objeto a un diccionario para su uso en APIs."""
-        user_tz = pytz.timezone(timezone_str) if timezone_str else pytz.utc
+        try:
+            user_tz = pytz.timezone(timezone_str) if timezone_str else pytz.utc
+        except pytz.UnknownTimeZoneError:
+            user_tz = pytz.utc
         local_datetime = self.event_datetime_utc.astimezone(user_tz)
+        local_end_datetime = self.end_date.astimezone(user_tz) if self.end_date else None
         
         workspace_name = None
         workspace_color = None
@@ -850,7 +854,7 @@ class AgendaEvent(Base):
             "location": self.location,
             "event_datetime_utc": self.event_datetime_utc.isoformat(),
             "event_datetime_local": local_datetime.isoformat(),
-            "end_date": self.end_date.isoformat() if self.end_date else None,
+            "end_date": local_end_datetime.isoformat() if local_end_datetime else None,
             "user_timezone": str(user_tz),
             "is_active": self.is_active,
             "is_private": self.is_private, # Nuevo campo
@@ -1106,6 +1110,17 @@ class Task(Base):
         secondary="task_contact_profiles_association",
         back_populates="tasks"
     )
+
+    @property
+    def workspace_name(self):
+        # Solo si la relación ya está cargada: evita lazy-load (peligroso en async).
+        workspace = self.__dict__.get("workspace")
+        return workspace.name if workspace else None
+
+    @property
+    def workspace_color(self):
+        workspace = self.__dict__.get("workspace")
+        return workspace.color if workspace else None
 
     def __repr__(self):
         return f"<Task(id={self.id}, description='{self.description[:50]}...', is_completed={self.is_completed})>"
@@ -1426,6 +1441,9 @@ async def create_tables():
                 await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
                 logger.info("Extensiones pgvector y pgcrypto verificadas/creadas.")
                 
+                # Asegura que los modelos de módulos nativos estén registrados en Base.metadata
+                import api.email_management.models  # noqa: F401
+
                 # Crea todas las tablas que heredan de Base
                 await conn.run_sync(Base.metadata.create_all)
                 logger.info("✅ Tablas de la base de datos verificadas/creadas exitosamente.")
@@ -1435,6 +1453,49 @@ async def create_tables():
                     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS cloud_storage_path VARCHAR",
                     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS local_base_path VARCHAR",
                     "ALTER TABLE langchain_pg_embedding ADD COLUMN IF NOT EXISTS is_graph_processed BOOLEAN NOT NULL DEFAULT false",
+                    "UPDATE accounts SET installed_extensions = installed_extensions - 'email_management' WHERE installed_extensions ? 'email_management'",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid()",
+                    "UPDATE user_email_configs SET id = gen_random_uuid() WHERE id IS NULL",
+                    "ALTER TABLE user_email_configs ALTER COLUMN id SET NOT NULL",
+                    """
+                    DO $$
+                    DECLARE
+                        pk_name TEXT;
+                        pk_cols TEXT;
+                    BEGIN
+                        SELECT c.conname, string_agg(a.attname, ',' ORDER BY a.attnum)
+                        INTO pk_name, pk_cols
+                        FROM pg_constraint c
+                        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                        WHERE c.conrelid = 'user_email_configs'::regclass AND c.contype = 'p'
+                        GROUP BY c.conname;
+
+                        IF pk_name IS NOT NULL AND pk_cols = 'account_id' THEN
+                            EXECUTE format('ALTER TABLE user_email_configs DROP CONSTRAINT %I', pk_name);
+                            ALTER TABLE user_email_configs ADD PRIMARY KEY (id);
+                        ELSIF pk_name IS NULL THEN
+                            ALTER TABLE user_email_configs ADD PRIMARY KEY (id);
+                        END IF;
+                    END $$;
+                    """,
+                    "CREATE INDEX IF NOT EXISTS ix_user_email_configs_account_id ON user_email_configs (account_id)",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS label VARCHAR(100) NOT NULL DEFAULT 'Principal'",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS color VARCHAR(20) NOT NULL DEFAULT '#6366f1'",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT false",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS allow_agent_autonomous_send BOOLEAN NOT NULL DEFAULT false",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS autonomous_send_authorized_at TIMESTAMPTZ",
+                    """
+                    UPDATE user_email_configs u
+                    SET is_default = true
+                    WHERE u.id IN (
+                        SELECT DISTINCT ON (account_id) id
+                        FROM user_email_configs
+                        WHERE account_id NOT IN (
+                            SELECT account_id FROM user_email_configs WHERE is_default = true
+                        )
+                        ORDER BY account_id, created_at ASC
+                    )
+                    """,
                 ]
                 for migration_sql in migrations:
                     try:

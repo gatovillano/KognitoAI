@@ -1,0 +1,373 @@
+# ==============================================================================
+# docker-compose.prod.yml — Kognito Cloud (Fase 2 · VPS Linux 8 GB RAM)
+# ==============================================================================
+# - Aislado del docker-compose.yml local (NO renombrar a docker-compose.override.yml).
+# - Usa imágenes preconstruidas en GHCR (cero compilación en la VPS).
+# - Solo `proxy` publica puertos 80/443; cero puertos internos expuestos.
+# - Stack base suma <= 6.13 GB de mem_limit, dejando >= 1.5 GB libres para OS.
+# - Perfiles opcionales (OFF por defecto): onlyoffice, kokoro, monitoring.
+#
+# Uso en VPS (cuando se active Fase 2):
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+# ==============================================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Reverse Proxy HTTPS (ÚNICO servicio con puertos públicos 80/443)
+  # ----------------------------------------------------------------------------
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: kognito_proxy_prod
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_CERTS_DIR:-./certs}:/etc/nginx/certs:ro
+    depends_on:
+      frontend:
+        condition: service_started
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 2. Frontend Next.js (Preconstruido en GHCR · Host único https://kognitoai.cloud)
+  # ----------------------------------------------------------------------------
+  frontend:
+    image: ghcr.io/${GHCR_OWNER:?GHCR_OWNER requerida}/kognito-frontend:${IMAGE_TAG:?IMAGE_TAG requerida (sha o semver)}
+    container_name: kognito_frontend_prod
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://kognitoai.cloud}
+    depends_on:
+      core:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 3. Core API FastAPI / KAI (Preconstruido en GHCR · CPU-only, sin --reload)
+  # ----------------------------------------------------------------------------
+  core:
+    image: ghcr.io/${GHCR_OWNER:?GHCR_OWNER requerida}/kognito-core:${IMAGE_TAG:?IMAGE_TAG requerida (sha o semver)}
+    container_name: kognito_core_prod
+    restart: unless-stopped
+    mem_limit: 2304m
+    env_file:
+      - ${ENV_FILE:-.env.prod}
+    environment:
+      ENVIRONMENT: production
+      RUNNING_IN_DOCKER: "true"
+      DEBUG_MODE: "false"
+      EMBEDDING_DEVICE: cpu
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?POSTGRES_USER requerida}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}@db:5432/${POSTGRES_DB:?POSTGRES_DB requerida}
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}
+      REDIS_URL: redis://redis:6379/0
+      EXTENSIONS_ALLOWLIST: ${EXTENSIONS_ALLOWLIST:-}
+      ALLOW_RUNTIME_EXTENSION_INSTALL: "false"
+      ALLOW_USER_STDIO_MCP: "false"
+      ONLYOFFICE_EDITOR_ENABLED: ${ONLYOFFICE_EDITOR_ENABLED:-false}
+    volumes:
+      - media_data:/app/media
+      - storage_data:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # TODO(Gate Importante Horacio): apuntar a /api/health (DB+Redis+Neo4j) en cuanto se implemente
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/test-connection >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 4. PostgreSQL + pgvector (Durabilidad real, sin puertos externos)
+  # ----------------------------------------------------------------------------
+  db:
+    image: pgvector/pgvector:pg15
+    container_name: kognito_db_prod
+    restart: unless-stopped
+    mem_limit: 1280m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER requerida}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB requerida}
+    command: >
+      postgres
+      -c shared_buffers=256MB
+      -c effective_cache_size=768MB
+      -c work_mem=8MB
+      -c maintenance_work_mem=64MB
+      -c max_connections=80
+      -c checkpoint_completion_target=0.9
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER requerida} -d ${POSTGRES_DB:?POSTGRES_DB requerida}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 5. Neo4j Community (Memoria calibrada para VPS 8 GB RAM, sin puertos externos)
+  # ----------------------------------------------------------------------------
+  neo4j:
+    image: neo4j:5.15-community
+    container_name: kognito_neo4j_prod
+    restart: unless-stopped
+    mem_limit: 1536m
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}
+      NEO4J_ACCEPT_LICENSE_AGREEMENT: "yes"
+      NEO4J_dbms_default__database: "neo4j"
+      NEO4J_dbms_allow__upgrade: "true"
+      NEO4J_server_memory_heap_initial__size: "512m"
+      NEO4J_server_memory_heap_max__size: "1G"
+      NEO4J_server_memory_pagecache_size: "256m"
+      NEO4J_dbms_memory_transaction_total_max: "1G"
+      NEO4J_server_default__listen__address: "0.0.0.0"
+      NEO4J_server_bolt_listen__address: "0.0.0.0:7687"
+      NEO4J_server_http_listen__address: "0.0.0.0:7474"
+      NEO4J_dbms_logs_debug_level: "ERROR"
+      NEO4J_dbms_logs_query_enabled: "OFF"
+      NEO4J_dbms_connector_bolt_enabled: "true"
+      NEO4J_dbms_connector_http_enabled: "true"
+      NEO4J_server_config_strict__validation_enabled: "false"
+      NEO4J_dbms_metrics_enabled: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 6. Inicialización única de índices Neo4j
+  # ----------------------------------------------------------------------------
+  init_neo4j:
+    image: neo4j:5.15-community
+    container_name: kognito_neo4j_init_prod
+    restart: "no"
+    mem_limit: 256m
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    volumes:
+      - ./docker/neo4j/init_neo4j_indexes.cypher:/init_neo4j_indexes.cypher:ro
+    environment:
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}
+    command: >
+      bash -c '
+        cypher-shell -a bolt://neo4j:7687 -u neo4j -p "$NEO4J_PASSWORD" -f /init_neo4j_indexes.cypher
+      '
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 7. Redis (Caché LLM multi-tenant / sesiones, sin puertos externos)
+  # ----------------------------------------------------------------------------
+  redis:
+    image: redis:7.0-alpine
+    container_name: kognito_redis_prod
+    restart: unless-stopped
+    mem_limit: 256m
+    command: ["redis-server", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ----------------------------------------------------------------------------
+  # 8. Backup Automático PostgreSQL (Volumen interno, sin disco externo local)
+  # ----------------------------------------------------------------------------
+  backup:
+    image: postgres:15-alpine
+    container_name: kognito_backup_prod
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER requerida}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB requerida}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - ./scripts/backup.prod.sh:/backup.sh:ro
+      - backups_data:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["sh", "-c", "while true; do /backup.sh; sleep \"$${BACKUP_INTERVAL_SECONDS:-86400}\"; done"]
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # ============================================================================
+  # PERFILES OPCIONALES (TODOS APAGADOS POR DEFECTO EN MVP 8 GB RAM)
+  # ============================================================================
+
+  # Perfil: --profile onlyoffice (Edición ofimática colaborativa, requiere VPS >= 16 GB)
+  onlyoffice:
+    profiles: ["onlyoffice"]
+    image: onlyoffice/documentserver:8.2.2
+    container_name: kognito_onlyoffice_prod
+    restart: unless-stopped
+    mem_limit: 2048m
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      JWT_HEADER: Authorization
+      JWT_IN_BODY: "true"
+    volumes:
+      - onlyoffice_data:/var/www/onlyoffice/Data
+      - onlyoffice_log:/var/log/onlyoffice
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # Perfil: --profile kokoro (TTS local ONNX / KogniBoard)
+  kokoro-tts:
+    profiles: ["kokoro"]
+    image: ghcr.io/${GHCR_OWNER:?GHCR_OWNER requerida}/kognito-kokoro:${IMAGE_TAG:?IMAGE_TAG requerida (sha o semver)}
+    container_name: kognito_kokoro_prod
+    restart: unless-stopped
+    mem_limit: 1024m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8011/', timeout=5).status==200 else 1)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  # Perfil: --profile monitoring (Prometheus + Grafana + Exporters, solo red interna)
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v2.55.1
+    container_name: kognito_prometheus_prod
+    restart: unless-stopped
+    mem_limit: 256m
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:11.3.0
+    container_name: kognito_grafana_prod
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
+          echo "ERROR: GRAFANA_ADMIN_PASSWORD es obligatoria al activar --profile monitoring" >&2
+          exit 1
+        fi
+        exec /run.sh
+    volumes:
+      - ./monitoring/grafana:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  postgres_exporter:
+    profiles: ["monitoring"]
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    container_name: kognito_pg_exporter_prod
+    restart: unless-stopped
+    mem_limit: 64m
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER:?POSTGRES_USER requerida}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}@db:5432/${POSTGRES_DB:?POSTGRES_DB requerida}?sslmode=disable"
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+  redis_exporter:
+    profiles: ["monitoring"]
+    image: oliver006/redis_exporter:v1.66.0
+    container_name: kognito_redis_exporter_prod
+    restart: unless-stopped
+    mem_limit: 64m
+    environment:
+      REDIS_ADDR: "redis://redis:6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+    logging: *default-logging
+    networks:
+      - kognito_prod_network
+
+networks:
+  kognito_prod_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  neo4j_data:
+  neo4j_logs:
+  media_data:
+  storage_data:
+  backups_data:
+  onlyoffice_data:
+  onlyoffice_log:
+  prometheus_data:
+  grafana_data:

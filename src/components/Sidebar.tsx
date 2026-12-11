@@ -11,7 +11,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Plus, MessageSquare, Brain, Notebook, Calendar, LogOut, Bot, ChevronDown, ChevronRight,
   Pin, Users, Sparkles, MoreVertical, FolderKanban, Settings, Smartphone,
-  ImageIcon, ClipboardList, FileText, Inbox, Globe, Mail, Video, TrendingUp, Search, Edit3, X,
+  ImageIcon, ClipboardList, FileText, Inbox, Globe, Mail, Video, TrendingUp, Building2, Search, Edit3, X,
   PanelLeftClose, PanelLeftOpen, Wifi, WifiOff, AlertTriangle, ArrowLeft
 } from 'lucide-react';
 import apiClient from '@/lib/api';
@@ -611,6 +611,12 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
                   <span>Agenda</span>
                 </Button>
               </Link>
+              <Link href="/email" passHref onClick={onLinkClick} title="Correo" className="w-full block">
+                <Button variant={pathname?.startsWith('/email') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
+                  <Mail className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
+                  <span>Correo</span>
+                </Button>
+              </Link>
               {settings?.galleries_enabled && (
                 <Link href="/galleries" passHref onClick={onLinkClick} title="Galerías" className="w-full block">
                   <Button variant={pathname?.startsWith('/galleries') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
@@ -635,14 +641,6 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
                   </Button>
                 </Link>
               )}
-              {settings?.installed_extensions?.includes('email_management') && (
-                <Link href="/email" passHref onClick={onLinkClick} title="Correo" className="w-full block">
-                  <Button variant={pathname?.startsWith('/email') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                    <Mail className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                    <span>Correo</span>
-                  </Button>
-                </Link>
-              )}
               {settings?.installed_extensions?.includes('jitsi_meet') && (
                 <Link href="/meet" passHref onClick={onLinkClick} title="Meet" className="w-full block">
                   <Button variant={pathname?.startsWith('/meet') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
@@ -664,6 +662,14 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
                   <Button variant={pathname?.startsWith('/growth') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
                     <TrendingUp className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
                     <span>KogniGrowth</span>
+                  </Button>
+                </Link>
+              )}
+              {settings?.installed_extensions?.includes('kogniboard') && (
+                <Link href="/boardroom" passHref onClick={onLinkClick} title="KogniBoard" className="w-full block">
+                  <Button variant={pathname?.startsWith('/boardroom') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
+                    <Building2 className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
+                    <span>KogniBoard</span>
                   </Button>
                 </Link>
               )}

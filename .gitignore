@@ -91,3 +91,12 @@ Kontakt 8/
 # Real credentials / env backups
 .env.bak.*
 .env.disroot
+
+# Local temp sessions / nested mobile app (do not version binaries)
+.kognito_tmp/
+kogninotes-eink/
+
+# Embedded third-party repos (versioned separately / submodules)
+cyberpunk-neon-cursors/
+docker/jitsi/
+mcp/zotero-mcp/

@@ -1056,6 +1056,165 @@ class CoquiTTSService(TTSService):
         if self.cache:
             self.cache.clear_expired()
 
+# --- Implementación de ElevenLabsTTSService ---
+# Modelos TTS de ElevenLabs (fallback estático si no se puede consultar la API)
+ELEVENLABS_MODELS = [
+    "eleven_multilingual_v2",
+    "eleven_flash_v2_5",
+    "eleven_turbo_v2_5",
+    "eleven_v3",
+    "eleven_flash_v2",
+    "eleven_turbo_v2",
+]
+
+# Voces premade públicas de ElevenLabs (fallback cuando la cuenta aún no tiene
+# API key guardada y no se pueden listar las voces reales de la cuenta)
+ELEVENLABS_DEFAULT_VOICES = [
+    "21m00Tcm4TlvDq8ikWAM",  # Rachel
+    "pNInz6obpgDQGcFmaJgB",  # Adam
+    "EXAVITQu4vr4xnSDxMaL",  # Bella
+    "ErXwobaYiN019PkySvjV",  # Antoni
+    "MF3mGyEYCl7XYWbV9V6O",  # Elli
+    "TxGEqnHWrfWFTfGW9XjX",  # Josh
+    "VR6AewLTigWG4xSOukaG",  # Arnold
+    "JBFqnCBsd6RMkjVWTaTh",  # Sam
+    "onwK4e9ZLuTAKqWW03F9",  # Daniel
+    "pFZP5JgQuxQMRJOddeWJ",  # Lily
+]
+
+ELEVENLABS_DEFAULT_API_BASE = "https://api.elevenlabs.io/v1"
+
+
+class ElevenLabsTTSService(TTSService):
+    """
+    Implementación de TTSService para ElevenLabs.
+
+    Sigue el mismo contrato que el resto de proveedores: la API key se resuelve
+    por cuenta (secreto cifrado `ELEVENLABS_API_KEY` vía la fábrica) y, si no
+    hay key de usuario, se usa la del entorno del servidor como fallback.
+
+    Sintetiza vía REST (`POST /v1/text-to-speech/{voice_id}`) devolviendo MP3.
+    """
+    DEFAULT_VOICE = ELEVENLABS_DEFAULT_VOICES[0]  # Rachel
+    DEFAULT_MODEL = "eleven_multilingual_v2"
+
+    def __init__(self, cache_enabled: bool = True, cache_dir: Optional[str] = None,
+                 api_key: Optional[str] = None, api_base: Optional[str] = None,
+                 model: Optional[str] = None, account_id: Optional[Any] = None):
+        self.api_key = (api_key or os.getenv("ELEVENLABS_API_KEY") or "").strip()
+        if not self.api_key:
+            raise ValueError(
+                "ElevenLabs: falta la API key. Guárdala en Ajustes → Llaves de API "
+                "(proveedor ElevenLabs) o define ELEVENLABS_API_KEY en el servidor."
+            )
+        self.api_base = (api_base or os.getenv("ELEVENLABS_API_BASE") or ELEVENLABS_DEFAULT_API_BASE).rstrip("/")
+        self.model = model or self.DEFAULT_MODEL
+        # Se conserva para que get_tts_client no reutilice un cliente construido
+        # con la key de otra cuenta (evita fuga de cuota entre usuarios).
+        self.account_id = str(account_id) if account_id else None
+
+        self.cache: Optional[TTSCache] = None
+        if cache_enabled:
+            self.cache = TTSCache(cache_dir=cache_dir)
+
+        logger.info(f"✅ Cliente de ElevenLabs TTS inicializado con base '{self.api_base}' y modelo '{self.model}'.")
+
+    def _cache_voice(self, voice: Optional[str]) -> str:
+        # Incluir el modelo en la clave de caché: mismo texto+voz puede sonar
+        # distinto entre modelos y el caché es compartido entre proveedores.
+        return f"{voice or self.DEFAULT_VOICE}@{self.model}"
+
+    async def synthesize_speech(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        speaking_rate: float = 1.0,
+        pitch: float = 0.0,
+        volume_gain_db: float = 0.0,
+        audio_format: str = "mp3",
+        use_cache: bool = True
+    ) -> bytes:
+        if not text or not text.strip():
+            return b""
+
+        voice_id = (voice or self.DEFAULT_VOICE).strip()
+        effective_format = "mp3"
+
+        if use_cache and self.cache:
+            cached_audio = self.cache.get(text, self._cache_voice(voice_id), speaking_rate, effective_format)
+            if cached_audio:
+                logger.info(f"✅ Audio recuperado de caché ({len(cached_audio)} bytes)")
+                return cached_audio
+
+        import httpx
+        # ElevenLabs limita speed a 0.7–1.2; el slider general va 0.5–2.0.
+        speed = max(0.7, min(1.2, speaking_rate))
+        payload = {
+            "text": text,
+            "model_id": self.model,
+            "voice_settings": {
+                "stability": 0.5,
+                "similarity_boost": 0.75,
+                "speed": speed,
+            },
+        }
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                response = await client.post(
+                    f"{self.api_base}/text-to-speech/{voice_id}",
+                    headers={"xi-api-key": self.api_key, "Accept": "audio/mpeg"},
+                    params={"output_format": "mp3_44100_128"},
+                    json=payload,
+                )
+                if response.status_code != 200:
+                    raise Exception(
+                        f"ElevenLabs respondió {response.status_code}: {response.text[:300]}"
+                    )
+                audio_content = response.content
+        except Exception as e:
+            logger.error(f"❌ Error en síntesis de voz de ElevenLabs: {e}")
+            raise Exception(f"Error en ElevenLabs TTS: {e}")
+
+        if use_cache and self.cache:
+            self.cache.set(text, self._cache_voice(voice_id), speaking_rate, effective_format, audio_content)
+
+        logger.info(f"✅ Audio generado exitosamente con ElevenLabs TTS: {len(audio_content)} bytes")
+        return audio_content
+
+    async def synthesize_speech_streaming(
+        self,
+        text_chunks: List[str],
+        voice: Optional[str] = None,
+        speaking_rate: float = 1.0,
+        audio_format: str = "mp3",
+        use_cache: bool = True
+    ) -> AsyncGenerator[bytes, None]:
+        for i, chunk in enumerate(text_chunks):
+            if not chunk or not chunk.strip():
+                continue
+            try:
+                audio_content = await self.synthesize_speech(
+                    text=chunk,
+                    voice=voice,
+                    speaking_rate=speaking_rate,
+                    audio_format=audio_format,
+                    use_cache=use_cache
+                )
+                yield audio_content
+                logger.debug(f"✅ Fragmento {i+1}/{len(text_chunks)} procesado por ElevenLabs TTS")
+            except Exception as e:
+                logger.error(f"❌ Error procesando fragmento {i+1} con ElevenLabs TTS: {e}")
+                continue
+
+    def get_cache_stats(self) -> Optional[Dict[str, Any]]:
+        if self.cache:
+            return self.cache.get_stats()
+        return None
+
+    def clear_cache(self):
+        if self.cache:
+            self.cache.clear_expired()
+
 # --- TTSServiceFactory ---
 
 # --- TTSServiceFactory ---
@@ -1113,6 +1272,8 @@ class TTSServiceFactory:
                     api_key_name = "OPENAI_API_KEY"
                 elif provider_lower == "google":
                     api_key_name = "GOOGLE_API_KEY"
+                elif provider_lower in ["elevenlabs", "eleven-labs"]:
+                    api_key_name = "ELEVENLABS_API_KEY"
 
             if api_key_name and account_id:
                 async with SessionLocal() as db:
@@ -1161,6 +1322,15 @@ class TTSServiceFactory:
                     cache_enabled=cache_enabled,
                     cache_dir=cache_dir,
                     api_base=api_base
+                )
+            elif provider_lower in ["elevenlabs", "eleven-labs"]:
+                TTSServiceFactory._instances[instance_key] = ElevenLabsTTSService(
+                    cache_enabled=cache_enabled,
+                    cache_dir=cache_dir,
+                    api_key=api_key,
+                    api_base=api_base,
+                    model=model,
+                    account_id=account_id
                 )
             else:
                 raise ValueError(f"Proveedor de TTS '{provider}' no soportado.")
@@ -1223,9 +1393,17 @@ async def get_tts_client(
     elif p_lower in ["coquitts", "coqui"]:
         from core.tts_manager import CoquiTTSService
         expected_class = CoquiTTSService
+    elif p_lower in ["elevenlabs", "eleven-labs"]:
+        from core.tts_manager import ElevenLabsTTSService
+        expected_class = ElevenLabsTTSService
 
     # Si no hay cliente, o es de otro tipo, o cambió la config
-    if _tts_client is None or not isinstance(_tts_client, expected_class) or getattr(_tts_client, "api_base", None) != api_base or getattr(_tts_client, "model", None) != model:
+    # (para ElevenLabs también si cambió la cuenta: su key es por usuario)
+    _account_mismatch = (
+        expected_class is ElevenLabsTTSService
+        and getattr(_tts_client, "account_id", None) != (str(account_id) if account_id else None)
+    )
+    if _tts_client is None or not isinstance(_tts_client, expected_class) or _account_mismatch or getattr(_tts_client, "api_base", None) != api_base or getattr(_tts_client, "model", None) != model:
         _tts_client = await TTSServiceFactory.get_service(
             provider=provider, 
             cache_enabled=cache_enabled, 

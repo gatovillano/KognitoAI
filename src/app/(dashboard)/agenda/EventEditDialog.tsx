@@ -16,6 +16,8 @@ import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import apiClient from '@/lib/api';
 import { ProfileSelectorDialog } from '@/components/dialogs/ProfileSelectorDialog';
+import { formatDateInTimeZone, formatTimeInTimeZone, getUserTimeZone } from '@/lib/timezone';
+import { useUserSettings } from '@/contexts/UserSettingsContext';
 
 const formSchema = z.object({
   summary: z.string().min(3, "El título es muy corto."),
@@ -37,24 +39,28 @@ interface EventEditDialogProps {
   onSaveSuccess: (event: any) => void;
   onCloseDetails: () => void;
   event: any;
+  timeZone?: string;
 }
 
-export function EventEditDialog({ isOpen, onOpenChange, onSaveSuccess, onCloseDetails, event }: EventEditDialogProps) {
+export function EventEditDialog({ isOpen, onOpenChange, onSaveSuccess, onCloseDetails, event, timeZone: timeZoneProp }: EventEditDialogProps) {
+  const { settings } = useUserSettings();
+  const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
   const [workspaces, setWorkspaces] = useState<any[]>([]);
   const [loadingWorkspaces, setLoadingWorkspaces] = useState(false);
   const [isProfileSelectorOpen, setIsProfileSelectorOpen] = useState(false);
   const [linkedProfiles, setLinkedProfiles] = useState<any[]>([]);
 
+  const initialStartIso = event?.event_datetime_utc || event?.event_datetime_local;
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       summary: event?.summary || '',
       description: event?.description || '',
       location: event?.location || '',
-      date: event?.event_datetime_local ? event.event_datetime_local.split('T')[0] : '',
-      time: event?.event_datetime_local ? event.event_datetime_local.split('T')[1].substring(0, 5) : '',
-      end_date: event?.end_date ? event.end_date.split('T')[0] : '',
-      end_time: event?.end_date ? event.end_date.split('T')[1].substring(0, 5) : '',
+      date: initialStartIso ? formatDateInTimeZone(initialStartIso, timeZone) : '',
+      time: initialStartIso ? formatTimeInTimeZone(initialStartIso, timeZone) : '',
+      end_date: event?.end_date ? formatDateInTimeZone(event.end_date, timeZone) : '',
+      end_time: event?.end_date ? formatTimeInTimeZone(event.end_date, timeZone) : '',
       status: event?.status || 'Pendiente',
       attendee_ids: event?.attendee_ids || [],
       external_attendees: event?.external_attendees || [],
@@ -98,21 +104,22 @@ export function EventEditDialog({ isOpen, onOpenChange, onSaveSuccess, onCloseDe
 
   useEffect(() => {
     if (event) {
+      const startIso = event.event_datetime_utc || event.event_datetime_local;
       form.reset({
         summary: event.summary || '',
         description: event.description || '',
         location: event.location || '',
-        date: event.event_datetime_local ? new Date(event.event_datetime_local).toLocaleDateString('en-CA') : '',
-        time: event.event_datetime_local ? new Date(event.event_datetime_local).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
-        end_date: event.end_date ? new Date(event.end_date).toLocaleDateString('en-CA') : '',
-        end_time: event.end_date ? new Date(event.end_date).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+        date: startIso ? formatDateInTimeZone(startIso, timeZone) : '',
+        time: startIso ? formatTimeInTimeZone(startIso, timeZone) : '',
+        end_date: event.end_date ? formatDateInTimeZone(event.end_date, timeZone) : '',
+        end_time: event.end_date ? formatTimeInTimeZone(event.end_date, timeZone) : '',
         status: event.status || 'Pendiente',
         attendee_ids: event.attendee_ids || [],
         external_attendees: event.external_attendees || [],
         workspace_id: event.workspace_id?.toString() || '',
       });
     }
-  }, [event, form]);
+  }, [event, form, timeZone]);
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     const toastId = toast.loading('Actualizando evento...');

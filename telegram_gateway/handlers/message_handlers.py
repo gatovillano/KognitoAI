@@ -22,6 +22,7 @@ Soporta:
 import logging
 import re
 import asyncio
+import functools
 import tempfile
 import os
 import base64
@@ -32,6 +33,7 @@ from io import BytesIO
 import uuid
 import time
 
+import av
 import telegram
 from telegram import Update, Message
 from telegram.ext import (
@@ -54,6 +56,32 @@ from telegram_gateway.helpers import (
 from telegram_gateway.bot_manager import bot_manager
 from telegram_gateway.api_client import get_or_create_account, create_thread, send_chat_message
 from faster_whisper import WhisperModel
+
+
+def _patch_pyav_open() -> None:
+    """Garantiza compatibilidad entre faster-whisper y PyAV moderno (av >= 14),
+    donde el argumento obsoleto 'metadata_errors' fue eliminado de av.open().
+    """
+    orig_open = getattr(av, "open", None)
+    if orig_open is None or getattr(orig_open, "_kognito_patched", False):
+        return
+
+    @functools.wraps(orig_open)
+    def _compat_av_open(*args, **kwargs):
+        try:
+            return orig_open(*args, **kwargs)
+        except TypeError as exc:
+            if "metadata_errors" in kwargs and "metadata_errors" in str(exc):
+                cleaned_kwargs = dict(kwargs)
+                cleaned_kwargs.pop("metadata_errors", None)
+                return orig_open(*args, **cleaned_kwargs)
+            raise
+
+    _compat_av_open._kognito_patched = True  # type: ignore[attr-defined]
+    av.open = _compat_av_open
+
+
+_patch_pyav_open()
 
 logger = logging.getLogger(__name__)
 
@@ -420,10 +448,20 @@ async def text_message_handler(update: Update, context: CallbackContext) -> None
         await handle_chat_response(update, context, response_text="¡Hecho! He generado la imagen.")
     raise ApplicationHandlerStop()  # Importante: Retornar ApplicationHandlerStop para detener la propagación.
 
+def _transcribe_audio_bytes(model: WhisperModel, audio_bytes_io: BytesIO) -> str:
+    """Ejecuta la transcripción síncrona de Faster Whisper sobre un BytesIO."""
+    audio_bytes_io.seek(0)
+    segments, _info = model.transcribe(audio_bytes_io)
+    return " ".join(segment.text.strip() for segment in segments if segment.text).strip()
+
 async def voice_message_handler(update: Update, context: CallbackContext) -> None:
-    """Manejador para mensajes de voz."""
+    """Manejador para mensajes de voz y archivos de audio."""
     message = update.message
-    if not message or not message.voice or not message.from_user:
+    if not message or not message.from_user:
+        return None
+
+    audio_obj = message.voice or message.audio
+    if not audio_obj:
         return None
 
     if message.chat.type in ['group', 'supergroup']:
@@ -433,7 +471,7 @@ async def voice_message_handler(update: Update, context: CallbackContext) -> Non
 
     await context.bot.send_chat_action(chat_id=message.chat_id, action=ChatAction.TYPING)
     try:
-        voice_file = await message.voice.get_file()
+        voice_file = await audio_obj.get_file()
         voice_bytes_io = BytesIO()
         await voice_file.download_to_memory(voice_bytes_io)
         voice_bytes_io.seek(0)
@@ -443,15 +481,25 @@ async def voice_message_handler(update: Update, context: CallbackContext) -> Non
             await message.reply_text("Lo siento, el servicio de transcripción de voz no está disponible.")
             return None
 
-        segments, info = model.transcribe(voice_bytes_io)
-        transcribed_text = " ".join([segment.text for segment in segments])
+        loop = asyncio.get_running_loop()
+        transcribed_text = await loop.run_in_executor(
+            None,
+            _transcribe_audio_bytes,
+            model,
+            voice_bytes_io,
+        )
 
-        if not transcribed_text.strip():
+        if not transcribed_text:
             await message.reply_text("No pude entender lo que dijiste. ¿Puedes repetirlo o escribirlo?")
             return None
 
+        if message.caption:
+            user_message = f"{message.caption}\n\n{transcribed_text}"
+        else:
+            user_message = transcribed_text
+
         logger.info(f"Voz transcrita de {message.from_user.id}: {transcribed_text[:50]}...")
-        await process_and_get_response(update, context, user_message=transcribed_text)
+        await process_and_get_response(update, context, user_message=user_message)
 
     except Exception as e:
         logger.error(f"Error procesando mensaje de voz de {message.from_user.id}: {e}", exc_info=True)
@@ -491,7 +539,7 @@ def register_message_handlers(application: Application) -> None:
     # Handlers específicos para tipos de mensaje que se envían al agente de IA.
     # Estos deben tener la PRIORIDAD MÁS ALTA (group=0) para que se procesen primero.
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler), group=0)
-    application.add_handler(MessageHandler(filters.VOICE, voice_message_handler), group=0)
+    application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message_handler), group=0)
     application.add_handler(MessageHandler(filters.PHOTO, photo_message_handler), group=0)
 
     # Handler genérico (comodín) para mensajes que no son de los tipos anteriores o comandos.

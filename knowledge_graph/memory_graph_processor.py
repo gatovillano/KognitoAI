@@ -549,14 +549,29 @@ async def _link_memories_to_existing_entities(
     # Filtrar memorias y entidades que tengan embedding
     mems_with_emb = [m for m in memory_nodes if m.get("embedding")]
     ents_with_emb = [e for e in existing if e.get("embedding")]
-    if not mems_with_emb or not ents_with_emb:
+    if not mems_with_emb:
         return 0
 
     total_links = 0
+    # No mezclar entidades entre workspaces. Se consulta Neo4j por workspace
+    # en lugar de tomar una muestra global de la cuenta y filtrarla en memoria.
+    workspace_ids = {str(mem.get("workspace_id") or "") for mem in mems_with_emb}
+    existing_by_workspace: Dict[str, List[Dict[str, Any]]] = {}
+    for workspace_key in workspace_ids:
+        existing_by_workspace[workspace_key] = await neo4j_adapter.get_existing_entity_ids_for_account(
+            account_id,
+            limit=500,
+            workspace_id=workspace_key,
+            restrict_workspace=True,
+        )
+
     for mem in mems_with_emb:
         mem_emb = mem["embedding"]
+        workspace_key = str(mem.get("workspace_id") or "")
         matched_ids: List[str] = []
-        for ent in ents_with_emb:
+        for ent in existing_by_workspace.get(workspace_key, []):
+            if not ent.get("embedding"):
+                continue
             sim = _cosine_similarity(mem_emb, ent["embedding"])
             if sim >= similarity_threshold:
                 matched_ids.append(ent["id"])

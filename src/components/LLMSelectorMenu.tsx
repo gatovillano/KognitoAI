@@ -6,10 +6,16 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
-import { Brain, RefreshCw, ChevronDown, Sparkles } from 'lucide-react';
+import { Brain, RefreshCw, ChevronDown, Sparkles, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useUserSettings } from '@/contexts/UserSettingsContext';
 import apiClient from '@/lib/api';
+import {
+  AGENT_ENGINE_CHANGE_EVENT,
+  AgentEngineModel,
+  getSelectedAgentEngine,
+  setStoredAgentEngine,
+} from './AgentEngineSelector';
 
 const LLM_PROVIDERS = [
   { id: 'antigravity', name: 'Google Antigravity', icon: '🛸' },
@@ -66,9 +72,63 @@ export const LLMSelectorMenu: React.FC = () => {
   const [fetchedModels, setFetchedModels] = useState<any[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
 
+  // Estado sincronizado con AgentEngineSelector (native | antigravity | opencode)
+  const [activeEngine, setActiveEngine] = useState<string>('native');
+  const [acpSelectedModel, setAcpSelectedModel] = useState<string>('');
+  const [acpModels, setAcpModels] = useState<AgentEngineModel[]>([]);
+  const [loadingAcpModels, setLoadingAcpModels] = useState(false);
+  const [acpModelFilter, setAcpModelFilter] = useState('');
+
+  const isAcpEngine = activeEngine !== 'native';
+  const acpEngineLabel =
+    activeEngine === 'antigravity'
+      ? 'Antigravity (ACP)'
+      : activeEngine === 'opencode'
+      ? 'OpenCode (ACP)'
+      : activeEngine;
+
   const currentProvider = settings?.llm_provider || 'gemini';
   const currentModel = settings?.llm_model || 'gemini/gemini-2.0-flash';
   const apiBase = settings?.llm_api_base || '';
+
+  const fetchAcpModels = useCallback(async (engineId: string, forceRefresh = false) => {
+    if (!engineId || engineId === 'native') {
+      setAcpModels([]);
+      return [];
+    }
+    setLoadingAcpModels(true);
+    try {
+      const url = `/api/agent-engines/${engineId}/models${forceRefresh ? '?refresh=true' : ''}`;
+      const res = await apiClient.get(url);
+      const list: AgentEngineModel[] = Array.isArray(res?.data?.models) ? res.data.models : [];
+      setAcpModels(list);
+      return list;
+    } catch (err) {
+      console.error(`Error fetching ACP models for ${engineId}:`, err);
+      setAcpModels([]);
+      return [];
+    } finally {
+      setLoadingAcpModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncEngine = () => {
+      const { engine, model } = getSelectedAgentEngine();
+      setActiveEngine(engine);
+      setAcpSelectedModel(model);
+      setAcpModelFilter('');
+    };
+    syncEngine();
+    window.addEventListener(AGENT_ENGINE_CHANGE_EVENT, syncEngine);
+    return () => window.removeEventListener(AGENT_ENGINE_CHANGE_EVENT, syncEngine);
+  }, []);
+
+  useEffect(() => {
+    if (isAcpEngine) {
+      void fetchAcpModels(activeEngine);
+    }
+  }, [isAcpEngine, activeEngine, fetchAcpModels]);
 
   const fetchModelsForProvider = useCallback(async (provider: string, forceRefresh = false) => {
     setLoadingModels(true);
@@ -94,10 +154,13 @@ export const LLMSelectorMenu: React.FC = () => {
   }, [apiBase]);
 
   useEffect(() => {
-    if (isOpen && currentProvider) {
+    if (!isOpen) return;
+    if (isAcpEngine) {
+      void fetchAcpModels(activeEngine);
+    } else if (currentProvider) {
       fetchModelsForProvider(currentProvider);
     }
-  }, [isOpen, currentProvider, fetchModelsForProvider]);
+  }, [isOpen, isAcpEngine, activeEngine, currentProvider, fetchModelsForProvider, fetchAcpModels]);
 
   const [antigravityStatus, setAntigravityStatus] = useState<{
     loggedIn: boolean;
@@ -264,6 +327,33 @@ export const LLMSelectorMenu: React.FC = () => {
     );
   };
 
+  const handleAcpModelChange = (value: string) => {
+    const normalized = value === '__default__' ? '' : value;
+    setAcpSelectedModel(normalized);
+    setStoredAgentEngine(activeEngine, normalized);
+    const label = normalized
+      ? acpModels.find((m) => m.id === normalized)?.name || getFormattedModelName(normalized)
+      : 'Por defecto del agente';
+    toast.success(`Modelo (${acpEngineLabel}): ${label}`);
+  };
+
+  const activeAcpDisplayName = (() => {
+    if (acpSelectedModel) {
+      const found = acpModels.find((m) => m.id === acpSelectedModel);
+      return found?.name || getFormattedModelName(acpSelectedModel);
+    }
+    const defaultModel = acpModels.find((m) => m.is_current);
+    return defaultModel ? defaultModel.name : 'Por defecto';
+  })();
+
+  const filteredAcpModels = acpModelFilter.trim()
+    ? acpModels.filter(
+        (m) =>
+          m.name.toLowerCase().includes(acpModelFilter.toLowerCase()) ||
+          m.id.toLowerCase().includes(acpModelFilter.toLowerCase())
+      )
+    : acpModels;
+
   const availableModelOptions = fetchedModels.length > 0 
     ? fetchedModels 
     : (MODELS_BY_PROVIDER[currentProvider] || []);
@@ -275,11 +365,15 @@ export const LLMSelectorMenu: React.FC = () => {
           variant="ghost"
           size="sm"
           className="h-8 px-2.5 text-xs font-medium rounded-xl flex items-center gap-1.5 bg-muted/40 hover:bg-accent/50 border border-border/50 text-muted-foreground hover:text-foreground transition-all shrink-0 max-w-[220px]"
-          title="Configurar Proveedor y Modelo de IA"
+          title={
+            isAcpEngine
+              ? `Modelo de ${acpEngineLabel}`
+              : 'Configurar Proveedor y Modelo de IA'
+          }
         >
-          <Brain className="h-3.5 w-3.5 text-primary shrink-0" />
+          <Brain className={`h-3.5 w-3.5 shrink-0 ${isAcpEngine ? 'text-emerald-400' : 'text-primary'}`} />
           <span className="truncate max-w-[130px]">
-            {getFormattedModelName(currentModel)}
+            {isAcpEngine ? activeAcpDisplayName : getFormattedModelName(currentModel)}
           </span>
           <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
         </Button>
@@ -287,14 +381,92 @@ export const LLMSelectorMenu: React.FC = () => {
       <PopoverContent align="start" className="w-80 p-4 shadow-xl rounded-2xl border border-border/80 backdrop-blur-md bg-popover/95 space-y-4">
         <div className="flex items-center justify-between pb-2 border-b border-border/50">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-primary" />
-            <h4 className="font-semibold text-xs uppercase tracking-wider text-foreground">Motor de Inteligencia</h4>
+            <Sparkles className={`h-4 w-4 ${isAcpEngine ? 'text-emerald-400' : 'text-primary'}`} />
+            <h4 className="font-semibold text-xs uppercase tracking-wider text-foreground">
+              {isAcpEngine ? 'Modelo del Agente' : 'Motor de Inteligencia'}
+            </h4>
           </div>
-          <Badge variant="outline" className="text-[10px] bg-primary/10 text-primary border-primary/20 font-mono">
-            {currentProviderObj.name}
+          <Badge
+            variant="outline"
+            className={`text-[10px] font-mono ${
+              isAcpEngine
+                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                : 'bg-primary/10 text-primary border-primary/20'
+            }`}
+          >
+            {isAcpEngine ? acpEngineLabel : currentProviderObj.name}
           </Badge>
         </div>
 
+        {isAcpEngine ? (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <Label className="text-[11px] font-bold uppercase text-muted-foreground tracking-wider">
+                Modelo en {acpEngineLabel}
+              </Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-5 w-5 hover:bg-muted rounded-full"
+                onClick={() => void fetchAcpModels(activeEngine, true)}
+                title="Recargar modelos del agente ACP"
+              >
+                <RefreshCw className={`h-3 w-3 text-muted-foreground ${loadingAcpModels ? 'animate-spin text-emerald-400' : ''}`} />
+              </Button>
+            </div>
+
+            {acpModels.length > 15 && (
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={acpModelFilter}
+                  onChange={(e) => setAcpModelFilter(e.target.value)}
+                  placeholder={`Filtrar ${acpModels.length} modelos...`}
+                  className="w-full h-8 pl-8 pr-2.5 text-xs rounded-lg bg-background/60 border border-border/60 focus:outline-none focus:border-emerald-500/50"
+                />
+              </div>
+            )}
+
+            <Select
+              value={acpSelectedModel || '__default__'}
+              onValueChange={handleAcpModelChange}
+              disabled={loadingAcpModels}
+            >
+              <SelectTrigger className="w-full bg-background/60 border-border/60 text-xs h-9">
+                <SelectValue
+                  placeholder={loadingAcpModels ? 'Consultando agente ACP...' : 'Por defecto del agente'}
+                />
+              </SelectTrigger>
+              <SelectContent className="max-h-[260px]">
+                <SelectItem value="__default__" className="text-xs py-2">
+                  Por defecto del agente
+                </SelectItem>
+                {loadingAcpModels ? (
+                  <SelectItem value="__loading__" disabled className="text-xs">
+                    Consultando agente ACP...
+                  </SelectItem>
+                ) : filteredAcpModels.length > 0 ? (
+                  filteredAcpModels.slice(0, 150).map((m) => (
+                    <SelectItem key={m.id} value={m.id} className="text-xs py-2 cursor-pointer">
+                      <span className="truncate max-w-[230px] block">{m.name}</span>
+                    </SelectItem>
+                  ))
+                ) : (
+                  <SelectItem value="__empty__" disabled className="text-xs">
+                    {acpModelFilter ? 'Sin coincidencias' : 'Sin modelos disponibles'}
+                  </SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+
+            <p className="text-[10px] text-muted-foreground/75 leading-snug">
+              Sesión persistente por hilo conectada al servidor MCP de KognitoAI.
+            </p>
+          </div>
+        ) : (
+          <>
         {/* Menú 1: Proveedor de LLM */}
         <div className="space-y-1.5">
           <Label className="text-[11px] font-bold uppercase text-muted-foreground tracking-wider">
@@ -409,6 +581,8 @@ export const LLMSelectorMenu: React.FC = () => {
             </SelectContent>
           </Select>
         </div>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );

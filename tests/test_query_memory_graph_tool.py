@@ -36,8 +36,10 @@ async def test_query_memory_graph_tool_successful_call(mock_graph_integration):
     mock_graph_integration.search_knowledge_graph.assert_called_once()
     call_args = mock_graph_integration.search_knowledge_graph.call_args.kwargs
     assert call_args["query"] == query
-    assert call_args["dataset_name"] == "agent_memories_test_account_id"
+    assert call_args["dataset_name"] == "Agent Memories"
     assert call_args["return_type"] == "summary"
+    assert call_args["account_id"] == "test_account_id"
+    assert call_args["workspace_id"] is None
 
     # 2. Verificar que el resultado está formateado correctamente
     assert "Resultados de la consulta a mi grafo de memorias" in result
@@ -62,10 +64,27 @@ async def test_query_memory_graph_tool_no_results(mock_graph_integration):
     # Assert
     mock_graph_integration.search_knowledge_graph.assert_called_once_with(
         query=query,
-        dataset_name="agent_memories_test_account_id",
-        return_type="summary"
+        dataset_name="Agent Memories",
+        return_type="summary",
+        account_id="test_account_id",
+        workspace_id=None,
     )
     assert "No encontré información relevante" in result
+
+@pytest.mark.asyncio
+async def test_query_memory_graph_tool_scopes_to_workspace(mock_graph_integration):
+    tool = QueryMemoryGraphTool(account_id="test_account_id", workspace_id="workspace-1")
+    tool._graph_integration = mock_graph_integration
+    mock_graph_integration.search_knowledge_graph.return_value = {"results": "Memoria"}
+
+    result = await tool._arun(query="memoria")
+
+    assert "Memoria" in result
+    call_args = mock_graph_integration.search_knowledge_graph.call_args.kwargs
+    assert call_args["workspace_id"] == "workspace-1"
+    assert call_args["account_id"] == "test_account_id"
+    assert call_args["dataset_name"] == "Agent Memories"
+
 
 @pytest.mark.asyncio
 async def test_query_memory_graph_tool_handles_exception(mock_graph_integration):

@@ -149,6 +149,7 @@ async def setup_initial_admin(request_data: InitialSetupRequest, db: AsyncSessio
         hashed_password=get_password_hash(request_data.password),
         name=request_data.name or request_data.email.split('@')[0],
         username=request_data.name or request_data.email.split('@')[0],
+        is_admin=True,  # Es el primer usuario del sistema (count == 0): debe ser administrador.
         cloud_storage_path=request_data.cloud_storage_path,
         llm_provider=request_data.llm_provider or "gemini",
         llm_model=request_data.llm_model,

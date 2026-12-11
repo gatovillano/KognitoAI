@@ -25,8 +25,10 @@ __pycache__
 *.pyo
 *.pyd
 .Python
-env
-.venv
+env/
+venv/
+.venv/
+venv_host/
 pip-log.txt
 pip-delete-this-directory.txt
 .tox
@@ -80,11 +82,16 @@ test/
 *_test.py
 test_*.py
 
-# Environment files (se copian explícitamente cuando se necesitan)
-.env.local
-.env.development
-.env.test
-.env.production
+# Environment files & Secrets (NUNCA incluir en imágenes Docker/GHCR)
+.env
+.env.*
+credentials/
+certs/
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
 
 # Build artifacts
 dist/
@@ -120,18 +127,27 @@ backups/
 storage/
 .skills-cache/
 data-gym-cache/
-venv_host/
 torchinductor_gato/
 .kognito_tmp/
+cyberpunk-neon-cursors/
+kogninotes-eink/
+kai_cli/
 kogniterm*.cast
 *.cast
 *.html
-*.png
-*.jpg
-*.jpeg
-*.gif
-*.pdf
 *.zip
 *.tar.gz
 *.tgz
+public/*.exe
+public/*.zip
+
+# Preservar assets visuales de public/ requeridos por Dockerfile.frontend
+!public/
+!public/**/*.png
+!public/**/*.svg
+!public/**/*.ico
+!public/**/*.webp
+!public/**/*.jpg
+!public/**/*.jpeg
+
 

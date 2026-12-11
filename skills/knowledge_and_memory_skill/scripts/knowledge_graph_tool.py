@@ -148,8 +148,14 @@ class KnowledgeGraphTool(BaseTool):
             conditions = " OR ".join([f"toLower(n.name) CONTAINS $w{i} OR toLower(n.description) CONTAINS $w{i}" for i, _ in enumerate(words[:4])])
             params = {f"w{i}": w for i, w in enumerate(words[:4])}
             params["account_id"] = self.account_id
+            if target_datasets:
+                params["target_datasets"] = target_datasets
+            if self.workspace_id:
+                params["workspace_id"] = self.workspace_id
 
-            ds_filter = f"AND n.dataset_name IN {target_datasets}" if target_datasets else ""
+            ds_filter = "AND n.dataset_name IN $target_datasets" if target_datasets else ""
+            ws_filter = "AND n.workspace_id = $workspace_id" if self.workspace_id else ""
+            m_ws_filter = "AND m.workspace_id = $workspace_id" if self.workspace_id else ""
 
             cypher = f"""
             MATCH (n)
@@ -158,6 +164,11 @@ class KnowledgeGraphTool(BaseTool):
               {ws_filter}
               {ds_filter}
             OPTIONAL MATCH (n)-[r]-(m)
+            WHERE m IS NULL OR (
+              (m.account_id = $account_id OR m.account_id IS NULL)
+              AND (m.dataset_name = n.dataset_name OR m.dataset_name IS NULL)
+              {m_ws_filter}
+            )
             RETURN n.name as entity, labels(n) as labels, n.description as description, type(r) as relation, m.name as related_entity
             LIMIT 15
             """

@@ -61,10 +61,14 @@ from core.config import settings
 from core.database import Account, ChatThread, CustomHeartbeat, SessionLocal, Workspace
 from core.enhanced_memory_manager import EnhancedMemoryManager
 from core.llm_manager import (
+    current_active_account_id,
     get_configured_fallback_llm,
     get_fast_llm,
     get_llm_for_user,
     get_main_llm,
+    reset_active_workspace_id,
+    set_active_account_id,
+    set_active_workspace_id,
 )
 from core.memory_manager import (
     add_memory_to_vector_db,
@@ -649,6 +653,34 @@ class NativeAgentRunner:
     async def astream(self, state: AgentState, config: Optional[RunnableConfig] = None):
         """
         Ejecución ágil con streaming en tiempo real y función calling autónomo de alta velocidad.
+        Propaga account_id y workspace_id a los ContextVars de caché LLM de forma aislada.
+        """
+        configurable = (
+            config.get("configurable", {})
+            if isinstance(config, dict)
+            else (getattr(config, "configurable", {}) or {})
+        )
+        ctx_account_id = state.get("account_id") or configurable.get("account_id")
+        ctx_workspace_id = state.get("workspace_id") or configurable.get("workspace_id")
+        acc_token = set_active_account_id(ctx_account_id) if ctx_account_id else None
+        ws_token = set_active_workspace_id(ctx_workspace_id)
+        try:
+            async for event in self._astream_impl(state, config=config):
+                yield event
+        finally:
+            try:
+                reset_active_workspace_id(ws_token)
+            except ValueError:
+                pass
+            if acc_token is not None:
+                try:
+                    current_active_account_id.reset(acc_token)
+                except ValueError:
+                    pass
+
+    async def _astream_impl(self, state: AgentState, config: Optional[RunnableConfig] = None):
+        """
+        Implementación interna de streaming en tiempo real y función calling autónomo.
         """
         configurable = (
             config.get("configurable", {})

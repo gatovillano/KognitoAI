@@ -51,6 +51,8 @@ class TasksManager:
             "etag": f'"{task.id}-{int(task.updated_at.timestamp())}"', # ETag para CalDAV
             "account_id": str(task.account_id),
             "workspace_id": str(task.workspace_id) if task.workspace_id else None,
+            "workspace_name": task.workspace_name,
+            "workspace_color": task.workspace_color,
             "linked_profiles": linked_profiles_data
         }
 
@@ -87,7 +89,7 @@ class TasksManager:
         await self.db_session.refresh(new_task)
 
         # Cargar la tarea con los perfiles de contacto para evitar MissingGreenlet
-        loaded_task_stmt = select(Task).options(selectinload(Task.contact_profiles)).where(Task.id == new_task.id)
+        loaded_task_stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(Task.id == new_task.id)
         loaded_task_result = await self.db_session.execute(loaded_task_stmt)
         loaded_task = loaded_task_result.scalars().first()
 
@@ -128,7 +130,7 @@ class TasksManager:
 
             # Mostrar TODAS las tareas de ese workspace
             # (no filtrar por account_id para permitir que los usuarios viewer vean tareas de otros)
-            stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+            stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
                 Task.workspace_id == _to_uuid(workspace_id)
             )
         else:
@@ -139,7 +141,7 @@ class TasksManager:
             result = await self.db_session.execute(accessible_workspaces_stmt)
             accessible_workspace_ids = [row[0] for row in result.fetchall()]
             
-            stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+            stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
                 or_(
                     Task.account_id == account_uuid,  # Tareas personales del usuario
                     Task.workspace_id.in_(accessible_workspace_ids)  # Tareas de workspaces compartidos
@@ -184,7 +186,7 @@ class TasksManager:
         from fastapi import HTTPException
         
         # Primero buscar la tarea sin filtrar por account_id
-        stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+        stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
             Task.id == task_id
         )
         result = await self.db_session.execute(stmt)
@@ -245,7 +247,12 @@ class TasksManager:
         try:
             await self.db_session.commit()
             await self.db_session.refresh(task)
-            return task
+            # refresh() expira las relaciones: recargar workspace/perfiles para la respuesta
+            loaded_stmt = select(Task).options(
+                selectinload(Task.contact_profiles), selectinload(Task.workspace)
+            ).where(Task.id == task.id)
+            loaded_result = await self.db_session.execute(loaded_stmt)
+            return loaded_result.scalars().first() or task
         except Exception as e:
             logger.error(f"Error al actualizar la tarea {task_id}: {e}", exc_info=True)
             await self.db_session.rollback()
@@ -296,7 +303,7 @@ class TasksManager:
         from fastapi import HTTPException
         
         # Primero buscar la tarea sin filtrar por account_id
-        stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+        stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
             Task.id == task_id
         )
         result = await self.db_session.execute(stmt)
@@ -327,7 +334,7 @@ class TasksManager:
         Obtiene una tarea por su CalDAV UID.
         """
         account_uuid = _to_uuid(account_id)
-        stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+        stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
             Task.caldav_uid == caldav_uid,
             Task.account_id == account_uuid
         )
@@ -357,12 +364,12 @@ class TasksManager:
             if workspace_id and workspace_id not in ["personal", "default"]:
                 # Filtrar por un workspace específico
                 workspace_uuid = _to_uuid(workspace_id)
-                stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+                stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
                     Task.workspace_id == workspace_uuid
                 )
             elif workspace_id in ["personal", "default"]:
                 # Filtrar solo tareas personales
-                stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+                stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
                     Task.account_id == account_uuid,
                     Task.workspace_id == None
                 )
@@ -374,7 +381,7 @@ class TasksManager:
                 result = await db.execute(accessible_workspaces_stmt)
                 accessible_workspace_ids = [row[0] for row in result.fetchall()]
                 
-                stmt = select(Task).options(selectinload(Task.contact_profiles)).where(
+                stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(
                     or_(
                         Task.account_id == account_uuid,  # Tareas personales del usuario
                         Task.workspace_id.in_(accessible_workspace_ids)  # Tareas de workspaces compartidos
@@ -401,7 +408,7 @@ class TasksManager:
         """
         logger.info(f"Intentando vincular perfil {profile_id} a la tarea {task_id} para la cuenta {account_id}")
         account_uuid = _to_uuid(account_id)
-        task_stmt = select(Task).options(selectinload(Task.contact_profiles)).where(Task.id == task_id, Task.account_id == account_uuid)
+        task_stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(Task.id == task_id, Task.account_id == account_uuid)
         task = (await self.db_session.execute(task_stmt)).scalars().first()
         if not task:
             logger.warning(f"Tarea {task_id} no encontrada o no pertenece a la cuenta {account_id}.")
@@ -434,7 +441,7 @@ class TasksManager:
         account_uuid = _to_uuid(account_id)
 
         # Verificar que la tarea existe y pertenece al usuario
-        task_stmt = select(Task).options(selectinload(Task.contact_profiles)).where(Task.id == task_id, Task.account_id == account_uuid)
+        task_stmt = select(Task).options(selectinload(Task.contact_profiles), selectinload(Task.workspace)).where(Task.id == task_id, Task.account_id == account_uuid)
         task = (await self.db_session.execute(task_stmt)).scalars().first()
         if not task:
             logger.warning(f"Tarea {task_id} no encontrada o no pertenece a la cuenta {account_id}.")

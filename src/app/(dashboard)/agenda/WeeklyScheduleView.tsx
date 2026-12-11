@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { AgendaEvent, TaskResponse } from './types';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useDrag, useDrop } from 'react-dnd';
+import { toZonedWallDate, getUserTimeZone } from '@/lib/timezone';
+import { useUserSettings } from '@/contexts/UserSettingsContext';
 
 interface DroppableDayColumnProps {
   day: Date;
@@ -223,15 +225,25 @@ const DraggableWeeklyTask: React.FC<DraggableWeeklyTaskProps> = ({ taskItem, top
   drag(ref);
 
   const isCompleted = taskItem.is_completed;
-  
+  const workspaceColor = taskItem.workspace_color;
+
   return (
     <div
       ref={ref}
-      className={`absolute left-1 right-1 rounded-lg p-1.5 md:p-2 shadow-sm border border-black/5 hover:scale-[1.01] hover:shadow-md hover:z-50 overflow-hidden flex flex-col justify-start items-start transition-all group/item ${isCompleted ? 'bg-green-500/10 text-green-700 border-green-500/30 line-through opacity-80' : 'bg-yellow-500/15 text-yellow-700 border-yellow-500/30'}`}
+      className={`absolute left-1 right-1 rounded-lg p-1.5 md:p-2 shadow-sm border border-black/5 hover:scale-[1.01] hover:shadow-md hover:z-50 overflow-hidden flex flex-col justify-start items-start transition-all group/item ${workspaceColor
+        ? `${isCompleted ? 'line-through opacity-80' : ''}`
+        : isCompleted
+          ? 'bg-green-500/10 text-green-700 border-green-500/30 line-through opacity-80'
+          : 'bg-yellow-500/15 text-yellow-700 border-yellow-500/30'}`}
       style={{
         top: `${top}px`,
         height: `${height}px`,
-        opacity: isDragging ? 0.5 : 1
+        opacity: isDragging ? 0.5 : 1,
+        ...(workspaceColor ? {
+          backgroundColor: `${workspaceColor}30`,
+          color: workspaceColor,
+          borderColor: `${workspaceColor}50`
+        } : {})
       }}
       onClick={(e) => { e.stopPropagation(); onEditTask(taskItem); }}
     >
@@ -263,6 +275,7 @@ interface WeeklyScheduleViewProps {
   currentDate: Date;
   events: AgendaEvent[];
   tasks: TaskResponse[];
+  timeZone?: string;
   onDateChange: (date: Date) => void;
   onEditEvent: (event: AgendaEvent) => void;
   onDeleteEvent: (event: AgendaEvent) => void;
@@ -278,6 +291,7 @@ export function WeeklyScheduleView({
   currentDate,
   events,
   tasks,
+  timeZone: timeZoneProp,
   onDateChange,
   onEditEvent,
   onDeleteEvent,
@@ -288,6 +302,8 @@ export function WeeklyScheduleView({
   onMoveTask,
   onTimeSlotSelect,
 }: WeeklyScheduleViewProps) {
+  const { settings } = useUserSettings();
+  const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
   const startOfCurrentWeek = startOfWeek(currentDate, { weekStartsOn: 1 });
   const endOfCurrentWeek = endOfWeek(currentDate, { weekStartsOn: 1 });
 
@@ -305,16 +321,33 @@ export function WeeklyScheduleView({
   const getItemTime = (item: AgendaEvent | TaskResponse) => {
     let start: Date;
     let end: Date;
+    let durationHours = 1;
 
     if ('event_datetime_local' in item) {
-      start = new Date(item.event_datetime_local);
-      end = item.end_date ? new Date(item.end_date) : new Date(start.getTime() + 60 * 60 * 1000);
+      const startIso = item.event_datetime_utc || item.event_datetime_local;
+      start = toZonedWallDate(startIso, timeZone);
+      if (item.end_date) {
+        end = toZonedWallDate(item.end_date, timeZone);
+        durationHours = (new Date(item.end_date).getTime() - new Date(startIso).getTime()) / (1000 * 60 * 60);
+      } else {
+        end = new Date(start.getTime() + 60 * 60 * 1000);
+        durationHours = 1;
+      }
     } else {
-      start = item.start_date ? new Date(item.start_date) : item.end_date ? new Date(item.end_date) : new Date();
-      end = item.end_date ? new Date(item.end_date) : new Date(start.getTime() + 60 * 60 * 1000);
+      const startIso = item.start_date || item.end_date;
+      start = startIso ? toZonedWallDate(startIso, timeZone) : toZonedWallDate(new Date(), timeZone);
+      if (item.end_date) {
+        end = toZonedWallDate(item.end_date, timeZone);
+        durationHours = startIso
+          ? (new Date(item.end_date).getTime() - new Date(startIso).getTime()) / (1000 * 60 * 60)
+          : 1;
+      } else {
+        end = new Date(start.getTime() + 60 * 60 * 1000);
+        durationHours = 1;
+      }
     }
 
-    return { start, end };
+    return { start, end, durationHours };
   };
 
   const isSameDay = (date1: Date, date2: Date) => {
@@ -357,7 +390,7 @@ export function WeeklyScheduleView({
           <div className="grid grid-cols-[60px_repeat(7,1fr)] md:grid-cols-[80px_repeat(7,1fr)] border-b border-border/40 bg-card/95 backdrop-blur-md sticky top-0 z-40 shadow-sm">
             <div className="sticky left-0 z-50 bg-card/95 border-r border-border/40" /> {/* Cuadro superior izquierdo vacío */}
             {daysOfWeek.map(day => {
-              const isToday = isSameDay(day, new Date());
+              const isToday = isSameDay(day, toZonedWallDate(new Date(), timeZone));
               return (
                 <div key={day.toISOString()} className="text-center py-2 md:py-3 border-l border-border/20">
                   <p className={`text-[9px] md:text-[11px] font-black uppercase tracking-[0.1em] md:tracking-[0.2em] ${isToday ? 'text-primary' : 'text-muted-foreground/80'}`}>
@@ -407,9 +440,9 @@ export function WeeklyScheduleView({
               >
                 {/* Eventos / Tareas */}
                 {allItems.map(item => {
-                  const { start, end } = getItemTime(item);
+                  const { start, end, durationHours: rawDurationHours } = getItemTime(item);
                   const startHours = start.getHours() + start.getMinutes() / 60;
-                  let durationHours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
+                  let durationHours = rawDurationHours;
                   
                   // Mínimo de duración visual de 30 mins para que no colapse
                   if (durationHours <= 0) durationHours = 0.5;

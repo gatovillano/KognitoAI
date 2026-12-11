@@ -41,12 +41,17 @@ from utils.postgres_chat_history import get_postgres_history_connection_url
 from core.tts_manager import (
     generate_speech_streaming,
     get_tts_client,
+    ELEVENLABS_DEFAULT_API_BASE,
+    ELEVENLABS_DEFAULT_VOICES,
+    ELEVENLABS_MODELS,
 )  # Importar desde el nuevo módulo
+from core.repositories.secret_repository import SecretRepository
 from utils.security import (
     get_current_account_id,
     get_current_user,
     get_current_user_from_websocket_query_param,
     decode_access_token,
+    oauth2_scheme_optional,
 )  # Añadido decode_access_token
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
@@ -188,6 +193,8 @@ class ChatRequest(BaseModel):
     context: Optional[Dict[str, Any]] = (
         None  # Contexto específico: {"type": "table", "id": "...", "snapshot": {...}}
     )
+    engine: Optional[str] = None  # Motor de agente: native | antigravity | opencode
+    engine_model: Optional[str] = None  # Modelo opcional para el motor ACP
 
 
 class ToolExecutionRequest(BaseModel):
@@ -1217,8 +1224,10 @@ async def text_to_speech(
         effective_provider = effective_provider or "google"
         effective_speed = effective_speed if effective_speed is not None else 1.0
 
-    # Asegurarnos de que tenemos una voz por defecto si sigue siendo None
-    if not effective_voice:
+    # Asegurarnos de que tenemos una voz por defecto si sigue siendo None.
+    # Solo para Google/Azure: el resto de proveedores (p. ej. ElevenLabs, con
+    # IDs de voz propios) usan su DEFAULT_VOICE cuando la voz viene vacía.
+    if not effective_voice and effective_provider.lower() in ["google", "azure"]:
         effective_voice = "es-MX-DaliaNeural"
 
     # Pre-procesar el texto para eliminar elementos no deseados
@@ -1252,7 +1261,7 @@ async def text_to_speech(
             async for audio_chunk in generate_speech_streaming(
                 text_chunks=text_chunks,
                 provider=effective_provider,
-                voice=effective_voice if effective_voice else "es-MX-DaliaNeural",
+                voice=effective_voice,
                 speaking_rate=effective_speed,
                 audio_format="mp3",
                 use_cache=True,
@@ -1343,17 +1352,66 @@ async def clear_tts_cache(
         raise HTTPException(status_code=500, detail=f"Error al limpiar caché: {str(e)}")
 
 
+async def _resolve_elevenlabs_api_key(token: Optional[str] = None) -> Optional[str]:
+    """API key de ElevenLabs del usuario (secreto cifrado) o, si no tiene token
+    o no guardó ninguna, la del entorno del servidor como fallback."""
+    if token:
+        payload = decode_access_token(token)
+        account_id = payload.get("sub") if payload else None
+        if account_id:
+            try:
+                async with SessionLocal() as db:
+                    secret_repo = SecretRepository(db)
+                    api_key = await secret_repo.get_decrypted_secret(
+                        uuid.UUID(account_id), "ELEVENLABS_API_KEY"
+                    )
+                    if api_key:
+                        return api_key
+            except Exception as e:
+                logger.debug(f"No se pudo resolver la API key de ElevenLabs del usuario: {e}")
+    return os.getenv("ELEVENLABS_API_KEY") or None
+
+
+def _elevenlabs_base(api_base: Optional[str]) -> str:
+    return (
+        api_base
+        or os.getenv("ELEVENLABS_API_BASE")
+        or ELEVENLABS_DEFAULT_API_BASE
+    ).rstrip("/")
+
+
 @router.get(
     "/text-to-speech/models", summary="Obtener modelos disponibles para un proveedor"
 )
 async def get_tts_models(
     provider: str = Query(..., description="Proveedor de TTS"),
     api_base: Optional[str] = Query(None, description="URL base opcional"),
+    token: Optional[str] = Depends(oauth2_scheme_optional),
 ):
     """
     Intenta obtener la lista de modelos disponibles para un proveedor de TTS.
     Útil para OpenAI-compatible APIs locales.
     """
+    if provider.lower() in ["elevenlabs", "eleven-labs"]:
+        base = _elevenlabs_base(api_base)
+        api_key = await _resolve_elevenlabs_api_key(token)
+        if api_key:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.get(
+                        f"{base}/models", headers={"xi-api-key": api_key}
+                    )
+                    if resp.status_code == 200:
+                        model_ids = [
+                            m.get("model_id")
+                            for m in resp.json().get("models", [])
+                            if isinstance(m, dict) and m.get("model_id")
+                        ]
+                        if model_ids:
+                            return {"models": model_ids}
+            except Exception as e:
+                logger.debug(f"No se pudieron descubrir modelos de ElevenLabs: {e}")
+        return {"models": list(ELEVENLABS_MODELS)}
     if provider not in ["openai", "openai-compatible", "kokoro", "coquitts"]:
         # Por ahora solo soportamos descubrimiento automático para OpenAI/Compatibles/Kokoro/Coqui
         return {"models": []}
@@ -1442,11 +1500,32 @@ async def get_tts_models(
 async def get_tts_voices(
     provider: str = Query(..., description="Proveedor de TTS"),
     api_base: Optional[str] = Query(None, description="URL base opcional"),
+    token: Optional[str] = Depends(oauth2_scheme_optional),
 ):
     """
     Intenta obtener la lista de voces disponibles para un proveedor de TTS.
     Útil para Kokoro u otras APIs locales.
     """
+    if provider.lower() in ["elevenlabs", "eleven-labs"]:
+        base = _elevenlabs_base(api_base)
+        api_key = await _resolve_elevenlabs_api_key(token)
+        if api_key:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.get(
+                        f"{base}/voices", headers={"xi-api-key": api_key}
+                    )
+                    if resp.status_code == 200:
+                        voice_ids = [
+                            v.get("voice_id")
+                            for v in resp.json().get("voices", [])
+                            if isinstance(v, dict) and v.get("voice_id")
+                        ]
+                        if voice_ids:
+                            return {"voices": voice_ids}
+            except Exception as e:
+                logger.debug(f"No se pudieron descubrir voces de ElevenLabs: {e}")
+        return {"voices": list(ELEVENLABS_DEFAULT_VOICES)}
     if provider not in ["openai", "openai-compatible", "kokoro", "coquitts"]:
         return {"voices": []}
 
@@ -1713,6 +1792,8 @@ async def handle_chat(
             background_tasks=background_tasks,
             workspace_id=workspace_id,
             context=request.context,  # Pasar el contexto
+            engine=request.engine,
+            engine_model=request.engine_model,
         )
     )
     # Registrar la tarea
@@ -1746,6 +1827,8 @@ async def handle_chat_form(
     rag_context: Optional[str] = Form(None),
     workspace_id: Optional[str] = Form(None),
     context: Optional[str] = Form(None),  # Nuevo campo en FormData
+    engine: Optional[str] = Form(None),  # Motor de agente: native | antigravity | opencode
+    engine_model: Optional[str] = Form(None),  # Modelo opcional para el motor ACP
     current_account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -1838,6 +1921,8 @@ async def handle_chat_form(
             background_tasks=background_tasks,
             workspace_id=final_workspace_id,
             context=parsed_context,  # Pasar el contexto parseado
+            engine=engine,
+            engine_model=engine_model,
         )
     )
     active_chat_tasks[task_id] = {
@@ -2002,15 +2087,18 @@ async def create_and_run_agent_streaming(
     db_session: Optional[
         Any
     ] = None,  # DB session opcional para actualización de estado
+    engine: Optional[str] = None,
+    engine_model: Optional[str] = None,
 ):
     """
-    Ejecuta el agente LangGraph y transmite los resultados a través de WebSockets.
+    Ejecuta el motor de agente seleccionado (Nativo, Antigravity ACP u OpenCode ACP)
+    y transmite los resultados a través de WebSockets.
     """
     from core.agent import (
         AgentState,
-        get_langgraph_agent,
         sanitize_json_content,
-    )  # Usar versión cacheada
+    )
+    from core.agent_engines import get_agent_runner
     from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
     from langchain_community.chat_message_histories import PostgresChatMessageHistory
     from core.config import settings
@@ -2048,8 +2136,8 @@ async def create_and_run_agent_streaming(
         )
 
         # --- Preparación Inicial ---
-        # Optimization: Usar grafo cacheado en lugar de recrearlo
-        agent_app = get_langgraph_agent()
+        # Seleccionar motor de agente (native | antigravity | opencode)
+        agent_app = get_agent_runner(engine=engine, model=engine_model)
         db_sync_url = get_postgres_history_connection_url(settings.database_url)
 
         # Robustez: Intentar inicializar el historial con reintentos en caso de fallo de conexión
@@ -2471,6 +2559,46 @@ async def create_and_run_agent_streaming(
             import asyncio as _asyncio
 
             _asyncio.create_task(force_update_thread_title(thread_id))
+
+        # --- Extracción periódica de memorias conversacionales hacia el Grafo de Conocimiento ---
+        is_heartbeat_thread = bool(
+            thread
+            and (
+                (thread.platform or "").startswith("heartbeat")
+                or (thread.title or "").lower().startswith("heartbeat")
+            )
+        )
+        turn_count = message_count // 2
+        if not is_heartbeat_thread:
+            from core.conversational_memory_extractor import (
+                extract_and_save_conversational_memories,
+                should_extract_conversational_memories,
+            )
+
+            if should_extract_conversational_memories(turn_count):
+                effective_workspace_id = workspace_id or (
+                    str(thread.workspace_id)
+                    if thread and thread.workspace_id
+                    else None
+                )
+                all_real_messages = list(previous_real_messages) + [
+                    sanitized_human_message,
+                    sanitized_ai_message,
+                ]
+                logger.info(
+                    f"[AUTO-MEMORY] Hilo {thread_id} alcanzó turno {turn_count}. "
+                    f"Programando extracción de memorias hacia el Grafo de Conocimiento."
+                )
+                asyncio.create_task(
+                    extract_and_save_conversational_memories(
+                        account_id=str(account_id),
+                        thread_id=str(thread_id),
+                        messages=all_real_messages,
+                        turn_count=turn_count,
+                        workspace_id=effective_workspace_id,
+                        telegram_id=str(telegram_id) if telegram_id is not None else None,
+                    )
+                )
 
         # --- Lógica de Extracción de Fuentes Finales ---
         final_reasoning = final_ai_message.additional_kwargs.get("reasoning", "")

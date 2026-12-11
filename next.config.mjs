@@ -40,6 +40,26 @@ const nextConfig = {
         permanent: false,
       },
       {
+        source: '/presentacion/casos',
+        destination: '/presentacion',
+        statusCode: 301,
+      },
+      {
+        source: '/presentacion/funcionamiento',
+        destination: '/presentacion',
+        statusCode: 301,
+      },
+      {
+        source: '/presentacion/faq',
+        destination: '/presentacion',
+        statusCode: 301,
+      },
+      {
+        source: '/presentacion/contacto',
+        destination: '/beta',
+        statusCode: 301,
+      },
+      {
         source: '/.well-known/caldav',
         destination: '/api/caldav/',
         permanent: true,

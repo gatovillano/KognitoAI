@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from typing import Dict, Any, List, Optional, Literal
 import logging
 import asyncio
+import os
 from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
@@ -20,6 +21,18 @@ from utils.knowledge_graph_service import KnowledgeGraphService
 from utils.limiter import limiter
 
 logger = logging.getLogger(__name__)
+
+
+def _shared_graph_account_ids() -> List[str]:
+    """Cuentas cuyos nodos de grafo se comparten explícitamente (vacío por defecto).
+
+    Antes existía un UUID hardcodeado que exponía los datos de esa cuenta a todos
+    los usuarios. Ahora el intercambio debe declararse por entorno en
+    SHARED_GRAPH_ACCOUNT_IDS (lista separada por comas).
+    """
+    raw = os.getenv("SHARED_GRAPH_ACCOUNT_IDS", "")
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
 
 router = APIRouter()
 
@@ -969,9 +982,9 @@ async def get_available_datasets(
         db = get_graph_db()
         
         # Construir query para obtener datasets únicos
-        params = {'account_id': current_user['account_id']}
+        params = {'account_id': current_user['account_id'], 'shared_ids': _shared_graph_account_ids()}
         where_clauses = [
-            "(n.account_id = $account_id OR n.account_id IS NULL OR n.account_id = 'fdde7eb8-3c4e-405f-aa5e-659259e10268')",
+            "(n.account_id = $account_id OR n.account_id IS NULL OR n.account_id IN $shared_ids)",
             "n.dataset_name IS NOT NULL",
             "NOT 'Chunk' IN labels(n)"
         ]
@@ -1037,11 +1050,15 @@ async def get_knowledge_graph_data(
         db = get_graph_db()
         
         # Parámetros iniciales siempre incluyen el account_id
-        params = {'account_id': current_user['account_id'], 'limit': limit}
+        params = {
+            'account_id': current_user['account_id'],
+            'limit': limit,
+            'shared_ids': _shared_graph_account_ids(),
+        }
 
         # Construir la cláusula WHERE dinámicamente
         where_clauses = [
-            "(n.account_id = $account_id OR n.account_id IS NULL OR n.account_id = 'fdde7eb8-3c4e-405f-aa5e-659259e10268')",
+            "(n.account_id = $account_id OR n.account_id IS NULL OR n.account_id IN $shared_ids)",
             "NOT 'Chunk' IN labels(n)"
         ]
 
@@ -1081,7 +1098,8 @@ async def get_knowledge_graph_data(
         MATCH (n)
         {where_statement}
         OPTIONAL MATCH (n)-[r]-(m)
-        WHERE (m.account_id = $account_id OR m.account_id IS NULL OR m.account_id = 'fdde7eb8-3c4e-405f-aa5e-659259e10268' OR m IS NULL)
+        WHERE (n.account_id = $account_id OR n.account_id IS NULL OR n.account_id IN $shared_ids)
+          AND (m IS NULL OR m.account_id = $account_id OR m.account_id IS NULL OR m.account_id IN $shared_ids)
         {rel_where_clause}
         {node_type_filter}
         RETURN n, r, m
@@ -1233,11 +1251,11 @@ async def get_graph_metadata(
     """
     try:
         db = get_graph_db()
-        params = {'account_id': current_user['account_id']}
+        params = {'account_id': current_user['account_id'], 'shared_ids': _shared_graph_account_ids()}
         
         # Construir cláusula WHERE base
         where_clauses = [
-            "(n.account_id = $account_id OR n.account_id IS NULL OR n.account_id = 'fdde7eb8-3c4e-405f-aa5e-659259e10268')",
+            "(n.account_id = $account_id OR n.account_id IS NULL OR n.account_id IN $shared_ids)",
             "NOT 'Chunk' IN labels(n)"
         ]
 

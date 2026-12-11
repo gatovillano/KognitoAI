@@ -16,6 +16,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Calendar as CalendarIcon, Clock, MapPin, AlignLeft, Users, Briefcase, Activity, X } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { AgendaEvent } from './types';
+import { format } from 'date-fns';
+import { formatDateInTimeZone, formatTimeInTimeZone, getUserTimeZone } from '@/lib/timezone';
+import { useUserSettings } from '@/contexts/UserSettingsContext';
 
 const formSchema = z.object({
   summary: z.string().min(3, "El título es muy corto."),
@@ -41,9 +44,12 @@ interface EventDialogProps {
   initialDate?: Date;
   initialEndDate?: Date;
   initialStatus?: 'Pendiente' | 'En Progreso' | 'Hecho';
+  timeZone?: string;
 }
 
-export function EventDialog({ isOpen, onOpenChange, onSaveSuccess, workspaceId, event, initialDate, initialEndDate, initialStatus }: EventDialogProps) {
+export function EventDialog({ isOpen, onOpenChange, onSaveSuccess, workspaceId, event, initialDate, initialEndDate, initialStatus, timeZone: timeZoneProp }: EventDialogProps) {
+  const { settings } = useUserSettings();
+  const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
   const [workspaces, setWorkspaces] = useState<any[]>([]);
   const [loadingWorkspaces, setLoadingWorkspaces] = useState(false);
 
@@ -89,16 +95,15 @@ export function EventDialog({ isOpen, onOpenChange, onSaveSuccess, workspaceId, 
   useEffect(() => {
     if (isOpen) {
       if (event) {
-        const eventDateTime = new Date(event.event_datetime_utc);
-        const endDateTime = event.end_date ? new Date(event.end_date) : undefined;
+        const startIso = event.event_datetime_utc || event.event_datetime_local;
         form.reset({
           summary: event.summary || '',
           description: event.description || '',
           location: event.location || '',
-          date: eventDateTime.toLocaleDateString('en-CA'),
-          time: eventDateTime.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }),
-          end_date: endDateTime ? endDateTime.toLocaleDateString('en-CA') : '',
-          end_time: endDateTime ? endDateTime.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+          date: formatDateInTimeZone(startIso, timeZone),
+          time: formatTimeInTimeZone(startIso, timeZone),
+          end_date: event.end_date ? formatDateInTimeZone(event.end_date, timeZone) : '',
+          end_time: event.end_date ? formatTimeInTimeZone(event.end_date, timeZone) : '',
           attendee_ids: event.attendees ? event.attendees.map(String) : [],
           external_attendees: event.external_attendees || [],
           status: (event as any).status || 'Pendiente',
@@ -106,14 +111,15 @@ export function EventDialog({ isOpen, onOpenChange, onSaveSuccess, workspaceId, 
           workspace_id: event.workspace_id?.toString() || 'none',
         });
       } else {
+        const now = new Date();
         form.reset({
           summary: '',
           description: '',
           location: '',
-          date: initialDate ? initialDate.toLocaleDateString('en-CA') : new Date().toLocaleDateString('en-CA'),
-          time: initialDate ? initialDate.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }) : new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }),
-          end_date: initialEndDate ? initialEndDate.toLocaleDateString('en-CA') : '',
-          end_time: initialEndDate ? initialEndDate.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+          date: initialDate ? format(initialDate, 'yyyy-MM-dd') : formatDateInTimeZone(now, timeZone),
+          time: initialDate ? format(initialDate, 'HH:mm') : formatTimeInTimeZone(now, timeZone),
+          end_date: initialEndDate ? format(initialEndDate, 'yyyy-MM-dd') : '',
+          end_time: initialEndDate ? format(initialEndDate, 'HH:mm') : '',
           attendee_ids: [],
           external_attendees: [],
           workspace_id: workspaceId || 'none',
@@ -121,7 +127,7 @@ export function EventDialog({ isOpen, onOpenChange, onSaveSuccess, workspaceId, 
         });
       }
     }
-  }, [isOpen, event, initialDate, initialEndDate, workspaceId, initialStatus, form]);
+  }, [isOpen, event, initialDate, initialEndDate, workspaceId, initialStatus, form, timeZone]);
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     const toastId = toast.loading(event ? 'Actualizando evento...' : 'Agendando evento...');
