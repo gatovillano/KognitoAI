@@ -1328,23 +1328,62 @@ async def get_configured_fallback_llm(
     return None
 
 
-def get_beta_llm() -> Optional[ChatLiteLLM]:
-    """LLM dedicado al gateway público beta (Candado 3).
+BETA_KILOCODE_API_BASE = "https://api.kilo.ai/api/gateway"
 
-    Fail-closed: usa SOLO la clave beta (BETA_GOOGLE_API_KEY) y el modelo
-    beta configurado (BETA_LLM_MODEL). Nunca lee secretos del usuario,
-    nunca cae a la clave global del sistema ni a los LLM globales ya
-    inicializados. Devuelve None si el proveedor beta no está configurado;
-    el caller (gateway público) debe responder 503 en ese caso.
+
+def _beta_provider() -> str:
+    """Proveedor FIJO del gateway público beta: Kilo Code (B3).
+
+    Se ignora cualquier override (p. ej. BETA_LLM_PROVIDER=gemini): la ruta
+    pública beta jamás construye un LLM Gemini/Google ni usa la clave
+    global de Google. El BYOK interno (get_llm_for_user) no pasa por aquí.
     """
-    api_key = _sanitize_ascii(getattr(settings, "beta_google_api_key", None))
+    return "kilocode"
+
+
+def _build_beta_llm(model: str, api_key: str) -> Optional[ChatLiteLLM]:
+    """Construye el LLM del gateway beta para (modelo, clave) ya resueltos.
+
+    Proveedor FIJO Kilo Code (B3): replica el patrón interno de
+    get_llm_for_user para kilocode — api_base del gateway Kilo, modelo
+    ``openai/<id-sin-prefijo>`` y custom_llm_provider=openai. Nunca
+    construye un LLM Gemini/Google, un LLM global ni lee el modelo global.
+    """
+    model_id = str(model or "").strip()
+    if not model_id or not api_key:
+        return None
+    # Kilo Code (fijo): quitar prefijo kilocode/ y servir como openai/<id>.
+    bare = model_id[len("kilocode/"):] if model_id.lower().startswith("kilocode/") else model_id
+    return ChatLiteLLM(
+        model_name=f"openai/{bare}",
+        api_base=BETA_KILOCODE_API_BASE,
+        api_key=_sanitize_ascii(api_key),
+        custom_llm_provider="openai",
+        temperature=settings.llm_temperature,
+        streaming=True,
+        verbose=False,
+        max_retries=0,
+        timeout=settings.llm_request_timeout,
+    )
+
+
+def get_beta_llm() -> Optional[ChatLiteLLM]:
+    """LLM del gateway público beta desde configuración de entorno (sync).
+
+    Fail-closed: usa SOLO la clave beta dedicada y el modelo beta
+    configurado (BETA_LLM_MODEL / BETA_ALLOWED_MODELS). Nunca lee secretos
+    de cuentas, nunca cae a la clave global de Google ni a los LLM
+    globales. Devuelve None si falta algo; el caller responde 503.
+
+    La ruta HTTP usa get_beta_llm_for_admin(), que además resuelve la
+    cuenta administradora (Kilo ya configurado por Sebastián).
+    """
+    # B3: proveedor fijo Kilo; jamás la clave beta Google ni la global.
+    api_key = _sanitize_ascii(getattr(settings, "beta_kilocode_api_key", None))
     # Candado 5 (T3): solo el modelo beta explícito y aprobado por la
     # allowlist. Nunca el modelo global (llm_model) como fallback.
     try:
-        from core.beta_model_allowlist import (
-            BetaModelNotConfigured,
-            resolve_beta_model,
-        )
+        from core.beta_model_allowlist import resolve_beta_model
 
         model = resolve_beta_model(
             getattr(settings, "beta_llm_model", None),
@@ -1355,16 +1394,81 @@ def get_beta_llm() -> Optional[ChatLiteLLM]:
         return None
     if not api_key or not model:
         return None
-    model_name = model if model.startswith("gemini/") else f"gemini/{model}"
-    return ChatLiteLLM(
-        model_name=model_name,
-        api_key=api_key,
-        temperature=settings.llm_temperature,
-        streaming=True,
-        verbose=False,
-        max_retries=0,
-        timeout=settings.llm_request_timeout,
-    )
+    return _build_beta_llm(model, api_key)
+
+
+async def get_beta_llm_for_admin(db, config=None) -> Optional[ChatLiteLLM]:
+    """LLM del gateway beta alineado a la cuenta administradora (Kilo).
+
+    Orden de resolución (fail-closed en cada paso, sin fallback a Google):
+    1. Modelo: BETA_LLM_MODEL explícito > llm_model de la cuenta admin
+       activa cuyo proveedor sea kilocode (o modelo con prefijo kilocode/).
+    2. Allowlist: BETA_ALLOWED_MODELS explícita > solo ese modelo.
+       Si el modelo resuelto no está en la allowlist efectiva -> None (503).
+    3. Clave: BETA_KILOCODE_API_KEY dedicada > KILOCODE_API_KEY guardada
+       en la cuenta administradora. Nunca la clave global de Google.
+    Devuelve None si falta modelo, allowlist o clave (caller -> 503).
+    """
+    provider = _beta_provider()
+    # Fast-path: config efectiva ya resuelta por el endpoint (DB > env > admin).
+    # Evita una segunda lectura de DB y garantiza que el modelo servido es
+    # exactamente el aprobado por la allowlist del paso 0.
+    if config is not None:
+        _cfg_model = str(getattr(config, "llm_model", "") or "").strip()
+        _cfg_key = _sanitize_ascii(getattr(config, "api_key", None))
+        if not _cfg_model or not _cfg_key:
+            return None
+        try:
+            from core.beta_model_allowlist import resolve_beta_model as _resolve
+
+            _model = _resolve(
+                _cfg_model,
+                allowed_models=getattr(config, "allowed_models", None),
+                configured_model=_cfg_model,
+            )
+        except Exception:
+            return None
+        return _build_beta_llm(_model, _cfg_key)
+    try:
+        from core.beta_model_allowlist import (
+            normalize_beta_model_id,
+            parse_beta_allowed_models,
+            resolve_beta_model,
+        )
+
+        explicit_model = normalize_beta_model_id(getattr(settings, "beta_llm_model", None))
+        admin_account = None
+        admin_model = ""
+        admin_key = None
+        if db is not None:
+            result = await db.execute(
+                select(Account)
+                .where(Account.is_admin == True, Account.is_active == True)  # noqa: E712
+                .order_by(Account.created_at.asc())
+            )
+            for cand in result.scalars().all():
+                cand_provider = str(getattr(cand, "llm_provider", "") or "").strip().lower()
+                cand_model = str(getattr(cand, "llm_model", "") or "").strip()
+                if cand_provider == provider or cand_model.lower().startswith(f"{provider}/"):
+                    admin_account = cand
+                    admin_model = cand_model
+                    break
+            if admin_account is not None:
+                repo = SecretRepository(db)
+                # B3: solo la clave Kilo de la cuenta admin; nunca GEMINI/GOOGLE.
+                admin_key = await repo.get_decrypted_secret(admin_account.id, "KILOCODE_API_KEY")
+
+        configured = explicit_model or normalize_beta_model_id(admin_model)
+        allowed = parse_beta_allowed_models(getattr(settings, "beta_allowed_models", None)) or parse_beta_allowed_models(configured)
+        model = resolve_beta_model(configured, allowed_models=allowed, configured_model=configured)
+    except Exception:
+        return None
+
+    # B3: clave dedicada Kilo > clave Kilo de la cuenta admin. Nunca Google.
+    api_key = _sanitize_ascii(getattr(settings, "beta_kilocode_api_key", None)) or _sanitize_ascii(admin_key)
+    if not api_key or not model:
+        return None
+    return _build_beta_llm(model, api_key)
 
 
 def get_fallback_llm() -> Optional[ChatLiteLLM]:

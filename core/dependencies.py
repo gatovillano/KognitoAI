@@ -31,6 +31,11 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     try:
         yield session
         await session.commit()
+    except HTTPException:
+        # Control flow esperado (401/403/429/503 del endpoint): rollback
+        # sin ruido de ERROR/traceback — no es un fallo de sesión de BD.
+        await session.rollback()
+        raise
     except Exception as e:
         logger.error(f"Error en la sesión de la base de datos: {e}", exc_info=True)
         await session.rollback()

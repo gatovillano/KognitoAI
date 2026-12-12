@@ -170,6 +170,14 @@ def decode_access_token(token: str) -> Optional[dict]:
     Decodifica un token JWT y devuelve el payload.
     Soporta rotación de claves intentando JWT_SECRET_KEY y luego JWT_SECRET_KEY_OLD.
     """
+    # Un token que no tiene la forma header.payload.signature (p. ej. una
+    # API key `sk-...` del gateway público beta) no es un JWT: no hay nada
+    # que decodificar. Salir en silencio en vez de loguear WARNING por cada
+    # request autenticado con API key (p. ej. desde el middleware de auditoría).
+    if not token or token.count(".") != 2:
+        logger.debug("Token no-JWT ignorado en decode_access_token (sin 3 segmentos).")
+        return None
+
     keys_to_try = []
     if settings.jwt_secret_key:
         keys_to_try.append(settings.jwt_secret_key)

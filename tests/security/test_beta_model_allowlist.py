@@ -138,12 +138,22 @@ def _beta_key():
     return SimpleNamespace(id="00000000-0000-0000-0000-000000000001")
 
 
+
+def _fake_beta_cfg(model="gemini-2.0-flash", allowed=("gemini-2.0-flash",), api_key="sk-test"):
+    return SimpleNamespace(llm_model=model, allowed_models=allowed, api_key=api_key, daily_quota_default=100)
+
+
+def _patch_cfg(cfg):
+    return patch.object(
+        public_api_module, "load_beta_gateway_config", AsyncMock(return_value=cfg)
+    )
+
 def test_chat_completions_rejects_disallowed_model_before_quota_and_llm():
     quota = AsyncMock()
-    get_llm = MagicMock(side_effect=AssertionError("get_beta_llm no debió llamarse"))
+    get_llm = AsyncMock(side_effect=AssertionError("get_beta_llm_for_admin no debió llamarse"))
     with patch.object(public_api_module, "_consume_daily_quota", quota), patch.object(
-        public_api_module, "get_beta_llm", get_llm
-    ), patch.object(
+        public_api_module, "get_beta_llm_for_admin", get_llm
+    ), _patch_cfg(_fake_beta_cfg()), patch.object(
         public_api_module,
         "resolve_beta_model",
         side_effect=BetaModelNotAllowed("gpt-4o"),
@@ -154,15 +164,15 @@ def test_chat_completions_rejects_disallowed_model_before_quota_and_llm():
             )
     assert exc.value.status_code == 400
     quota.assert_not_awaited()
-    get_llm.assert_not_called()
+    get_llm.assert_not_awaited()
 
 
 def test_chat_completions_503_when_allowlist_not_configured():
     quota = AsyncMock()
-    get_llm = MagicMock(side_effect=AssertionError("get_beta_llm no debió llamarse"))
+    get_llm = AsyncMock(side_effect=AssertionError("get_beta_llm_for_admin no debió llamarse"))
     with patch.object(public_api_module, "_consume_daily_quota", quota), patch.object(
-        public_api_module, "get_beta_llm", get_llm
-    ), patch.object(
+        public_api_module, "get_beta_llm_for_admin", get_llm
+    ), _patch_cfg(_fake_beta_cfg(model="", allowed=())), patch.object(
         public_api_module,
         "resolve_beta_model",
         side_effect=BetaModelNotConfigured("no allowlist"),
@@ -175,7 +185,7 @@ def test_chat_completions_503_when_allowlist_not_configured():
             )
     assert exc.value.status_code == 503
     quota.assert_not_awaited()
-    get_llm.assert_not_called()
+    get_llm.assert_not_awaited()
 
 
 def test_chat_completions_allowed_model_consumes_quota_then_503_without_beta_key():
@@ -183,8 +193,8 @@ def test_chat_completions_allowed_model_consumes_quota_then_503_without_beta_key
     # (Candado 3 intacto: nunca fallback a la clave global).
     quota = AsyncMock()
     with patch.object(public_api_module, "_consume_daily_quota", quota), patch.object(
-        public_api_module, "get_beta_llm", return_value=None
-    ), patch.object(
+        public_api_module, "get_beta_llm_for_admin", AsyncMock(return_value=None)
+    ), _patch_cfg(_fake_beta_cfg()), patch.object(
         public_api_module, "resolve_beta_model", return_value="gemini-2.0-flash"
     ):
         with pytest.raises(HTTPException) as exc:
@@ -203,8 +213,8 @@ def test_chat_completions_serves_configured_model_not_request_echo():
     fake_llm = MagicMock()
     fake_llm.ainvoke = AsyncMock(return_value=fake_response)
     with patch.object(public_api_module, "_consume_daily_quota", quota), patch.object(
-        public_api_module, "get_beta_llm", return_value=fake_llm
-    ), patch.object(
+        public_api_module, "get_beta_llm_for_admin", AsyncMock(return_value=fake_llm)
+    ), _patch_cfg(_fake_beta_cfg()), patch.object(
         public_api_module, "resolve_beta_model", return_value="gemini-2.0-flash"
     ):
         result = asyncio.run(
@@ -222,16 +232,18 @@ def test_chat_completions_serves_configured_model_not_request_echo():
 def test_list_models_only_allowlisted_plus_alias():
     with patch.object(
         public_api_module, "get_beta_allowed_models", return_value=("gemini-2.0-flash",)
-    ):
-        result = asyncio.run(public_api_module.list_models(_beta_key()))
+    ), _patch_cfg(_fake_beta_cfg()):
+        result = asyncio.run(public_api_module.list_models(_beta_key(), MagicMock()))
     ids = [m["id"] for m in result["data"]]
     assert ids == ["gemini-2.0-flash", "kognito-agent"]
 
 
 def test_list_models_503_without_allowlist():
-    with patch.object(public_api_module, "get_beta_allowed_models", return_value=()):
+    with patch.object(public_api_module, "get_beta_allowed_models", return_value=()), _patch_cfg(
+        _fake_beta_cfg(model="", allowed=())
+    ):
         with pytest.raises(HTTPException) as exc:
-            asyncio.run(public_api_module.list_models(_beta_key()))
+            asyncio.run(public_api_module.list_models(_beta_key(), MagicMock()))
     assert exc.value.status_code == 503
 
 

@@ -27,12 +27,21 @@ class BetaModelNotAllowed(Exception):
 
 
 def normalize_beta_model_id(value) -> str:
-    """Normaliza un id de modelo: trim, minúsculas, sin prefijo gemini/."""
+    """Normaliza un id de modelo: trim, minúsculas, sin prefijo de proveedor.
+
+    Quita un único prefijo de proveedor conocido (gemini/, kilocode/,
+    openai/) para que ``kilocode/meta/muse-ember-1.1:free``,
+    ``meta/muse-ember-1.1:free`` y ``openai/meta/muse-ember-1.1:free``
+    sean el mismo id canónico. Nunca quita más de un segmento: el resto
+    del id (p. ej. ``meta/...``) se conserva intacto.
+    """
     if value is None:
         return ""
     normalized = str(value).strip().strip('"').strip("'").lower()
-    if normalized.startswith("gemini/"):
-        normalized = normalized[len("gemini/"):]
+    for _prefix in ("gemini/", "kilocode/", "openai/"):
+        if normalized.startswith(_prefix):
+            normalized = normalized[len(_prefix):]
+            break
     return normalized.strip()
 
 

@@ -51,3 +51,14 @@ def test_share_token_still_returned_to_caller():
 def test_access_token_still_returned_to_caller():
     src = (ROOT / "api/auth.py").read_text(encoding="utf-8")
     assert "return TokenResponse(access_token=access_token)" in src
+
+
+def test_skill_manager_redact_secrets_json():
+    """B5/C6: redact_secrets debe cubrir JSON, DATABASE_URL y Bearer/sk."""
+    from core.skill_manager import redact_secrets
+
+    assert "hunter2" not in redact_secrets('{"password": "hunter2"}')
+    assert "***" in redact_secrets('{"password": "hunter2"}')
+    assert "supersecretvalue" not in redact_secrets('{"api_key": "supersecretvalue"}')
+    assert "pass123" not in redact_secrets("DATABASE_URL=postgres://user:pass123@host/db")
+    assert "sk-abcdefgh12345678" not in redact_secrets("Bearer sk-abcdefgh12345678")

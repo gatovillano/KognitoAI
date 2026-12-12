@@ -17,7 +17,7 @@ from typing import List, Dict, Any, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
@@ -30,7 +30,8 @@ from core.beta_model_allowlist import (
     get_beta_allowed_models,
     resolve_beta_model,
 )
-from core.llm_manager import get_beta_llm
+from core.llm_manager import get_beta_llm, get_beta_llm_for_admin
+from core.beta_gateway_config import load_beta_gateway_config
 from core.prompts import KAI_SYSTEM_PROMPT
 from utils.security import oauth2_scheme_optional
 
@@ -46,7 +47,7 @@ class ApiKeyCreate(BaseModel):
     expires_in_days: Optional[int] = Field(None, description='Días hasta expiración (opcional)')
     rate_limit_per_minute: int = Field(60, ge=1, le=1000, description='Límite de requests por minuto')
     rate_limit_per_hour: int = Field(1000, ge=1, le=10000, description='Límite de requests por hora')
-    daily_quota: Optional[int] = Field(None, ge=1, le=100000, description='Cuota diaria del gateway beta (None = default del entorno)')
+    daily_quota: Optional[int] = Field(None, ge=1, le=100000, description='Cuota diaria del gateway beta (None = default beta vigente, nunca ilimitada)')
 
 class ApiKeyResponse(BaseModel):
     """Modelo de respuesta para una API Key"""
@@ -242,12 +243,17 @@ def _seconds_until_utc_midnight() -> int:
     return max(1, int((midnight - now).total_seconds()))
 
 
-async def _consume_daily_quota(db: AsyncSession, api_key_id) -> None:
+async def _consume_daily_quota(db: AsyncSession, api_key_id, quota_default: Optional[int] = None) -> None:
     """Consume 1 unidad de cuota diaria de forma atómica (Candado 3).
 
     Debe llamarse ANTES de construir/invocar el LLM. Si la cuota está
     excedida levanta 429 sin tocar el proveedor. El reset diario es por
     fecha UTC persistida en la fila (usage_date), no en memoria.
+
+    B2: una fila legacy con daily_quota NULL NUNCA es ilimitada. Su cuota
+    efectiva es coalesce(daily_quota, quota_default) — el default beta
+    vigente (config efectiva o settings.beta_daily_quota_default) — y el
+    consumo es atómico en un solo UPDATE ... WHERE usage < cuota_efectiva.
     """
     from datetime import date as _date
 
@@ -258,13 +264,24 @@ async def _consume_daily_quota(db: AsyncSession, api_key_id) -> None:
         .where(ApiKey.id == api_key_id, ApiKey.usage_date != today)
         .values(daily_usage=0, usage_date=today)
     )
+    # Cuota efectiva acotada (B2): NULL -> default beta, nunca ilimitada.
+    _quota_default = quota_default
+    if _quota_default is None:
+        _quota_default = getattr(settings, "beta_daily_quota_default", None)
+    try:
+        _quota_default = int(_quota_default) if _quota_default is not None else 100
+    except (TypeError, ValueError):
+        _quota_default = 100
+    if _quota_default < 1:
+        _quota_default = 100
+    _effective_quota = func.coalesce(ApiKey.daily_quota, _quota_default)
     result = await db.execute(
         update(ApiKey)
         .where(
             ApiKey.id == api_key_id,
             ApiKey.is_revoked == False,
             ApiKey.is_active == True,
-            (ApiKey.daily_quota.is_(None)) | (ApiKey.daily_usage < ApiKey.daily_quota),
+            ApiKey.daily_usage < _effective_quota,
         )
         .values(daily_usage=ApiKey.daily_usage + 1, usage_date=today)
         .returning(ApiKey.daily_usage, ApiKey.daily_quota)
@@ -382,9 +399,22 @@ async def chat_completions(
     no está aprobado, la cuota se excede o no hay proveedor beta, el
     LLM nunca se construye ni se invoca.
     """
-    # 0) Allowlist T3 (Candado 5) ANTES de consumir cuota o tocar el LLM.
+    # 0) Config efectiva + allowlist T3 (Candado 5) ANTES de cuota/LLM.
+    #    La config efectiva sale de DB(admin) > entorno > cuenta admin Kilo
+    #    (load_beta_gateway_config). Sin modelo/allowlist efectiva -> 503.
+    #    Modelo no permitido -> 400 sin consumir cuota ni tocar el proveedor.
+    _beta_cfg = await load_beta_gateway_config(db)
+    if not _beta_cfg.llm_model or not _beta_cfg.allowed_models:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Beta model allowlist not configured",
+        )
     try:
-        served_model = resolve_beta_model(request.model)
+        served_model = resolve_beta_model(
+            request.model,
+            allowed_models=_beta_cfg.allowed_models,
+            configured_model=_beta_cfg.llm_model,
+        )
     except BetaModelNotConfigured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -397,10 +427,11 @@ async def chat_completions(
         )
 
     # 1) Cuota diaria ANTES de tocar el LLM (429 si excedida).
-    await _consume_daily_quota(db, beta_key.id)
+    await _consume_daily_quota(db, beta_key.id, quota_default=_beta_cfg.daily_quota_default)
 
-    # 2) Proveedor beta dedicado. Sin clave beta -> 503, nunca global.
-    llm = get_beta_llm()
+    # 2) Proveedor beta Kilo (dedicado o cuenta administradora).
+    #    Sin clave Kilo efectiva -> 503, nunca la clave global de Google.
+    llm = await get_beta_llm_for_admin(db, config=_beta_cfg)
     if llm is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -451,13 +482,14 @@ async def chat_completions(
 
 
 @router.get("/v1/models", summary="OpenAI-compatible Models List")
-async def list_models(beta_key: ApiKey = Depends(get_beta_api_key)):
+async def list_models(beta_key: ApiKey = Depends(get_beta_api_key), db: AsyncSession = Depends(get_db_session)):
     """Lista SOLO los modelos aprobados por la allowlist T3 (Candado 5).
 
     Sin allowlist efectiva responde 503 (fail-closed): nunca se listan
     modelos globales ni preferencias del usuario.
     """
-    allowed = get_beta_allowed_models()
+    _beta_cfg = await load_beta_gateway_config(db)
+    allowed = _beta_cfg.allowed_models or get_beta_allowed_models()
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

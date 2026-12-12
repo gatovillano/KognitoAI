@@ -206,6 +206,23 @@ async def startup_event():
     try:
         await create_tables()
         logger.info("Metadatos de tablas de LangChain inicializados.")
+        # Gateway beta (Candados 3 y 5): recargar en runtime la configuración
+        # guardada por un administrador (DB) sobre el entorno (.env).
+        # Fail-closed: si no hay clave/modelo/allowlist, el gateway sigue 503.
+        try:
+            from core.database import SessionLocal
+            from core.beta_gateway_config import refresh_beta_gateway_config
+
+            async with SessionLocal() as _beta_db:
+                _beta_cfg = await refresh_beta_gateway_config(_beta_db)
+            logger.info(
+                "Gateway beta: configurado=%s fuente=%s faltantes=%s",
+                _beta_cfg.is_configured,
+                _beta_cfg.source,
+                ",".join(_beta_cfg.missing) or "ninguno",
+            )
+        except Exception as _beta_err:
+            logger.warning("No se pudo recargar la configuración beta desde DB: %s", _beta_err)
         await initialize_llms()
         logger.info("Modelos de Lenguaje (LLMs) inicializados.")
         await initialize_embeddings()
@@ -414,6 +431,7 @@ from api.tasks import router as tasks_router # Importar el router de tasks
 from api.caldav import router as caldav_router # Importar el router de caldav
 from api.llm import router as llm_router # Importar el router de llm
 from api.admin_llm import router as admin_llm_router
+from api.admin_beta_gateway import router as admin_beta_gateway_router
 from api.admin_pipeline import router as admin_pipeline_router
 
 from api.galleries import router as galleries_router, MEDIA_ROOT
@@ -435,6 +453,7 @@ app.include_router(llm_router, prefix="/api", tags=["llm"]) # Incluir el router 
 from api.agent_engines import router as agent_engines_router
 app.include_router(agent_engines_router, prefix="/api/agent-engines", tags=["agent-engines"])
 app.include_router(admin_llm_router, prefix="/api", tags=["admin-llm"])
+app.include_router(admin_beta_gateway_router, prefix="/api", tags=["admin-beta-gateway"])
 app.include_router(admin_pipeline_router, prefix="/api", tags=["admin-pipeline"])
 app.include_router(knowledge_graph_router, prefix="/api/knowledge-graph", tags=["knowledge-graph"])
 app.include_router(graph_router, prefix="/api", tags=["graph"])

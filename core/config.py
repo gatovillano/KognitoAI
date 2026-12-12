@@ -208,18 +208,30 @@ class Config:
         # --- API Keys y Credenciales de Servicios ---
         # Clave principal para las APIs de Google (GenAI Studio, etc.).
         self.google_api_key: Optional[str] = os.getenv("GOOGLE_API_KEY")
-        # --- Gateway público beta (Candado 3) ---
-        # Clave DEDICADA del gateway público. Fail-closed: si no está
-        # configurada, el gateway responde 503. NUNCA se usa la clave
-        # global (google_api_key) como fallback en la ruta pública.
+        # --- Gateway público beta (Candados 3 y 5) — Kilo Code ---
+        # Proveedor FIJO del gateway público: Kilo Code (modelos gratuitos).
+        # La clave beta dedicada es OPCIONAL: si no se define, el gateway
+        # usa la clave KILOCODE_API_KEY guardada en la cuenta administradora
+        # (mismo origen que la app interna). NUNCA se usa la clave global de
+        # Google (google_api_key) como fallback en la ruta pública.
+        # Fail-closed: sin clave Kilo efectiva, el gateway responde 503.
+        self.beta_kilocode_api_key: Optional[str] = get_secret("beta_kilocode_api_key", "BETA_KILOCODE_API_KEY")
+        # Compatibilidad: nombre histórico del secreto beta (solo lectura
+        # heredada; ya no se escribe). Si BETA_GOOGLE_API_KEY trae un valor,
+        # se ignora salvo que el proveedor beta sea explícitamente gemini.
         self.beta_google_api_key: Optional[str] = get_secret("beta_google_api_key", "BETA_GOOGLE_API_KEY")
-        # Candado 5 (T3): el modelo beta SOLO sale de BETA_LLM_MODEL.
-        # Nunca se deriva del LLM_MODEL global: si no hay modelo beta
-        # explícito, el gateway queda sin modelo servible (fail-closed).
+        # Proveedor del gateway beta: FIJO "kilocode" (B3). BETA_LLM_PROVIDER
+        # se conserva solo como compatibilidad de lectura; la ruta pública
+        # beta ignora cualquier otro valor (nunca Gemini/Google).
+        self.beta_llm_provider: Optional[str] = os.getenv("BETA_LLM_PROVIDER") or "kilocode"
+        # Candado 5 (T3): el modelo beta sale de BETA_LLM_MODEL si está
+        # definido; si no, de la cuenta administradora (su llm_model ya
+        # configurado en Kilo). Nunca se deriva del LLM_MODEL global del
+        # sistema: sin modelo beta ni de admin, el gateway es fail-closed.
         self.beta_llm_model: Optional[str] = os.getenv("BETA_LLM_MODEL")
         # Allowlist T3 del gateway público beta (CSV, ej.
-        # "gemini-2.0-flash,gemini-2.5-flash"). Vacío = solo el modelo
-        # beta configurado. Ver core/beta_model_allowlist.py.
+        # "meta/muse-ember-1.1:free"). Vacío = solo el modelo beta
+        # configurado. Ver core/beta_model_allowlist.py.
         self.beta_allowed_models: Optional[str] = os.getenv("BETA_ALLOWED_MODELS")
         self.beta_daily_quota_default: int = int(os.getenv("BETA_DAILY_QUOTA_DEFAULT", "100"))
         

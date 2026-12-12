@@ -42,6 +42,39 @@ def _get_settings():
 
 logger = logging.getLogger(__name__)
 
+# --- B5/C6: redaccion de secretos antes de loggear tool args/resultados ---
+# Nunca persistir en logs: DATABASE_URL/postgres://...:pass@, sk-..., Bearer,
+# api_key/password/token/secret (clave=valor, JSON o texto libre).
+import re as _re_secret
+
+_SECRET_PATTERNS = [
+    _re_secret.compile(r"(postgres(?:ql)?://[^:\s/]+:)[^@\s/]+(@)", _re_secret.IGNORECASE),
+    _re_secret.compile(r"((?:password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|authorization|database_url)\b[\"']?\s*[:=]\s*)\"[^\"]*\"", _re_secret.IGNORECASE),
+    _re_secret.compile(r"(\b(?:password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|authorization|bearer|database_url)\b[\"']?\s*[:=]\s*)[^\s,;]+", _re_secret.IGNORECASE),
+    _re_secret.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b"),
+    _re_secret.compile(r"\bBearer\s+[A-Za-z0-9_\-\.]{8,}", _re_secret.IGNORECASE),
+    _re_secret.compile(r"\bAIza[A-Za-z0-9_\-]{10,}\b"),
+]
+
+
+def redact_secrets(text) -> str:
+    """Devuelve `text` sin material secreto, seguro para logs (B5/C6)."""
+    if text is None:
+        return "None"
+    out = str(text)
+    for pat in _SECRET_PATTERNS:
+        try:
+            if pat.groups >= 2:
+                out = pat.sub(r"\1***\2", out)
+            elif pat.groups == 1:
+                out = pat.sub(r"\1***", out)
+            else:
+                out = pat.sub("***", out)
+        except Exception:
+            continue
+    return out
+
+
 import contextvars
 _in_tool_logging = contextvars.ContextVar('_in_tool_logging', default=False)
 
@@ -527,12 +560,12 @@ class SkillManager:
                         del combined["args"]
                 if not combined:
                     return "None"
-                args_str = json.dumps(combined, ensure_ascii=False)
+                args_str = redact_secrets(json.dumps(combined, ensure_ascii=False, default=str))
                 if len(args_str) > 500:
                     return args_str[:497] + "..."
                 return args_str
             except Exception:
-                return f"args: {args}, kwargs: {kwargs}"
+                return redact_secrets(f"args: {args}, kwargs: {kwargs}")[:500]
 
         def format_result(result):
             try:
@@ -541,11 +574,12 @@ class SkillManager:
                     res_str = str(result.context_for_llm)
                 else:
                     res_str = str(result)
+                res_str = redact_secrets(res_str)
                 if len(res_str) > 500:
                     return res_str[:497] + "..."
                 return res_str
             except Exception:
-                return str(result)[:500]
+                return redact_secrets(str(result))[:500]
 
         def make_async_wrapper(orig_func):
             @functools.wraps(orig_func)
@@ -564,7 +598,7 @@ class SkillManager:
                     return res
                 except Exception as e:
                     elapsed = time.time() - start_time
-                    logger.error(f"❌ [TOOL ERROR] Tool '{tool_name}' failed after {elapsed:.3f}s: {e}", exc_info=True)
+                    logger.error(f"❌ [TOOL ERROR] Tool '{tool_name}' failed after {elapsed:.3f}s: {redact_secrets(e)}")
                     raise
                 finally:
                     _in_tool_logging.reset(token)
@@ -587,7 +621,7 @@ class SkillManager:
                     return res
                 except Exception as e:
                     elapsed = time.time() - start_time
-                    logger.error(f"❌ [TOOL ERROR] Tool '{tool_name}' failed after {elapsed:.3f}s: {e}", exc_info=True)
+                    logger.error(f"❌ [TOOL ERROR] Tool '{tool_name}' failed after {elapsed:.3f}s: {redact_secrets(e)}")
                     raise
                 finally:
                     _in_tool_logging.reset(token)
