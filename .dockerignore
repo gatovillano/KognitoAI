@@ -85,6 +85,9 @@ test_*.py
 # Environment files & Secrets (NUNCA incluir en imágenes Docker/GHCR)
 .env
 .env.*
+**/.env
+**/.env.*
+**/.env.bak*
 credentials/
 certs/
 *.pem
@@ -92,6 +95,19 @@ certs/
 *.p12
 *.pfx
 *.crt
+**/credentials/
+**/credentials/**
+**/certs/
+**/certs/**
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.cer
+**/*.der
+docker/jitsi/
+altero/
 
 # Build artifacts
 dist/

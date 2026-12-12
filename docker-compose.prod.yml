@@ -258,7 +258,7 @@ services:
     mem_limit: 2048m
     environment:
       JWT_ENABLED: "true"
-      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?ONLYOFFICE_JWT_SECRET requerida}
       JWT_HEADER: Authorization
       JWT_IN_BODY: "true"
     volumes:
@@ -309,7 +309,7 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD requerida}
     entrypoint:
       - sh
       - -c
