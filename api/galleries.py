@@ -36,7 +36,9 @@ async def get_current_account(account_id: str = Depends(get_current_account_id),
         raise HTTPException(status_code=404, detail="Cuenta no encontrada.")
     return account
 
-router = APIRouter()
+from core.mvp_modules import require_mvp_module_enabled
+
+router = APIRouter(dependencies=[Depends(require_mvp_module_enabled("galleries"))])
 
 # --- Pydantic Models for Gallery Feature ---
 

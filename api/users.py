@@ -19,6 +19,7 @@ from api.schemas import UserSettingsResponse, UserSettingsUpdateRequest, UserPas
 from utils.security import get_password_hash, verify_password
 from core.repositories.secret_repository import SecretRepository
 from utils.sanitization import sanitize_text
+from core.mvp_modules import is_mvp_module_disabled
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -210,8 +211,8 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
         phone=account.phone,
         bio=account.bio,
         profiles_enabled=account.profiles_enabled,
-        galleries_enabled=account.galleries_enabled,
-        forms_enabled=account.forms_enabled,
+        galleries_enabled=False if is_mvp_module_disabled("galleries") else account.galleries_enabled,
+        forms_enabled=False if is_mvp_module_disabled("forms") else account.forms_enabled,
         skills_enabled=account.skills_enabled,
         heartbeat_enabled=account.heartbeat_enabled,
         theme=account.theme,
@@ -277,6 +278,16 @@ async def update_user_settings(
 
     update_data = settings_update.dict(exclude_unset=True)
     email_password_secret = update_data.pop("email_password_secret", None)
+
+    # MVP (beta cerrada): los módulos deshabilitados no se pueden reactivar
+    # por API directa, y `installed_extensions` nunca se acepta por esta vía
+    # (solo POST /api/extensions/install, admin-only). No se vacía en GET:
+    # el auto-agregado de preinstaladas en GET/PUT-response debe seguir visible.
+    update_data.pop("installed_extensions", None)
+    if is_mvp_module_disabled("galleries"):
+        update_data.pop("galleries_enabled", None)
+    if is_mvp_module_disabled("forms"):
+        update_data.pop("forms_enabled", None)
 
     if "timezone" in update_data and update_data["timezone"] is not None:
         tz_value = str(update_data["timezone"]).strip()
@@ -423,8 +434,8 @@ async def update_user_settings(
         phone=account.phone,
         bio=account.bio,
         profiles_enabled=account.profiles_enabled,
-        galleries_enabled=account.galleries_enabled,
-        forms_enabled=account.forms_enabled,
+        galleries_enabled=False if is_mvp_module_disabled("galleries") else account.galleries_enabled,
+        forms_enabled=False if is_mvp_module_disabled("forms") else account.forms_enabled,
         skills_enabled=account.skills_enabled,
         heartbeat_enabled=account.heartbeat_enabled,
         theme=account.theme,

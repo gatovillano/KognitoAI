@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.dependencies import get_db_session
 from utils.security import get_current_account_id
 from core.database import Base, Account, engine
+from core.mvp_modules import require_mvp_module_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ async def require_admin_for_extensions(
     Instalar una extensión ejecuta DDL y registra código en runtime, por lo que
     no puede quedar al alcance de cualquier usuario autenticado.
     """
-    if os.getenv("ALLOW_RUNTIME_EXTENSION_INSTALL", "true").lower() not in {"1", "true", "yes", "on"}:
+    if os.getenv("ALLOW_RUNTIME_EXTENSION_INSTALL", "false").lower() not in {"1", "true", "yes", "on"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="La instalación de extensiones en caliente está deshabilitada.",
@@ -132,7 +133,8 @@ async def install_extension(
     request: ExtensionInstallRequest,
     account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session),
-    _admin: Account = Depends(require_admin_for_extensions)
+    _admin: Account = Depends(require_admin_for_extensions),
+    _mvp_guard: None = Depends(require_mvp_module_enabled("extensions_runtime")),
 ):
     ext_id = request.extension_id
     ext_meta = next((ext for ext in AVAILABLE_EXTENSIONS if ext["id"] == ext_id), None)
@@ -275,7 +277,8 @@ async def uninstall_extension(
     request: ExtensionInstallRequest,
     account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session),
-    _admin: Account = Depends(require_admin_for_extensions)
+    _admin: Account = Depends(require_admin_for_extensions),
+    _mvp_guard: None = Depends(require_mvp_module_enabled("extensions_runtime")),
 ):
     ext_id = request.extension_id
     ext_meta = next((ext for ext in AVAILABLE_EXTENSIONS if ext["id"] == ext_id), None)

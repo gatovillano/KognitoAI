@@ -18,8 +18,9 @@ from core.dependencies import get_db_session
 from core.database import Form as DBForm, ContactProfile as DBContactProfile, Account, FormResponse as DBFormResponse
 from api.contact_profiles import ContactProfileResponse
 from utils.security import get_current_active_account, get_optional_current_active_account
+from core.mvp_modules import require_mvp_module_enabled
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_mvp_module_enabled("forms"))])
 
 # --- Models ---
 
