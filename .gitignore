@@ -105,6 +105,8 @@ mcp/zotero-mcp/
 .env.prod
 .env.prod.*
 !.env.prod.example
+.env.beta-local
+!.env.beta-local.example
 docker-compose.override.yml
 certs/
 

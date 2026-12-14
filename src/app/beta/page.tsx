@@ -30,6 +30,7 @@ export default function BetaTesterPage() {
     email: "",
     mensaje: "",
     categoria: "beta_tester",
+    website: "",
   });
 
   const [darkSocialSource, setDarkSocialSource] = useState("");
@@ -318,6 +319,30 @@ export default function BetaTesterPage() {
                     </div>
 
                     <form onSubmit={handleFormSubmit} className="k-form">
+                      {/* Campo honeypot invisible anti-spam (humanos nunca lo ven ni completan) */}
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: "absolute",
+                          left: "-9999px",
+                          width: "1px",
+                          height: "1px",
+                          overflow: "hidden",
+                          opacity: 0,
+                          pointerEvents: "none",
+                        }}
+                      >
+                        <label htmlFor="beta-website">Sitio web</label>
+                        <input
+                          id="beta-website"
+                          type="text"
+                          name="website"
+                          value={formData.website}
+                          onChange={handleInputChange}
+                          tabIndex={-1}
+                          autoComplete="off"
+                        />
+                      </div>
                       <div className="k-form-row">
                         <div className="k-field">
                           <label htmlFor="beta-nombre" className="k-label">

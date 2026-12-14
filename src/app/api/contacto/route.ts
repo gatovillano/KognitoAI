@@ -5,6 +5,50 @@ import { LEGAL_POLICY_VERSION, LEGAL_CONTACT_EMAIL } from "@/lib/legal";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// Rate limit en memoria por IP para tráfico externo (ej. campañas Meta)
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 5;
+const RATE_LIMIT_MAX_ENTRIES = 1000;
+const rateLimitStore = new Map<string, number[]>();
+
+function getClientIp(request: NextRequest): string {
+  const cfIp = request.headers.get("cf-connecting-ip");
+  if (cfIp && cfIp.trim()) return cfIp.trim();
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff && xff.trim()) return xff.split(",")[0].trim();
+  const realIp = request.headers.get("x-real-ip");
+  if (realIp && realIp.trim()) return realIp.trim();
+  return "unknown";
+}
+
+function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+
+  if (rateLimitStore.size > RATE_LIMIT_MAX_ENTRIES) {
+    for (const [key, timestamps] of rateLimitStore.entries()) {
+      const recent = timestamps.filter((t) => t > cutoff);
+      if (recent.length === 0) {
+        rateLimitStore.delete(key);
+      } else {
+        rateLimitStore.set(key, recent);
+      }
+    }
+  }
+
+  const timestamps = (rateLimitStore.get(ip) || []).filter((t) => t > cutoff);
+  if (timestamps.length >= RATE_LIMIT_MAX_REQUESTS) {
+    const oldest = timestamps[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    rateLimitStore.set(ip, timestamps);
+    return { allowed: false, retryAfterSec };
+  }
+
+  timestamps.push(now);
+  rateLimitStore.set(ip, timestamps);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 let pool: Pool | null = null;
 
 function getPgConnectionString(): string {
@@ -39,6 +83,19 @@ function getPool(): Pool {
 
 export async function POST(request: NextRequest) {
   try {
+    const clientIp = getClientIp(request);
+    const rate = checkRateLimit(clientIp);
+    if (!rate.allowed) {
+      console.warn("[BETA_LEAD] Rate limit excedido | status=429");
+      return NextResponse.json(
+        { error: "Demasiadas solicitudes. Por favor espera un minuto e intenta nuevamente." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        }
+      );
+    }
+
     const body = await request.json();
     const {
       nombre,
@@ -46,6 +103,7 @@ export async function POST(request: NextRequest) {
       email,
       categoria,
       mensaje,
+      website,
       dark_social_source,
       utm_source,
       utm_medium,
@@ -56,6 +114,15 @@ export async function POST(request: NextRequest) {
       consent_accepted,
       policy_version,
     } = body;
+
+    // Honeypot anti-bot: si viene relleno, aceptar silenciosamente sin insertar en DB
+    if (typeof website === "string" && website.trim().length > 0) {
+      console.info("[BETA_LEAD] Honeypot disparado | status=ignored");
+      return NextResponse.json({
+        success: true,
+        message: "Solicitud recibida.",
+      });
+    }
 
     if (consent_accepted !== true) {
       return NextResponse.json(
