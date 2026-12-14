@@ -200,6 +200,8 @@ kogniterm*.cast
 *.zip
 *.tar.gz
 *.tgz
+*.dump
+backups_c1_gate/
 public/*.exe
 public/*.zip
 

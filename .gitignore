@@ -107,3 +107,8 @@ mcp/zotero-mcp/
 !.env.prod.example
 docker-compose.override.yml
 certs/
+
+# Dumps y respaldos operativos locales (nunca versionar)
+backups_c1_gate/
+*.dump
+
