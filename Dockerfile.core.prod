@@ -40,9 +40,8 @@ RUN pip install --no-cache-dir --timeout 300 --retries 3 --upgrade pip setuptool
       'langchain-community>=0.3.27' 'langgraph>=0.2.65' 'langgraph-prebuilt>=0.1.0' && \
     pip install --no-cache-dir --timeout 300 --retries 3 -r requirements.txt && \
     pip install --no-cache-dir --timeout 300 --retries 3 \
-      'spacy>=3.7.0' 'transformers>=4.30.0' && \
-    python -m pip install --no-cache-dir \
-      https://github.com/explosion/spacy-models/releases/download/es_core_news_sm-3.7.0/es_core_news_sm-3.7.0-py3-none-any.whl
+      'spacy>=3.8.0' 'numpy>=2.0.0' 'transformers>=4.30.0' && \
+    python -m spacy download es_core_news_sm
 
 # Verificar LangGraph y pre-cargar modelo de embeddings en CPU
 RUN python -c "import langgraph; from langgraph.prebuilt import ToolNode; print('LangGraph OK')" && \
