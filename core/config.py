@@ -234,6 +234,10 @@ class Config:
         # configurado. Ver core/beta_model_allowlist.py.
         self.beta_allowed_models: Optional[str] = os.getenv("BETA_ALLOWED_MODELS")
         self.beta_daily_quota_default: int = int(os.getenv("BETA_DAILY_QUOTA_DEFAULT", "100"))
+        # Registro beta cerrada: sin ALLOW_OPEN_REGISTRATION=true, el alta
+        # exige invitación single-use (ver api/invitations.py). Default
+        # cerrado: prod debe declararlo explícito en .env.prod.
+        self.allow_open_registration: bool = os.getenv("ALLOW_OPEN_REGISTRATION", "false").lower() in ("true", "1", "t", "yes", "on")
         
         # ID del proyecto en Google Cloud (necesario para Vertex AI).
         self.google_project_id: Optional[str] = os.getenv("GOOGLE_PROJECT_ID")

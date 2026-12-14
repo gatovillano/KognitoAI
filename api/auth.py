@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from utils.security import get_password_hash, verify_password, create_access_token, get_current_account_id, oauth2_scheme
 from core.dependencies import get_db_session
 from utils.limiter import limiter
+from api.invitations import redeem_invitation, require_valid_invite_token
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -87,6 +88,8 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8)
     name: Optional[str] = None
+    # Beta cerrada: requerido si ALLOW_OPEN_REGISTRATION=false. Nunca se loguea.
+    invite_token: Optional[str] = None
 
 class LoginRequest(BaseModel):
     """Define la estructura de datos para una solicitud de inicio de sesión."""
@@ -169,7 +172,16 @@ async def setup_initial_admin(request_data: InitialSetupRequest, db: AsyncSessio
 @router.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED, summary="Registrar con email/pass")
 @limiter.limit("5/minute")
 async def register_user(request: Request, register_data: RegisterRequest, db: AsyncSession = Depends(get_db_session)):
-    """Registra una nueva cuenta de usuario con email y contraseña."""
+    """Registra una nueva cuenta de usuario con email y contraseña.
+
+    Beta cerrada: si ALLOW_OPEN_REGISTRATION=false se exige invitación
+    single-use válida para el mismo email. El token se consume en la
+    misma transacción que crea la cuenta (redeem atómico); si falla,
+    rollback + 403 genérico (sin enumerar el motivo).
+    """
+    if not settings.allow_open_registration:
+        require_valid_invite_token(register_data.invite_token)
+
     existing_account_result = await db.execute(select(Account).where(Account.email == register_data.email))
     if existing_account_result.scalars().first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ya existe una cuenta con este correo electrónico.")
@@ -181,6 +193,22 @@ async def register_user(request: Request, register_data: RegisterRequest, db: As
         username=register_data.name or register_data.email.split('@')[0] # Usar el nombre proporcionado o parte del email como username
     )
     db.add(new_account)
+    await db.flush()
+
+    if not settings.allow_open_registration:
+        redeemed = await redeem_invitation(
+            db,
+            token_plain=register_data.invite_token,
+            email=register_data.email,
+            account_id=new_account.id,
+        )
+        if not redeemed:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invitación inválida o expirada.",
+            )
+
     await db.commit()
     await db.refresh(new_account)
     access_token = create_access_token(data={"sub": str(new_account.id)})

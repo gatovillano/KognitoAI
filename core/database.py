@@ -356,6 +356,29 @@ class BetaFeedback(Base):
         return f"<BetaFeedback(id={self.id}, type='{self.feedback_type}', status='{self.status}')>"
 
 
+class InvitationToken(Base):
+    """
+    Invitación single-use para registro en beta cerrada.
+
+    Solo se persiste el hash SHA-256 del token (nunca el plaintext).
+    El consumo es atómico en api/invitations.py:redeem_invitation.
+    """
+    __tablename__ = "invitation_tokens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(255), nullable=False, index=True, comment="Email invitado (normalizado en minúsculas al crear y al consumir).")
+    token_hash = Column(String(64), unique=True, nullable=False, index=True, comment="SHA-256 hex del token opaco; nunca el plaintext.")
+    created_by = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=False, comment="Admin que creó la invitación.")
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    used_by = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"))
+
+    def __repr__(self):
+        return f"<InvitationToken(id={self.id}, email='{self.email}', used={self.used_at is not None})>"
+
+
 # --- Modelo de Espacio de Trabajo ---
 class Workspace(Base):
     """
