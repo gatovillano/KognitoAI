@@ -48,12 +48,17 @@ export default function PresentacionPage() {
             </a>
           </nav>
 
-          <a
-            className="k-cta k-cta--compact"
-            href="https://kognitoai.cloud/beta"
-          >
-            Probar Beta gratis &rarr;
-          </a>
+          <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+            <Link className="k-nav-link" href="/login">
+              Iniciar sesión
+            </Link>
+            <Link
+              className="k-cta k-cta--compact"
+              href="/beta"
+            >
+              Probar Beta gratis &rarr;
+            </Link>
+          </div>
         </div>
       </header>
 
