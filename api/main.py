@@ -31,6 +31,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from utils.limiter import limiter
+from core.utils.log_redaction import install_log_redaction
 # Aplicar parches de estabilidad antes de cualquier otra cosa
 apply_patches()
 
@@ -198,6 +199,8 @@ app.mount("/tmp/pollinations_images", StaticFiles(directory="/tmp/pollinations_i
 @app.on_event("startup")
 async def startup_event():
     """Se ejecuta una vez al arrancar el servidor. Inicializa recursos críticos."""
+    # Re-instalar redacción tras inicialización de Uvicorn (cubre arranque directo por CLI)
+    install_log_redaction()
     print_startup_logo("1.0.0")
     logger.info("El servidor central está arrancando...")
     if not settings.jwt_secret_key:

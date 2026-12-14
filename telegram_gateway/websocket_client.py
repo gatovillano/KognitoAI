@@ -13,6 +13,7 @@ import jwt
 from io import BytesIO
 
 from telegram_gateway.config import config
+from core.utils.log_redaction import redact_url
 
 # URL base del WebSocket del core. Configurable vía variable de entorno.
 # Se deriva de config.core_ws_url para soportar tanto despliegues Docker
@@ -40,7 +41,7 @@ class TelegramWebSocketClient:
         # soportar tanto despliegues Docker (ws://core:8000) como el core corriendo
         # localmente en el host (ej: ws://172.19.0.1:8000).
         self.uri = f"{_CORE_WS_BASE_URL}/ws/{self.account_id}?token={self.token}"
-        logger.info(f"Configurando WebSocket URI: {self.uri}")
+        logger.info(f"Configurando WebSocket URI: {redact_url(self.uri)}")
 
         self.websocket = None
         self.is_running = False
