@@ -316,11 +316,11 @@ export const GoogleMeetModal: React.FC<GoogleMeetModalProps> = ({
   const statusBadge = (st: string) => {
     switch (st) {
       case 'in_call':
-        return <Badge className="bg-emerald-600 text-white text-[10px]">En llamada</Badge>;
+        return <Badge variant="outline" className="text-[10px] text-emerald-600 dark:text-emerald-400 border-emerald-500/30">En llamada</Badge>;
       case 'waiting_admission':
-        return <Badge className="bg-sky-500 text-white text-[10px]">Esperando admisión…</Badge>;
+        return <Badge variant="outline" className="text-[10px] text-primary border-primary/30">Esperando admisión…</Badge>;
       case 'joining':
-        return <Badge className="bg-amber-500 text-black text-[10px]">Uniéndose…</Badge>;
+        return <Badge variant="outline" className="text-[10px] text-amber-600 dark:text-amber-400 border-amber-500/30">Uniéndose…</Badge>;
       case 'scheduled':
         return <Badge variant="secondary" className="text-[10px]">Programada</Badge>;
       case 'failed':
@@ -558,7 +558,7 @@ export const GoogleMeetModal: React.FC<GoogleMeetModalProps> = ({
               <Button
                 onClick={handleCreateSession}
                 disabled={submitting}
-                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                className="kb-cta-primary gap-1.5"
               >
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Video className="h-4 w-4" />}
                 {createViaCalendar

@@ -83,9 +83,10 @@ function parseMessageSegments(content: string, isStreaming = false): MessageSegm
 
   // 3. Detect pure raw HTML+CSS response (without markdown fences)
   if (RAW_HTML_START_RE.test(raw)) {
-    const hasUnclosedStyle =
-      /<style[\s>]/i.test(raw) && !/<\/style>/i.test(raw);
-    if (isStreaming && (hasUnclosedStyle || !HTML_CLOSING_TAG_RE.test(raw))) {
+    // Mientras llega el stream se marca siempre incompleto (aunque ya haya
+    // alguna etiqueta de cierre): así renderiza en vivo con throttle y al
+    // finalizar (isStreaming=false) pasa a render definitivo sin parpadeo.
+    if (isStreaming) {
       return [{ type: 'html', content: raw, isIncomplete: true }];
     }
     if (HTML_CLOSING_TAG_RE.test(raw)) {
@@ -112,26 +113,59 @@ function sanitizeCss(css: string): string {
   );
 }
 
+/** Cierra las llaves CSS abiertas (streaming a mitad de una regla) para que
+ * el navegador aplique ya las declaraciones completas recibidas. Ignora
+ * llaves dentro de strings entre comillas. */
+function closeUnclosedCssBraces(css: string): string {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === quote && css[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{') depth++;
+    else if (ch === '}') depth = Math.max(0, depth - 1);
+  }
+  return depth > 0 ? `${css}\n${'}'.repeat(depth)}` : css;
+}
+
 function prepareHtmlForShadowDom(rawHtml: string): { css: string; bodyHtml: string } {
   const styles: string[] = [];
 
   // Extract all <style>...</style> blocks (including those inside <head>)
-  const withoutStyles = rawHtml.replace(/<style[^>]*>([\s\S]*?)<\/style>/gi, (_, cssBlock: string) => {
+  let withoutStyles = rawHtml.replace(/<style[^>]*>([\s\S]*?)<\/style>/gi, (_, cssBlock: string) => {
     if (cssBlock && cssBlock.trim()) {
-      styles.push(sanitizeCss(cssBlock));
+      styles.push(sanitizeCss(closeUnclosedCssBraces(cssBlock)));
     }
     return '';
   });
 
-  // If it's a full HTML document, extract <body> content; otherwise strip outer doc wrappers
+  // Streaming: <style> aún sin cerrar -> todo lo que sigue es CSS parcial.
+  const openStyleMatch = /<style[^>]*>([\s\S]*)$/i.exec(withoutStyles);
+  if (openStyleMatch) {
+    if (openStyleMatch[1].trim()) {
+      styles.push(sanitizeCss(closeUnclosedCssBraces(openStyleMatch[1])));
+    }
+    withoutStyles = withoutStyles.slice(0, openStyleMatch.index);
+  }
+
+  // If it's a full HTML document, extract <body> content; otherwise strip outer doc wrappers.
+  // Tolera <body>/<head> sin cerrar (streaming): el contenido ya recibido se renderiza igual.
   let bodyContent = withoutStyles;
   const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(withoutStyles);
+  const openBodyMatch = /<body[^>]*>/i.exec(withoutStyles);
   if (bodyMatch) {
     bodyContent = bodyMatch[1];
+  } else if (openBodyMatch) {
+    bodyContent = withoutStyles.slice(openBodyMatch.index + openBodyMatch[0].length);
   } else {
     bodyContent = withoutStyles
       .replace(/<!doctype[^>]*>/gi, '')
       .replace(/<head[^>]*>[\s\S]*?<\/head>/gi, '')
+      .replace(/<head[^>]*>[\s\S]*$/i, '')
       .replace(/<\/?(?:html|head|body)[^>]*>/gi, '');
   }
 
@@ -200,45 +234,93 @@ interface IsolatedHtmlBlockProps {
   isIncomplete?: boolean;
 }
 
+/** Intervalo mínimo entre renders mientras llega el stream. Es un throttle
+ * (leading + trailing por reloj), no un debounce: con tokens continuos el
+ * debounce nunca dispararía y el render en vivo no se vería. */
+const STREAM_RENDER_INTERVAL_MS = 150;
+
+function useThrottledStreamingHtml(html: string, isIncomplete: boolean): string {
+  const [liveHtml, setLiveHtml] = useState(html);
+  const lastFlushRef = useRef(0);
+
+  useEffect(() => {
+    if (!isIncomplete) {
+      lastFlushRef.current = Date.now();
+      setLiveHtml(html);
+      return;
+    }
+    const elapsed = Date.now() - lastFlushRef.current;
+    if (elapsed >= STREAM_RENDER_INTERVAL_MS) {
+      lastFlushRef.current = Date.now();
+      setLiveHtml(html);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastFlushRef.current = Date.now();
+      setLiveHtml(html);
+    }, STREAM_RENDER_INTERVAL_MS - elapsed);
+    return () => clearTimeout(timer);
+  }, [html, isIncomplete]);
+
+  return isIncomplete ? liveHtml : html;
+}
+
 const IsolatedHtmlBlock: React.FC<IsolatedHtmlBlockProps> = ({ html, isIncomplete = false }) => {
   const [showCode, setShowCode] = useState(false);
   const [copied, setCopied] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const baseStyleRef = useRef<HTMLStyleElement | null>(null);
+  const customStyleRef = useRef<HTMLStyleElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastBodyHtmlRef = useRef<string | null>(null);
 
-  const prepared = useMemo(() => {
-    if (isIncomplete) return null;
-    return prepareHtmlForShadowDom(html);
-  }, [html, isIncomplete]);
+  // En streaming se renderiza el HTML parcial (throttled); al completar, el final.
+  const liveHtml = useThrottledStreamingHtml(html, isIncomplete);
+  const prepared = useMemo(() => prepareHtmlForShadowDom(liveHtml), [liveHtml]);
 
   useEffect(() => {
-    if (isIncomplete || showCode || !hostRef.current || !prepared) return;
+    if (showCode || !hostRef.current) return;
 
     const root =
       hostRef.current.shadowRoot || hostRef.current.attachShadow({ mode: 'open' });
-    root.innerHTML = '';
 
-    const baseStyle = document.createElement('style');
-    baseStyle.textContent = SHADOW_BASE_CSS;
-    root.appendChild(baseStyle);
+    // Crear los nodos una sola vez y reutilizarlos entre chunks: recrear el
+    // Shadow DOM en cada token parpadea y recarga imágenes. Si el host se
+    // remontó (toggle Código/Vista), parentNode ya no es este root y se rehace.
+    if (!baseStyleRef.current || baseStyleRef.current.parentNode !== root) {
+      root.innerHTML = '';
 
-    if (prepared.css) {
+      const baseStyle = document.createElement('style');
+      baseStyle.textContent = SHADOW_BASE_CSS;
+      root.appendChild(baseStyle);
+      baseStyleRef.current = baseStyle;
+
       const customStyle = document.createElement('style');
-      customStyle.textContent = prepared.css;
       root.appendChild(customStyle);
+      customStyleRef.current = customStyle;
+
+      const container = document.createElement('div');
+      container.className = 'kb-html-root';
+      root.appendChild(container);
+      containerRef.current = container;
+      lastBodyHtmlRef.current = null;
     }
 
-    const container = document.createElement('div');
-    container.className = 'kb-html-root';
-    container.innerHTML = prepared.bodyHtml;
+    if (customStyleRef.current && customStyleRef.current.textContent !== prepared.css) {
+      customStyleRef.current.textContent = prepared.css;
+    }
 
-    // Ensure external links open safely in a new tab
-    container.querySelectorAll('a[href]').forEach((a) => {
-      a.setAttribute('target', '_blank');
-      a.setAttribute('rel', 'noopener noreferrer');
-    });
+    if (containerRef.current && lastBodyHtmlRef.current !== prepared.bodyHtml) {
+      containerRef.current.innerHTML = prepared.bodyHtml;
+      lastBodyHtmlRef.current = prepared.bodyHtml;
 
-    root.appendChild(container);
-  }, [prepared, isIncomplete, showCode]);
+      // Ensure external links open safely in a new tab
+      containerRef.current.querySelectorAll('a[href]').forEach((a) => {
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+      });
+    }
+  }, [prepared, showCode]);
 
   const handleCopyHtml = async () => {
     try {
@@ -250,29 +332,20 @@ const IsolatedHtmlBlock: React.FC<IsolatedHtmlBlockProps> = ({ html, isIncomplet
     }
   };
 
-  if (isIncomplete) {
-    return (
-      <div className="my-2 rounded-xl border border-border/60 bg-background/60 overflow-hidden">
-        <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/50 bg-muted/40 text-[11px] text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium text-primary">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            Generando vista HTML / CSS...
-          </span>
-        </div>
-        <pre className="p-2.5 text-[11px] font-mono text-muted-foreground overflow-x-auto max-h-40 whitespace-pre-wrap break-all">
-          {html}
-        </pre>
-      </div>
-    );
-  }
-
   return (
     <div className="my-2 rounded-xl border border-border/60 bg-background/50 overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-b border-border/50 bg-muted/40 text-[10px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1 font-medium uppercase tracking-wider">
-          <Code2 className="h-3 w-3 text-primary" />
-          HTML / CSS
-        </span>
+        {isIncomplete ? (
+          <span className="inline-flex items-center gap-1.5 font-medium text-primary normal-case tracking-normal text-[11px]">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Generando vista HTML / CSS en vivo…
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 font-medium uppercase tracking-wider">
+            <Code2 className="h-3 w-3 text-primary" />
+            HTML / CSS
+          </span>
+        )}
         <div className="flex items-center gap-1">
           <button
             type="button"

@@ -173,6 +173,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
   // Generación de la reproducción TTS: al parar se incrementa y la secuencia
   // de fragmentos en curso (handleSpeak) se aborta sin seguir sonando.
   const speechGenRef = useRef(0);
+  // Aviso único por reproducción cuando ElevenLabs cae a Kokoro (ver handleSpeak).
+  const fallbackWarnedRef = useRef(false);
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const loadedThreadsRef = useRef<Set<string>>(new Set());
   const activeThreadIdRef = useRef<string | null>(null);
@@ -777,6 +779,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
               if (consult.to_agent_id) {
                 refreshAgentThreads(consult.to_agent_id);
               }
+            } else if (ev.type === 'agent_mention') {
+              toast.info(
+                `🏷️ ${ev.from_agent_name || 'Un agente'} etiquetó a ${ev.to_agent_name || 'un colega'}: responderá a continuación en este chat`
+              );
             } else if (ev.type === 'error') {
               streamErrorDetail =
                 ev.detail || ev.message || 'Error del agente al generar la respuesta.';
@@ -1200,6 +1206,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
     if (!chunks.length) return;
 
     setSpeakingMsgId(msg.id);
+    fallbackWarnedRef.current = false;
     const gen = speechGenRef.current;
     const speaker = getMessageSpeaker(msg);
     const voice = speaker.voice_id || 'ef_dora';
@@ -1217,6 +1224,18 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
         },
         { responseType: 'blob' }
       );
+      // X-TTS-Engine = motor real usado: avisar una sola vez por reproducción
+      // si se esperaba ElevenLabs y el backend cayó a Kokoro.
+      if (
+        !fallbackWarnedRef.current &&
+        resp.headers?.['x-tts-engine'] === 'kokoro' &&
+        (speaker.tts_engine === 'elevenlabs' || speaker.elevenlabs_voice_id)
+      ) {
+        fallbackWarnedRef.current = true;
+        toast.warning(
+          'ElevenLabs no respondió: se usó Kokoro como respaldo (cuota, enfriamiento o error). Revisa «API ElevenLabs» en el panel principal.'
+        );
+      }
       return resp.data as Blob;
     };
 
@@ -1340,20 +1359,18 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
   return (
     <div className="kb-root flex flex-col h-full gap-4">
       {/* Top Bar */}
-      <Card className="kb-panel-strong hover:translate-y-0 flex flex-wrap items-center justify-between gap-2 px-5 py-3">
-        <div className="flex items-center gap-3">
-          <Button size="sm" variant="ghost" className="h-8 gap-1.5 px-2.5 rounded-xl" onClick={onExit}>
+      <Card className="kb-panel hover:translate-y-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <Button size="sm" variant="ghost" className="h-8 gap-1.5 px-2 rounded-lg text-muted-foreground hover:text-foreground" onClick={onExit}>
             <ArrowLeft className="h-4 w-4" /> Volver
           </Button>
-          <div className="h-5 w-px bg-border/60" />
+          <div className="h-5 w-px bg-border" />
           <div className="flex items-center gap-2">
-            <Building2 className="h-4 w-4 text-primary" />
+            <Building2 className="h-4 w-4 text-muted-foreground" />
             <span className="font-semibold text-sm">{company.name}</span>
             <Badge
-              variant={isInterAgentThread ? 'outline' : isGroupChat ? 'default' : 'secondary'}
-              className={`text-[11px] rounded-full gap-1 ${
-                isInterAgentThread ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-400' : ''
-              }`}
+              variant="outline"
+              className="text-[11px] font-normal rounded-md gap-1"
             >
               {isInterAgentThread ? (
                 <>
@@ -1376,10 +1393,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
           {totalRunningCount > 0 && (
             <Badge
               variant="outline"
-              className="h-8 px-2.5 rounded-xl text-[11px] gap-1.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-500"
+              className="h-8 px-2.5 rounded-md text-[11px] font-normal gap-1.5 text-muted-foreground"
               title="Hilos ejecutándose en paralelo"
             >
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <Loader2 className="h-3 w-3 animate-spin text-primary" />
               {runningBackgroundEntries.length > 0
                 ? `${totalRunningCount} hilos activos (${runningBackgroundEntries.length} en 2º plano)`
                 : '1 hilo activo'}
@@ -1388,7 +1405,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
           <Button
             size="sm"
             variant="outline"
-            className="h-8 text-xs gap-1.5 rounded-xl border-primary/40 text-primary hover:bg-primary/10 bg-background/50"
+            className="h-8 text-xs gap-1.5 rounded-lg"
             disabled={generatingActa || sending || messages.length === 0 || !activeThreadId}
             onClick={handleGenerateThreadActa}
             title="Genera un acta ejecutiva de este chat y la guarda junto al resto de actas vectorizadas"
@@ -1402,13 +1419,13 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
           </Button>
           <Button
             size="sm"
-            variant="outline"
-            className="h-8 text-xs gap-1.5 rounded-xl text-muted-foreground hover:text-destructive bg-background/50"
+            variant="ghost"
+            className="h-8 text-xs gap-1.5 rounded-lg text-muted-foreground hover:text-destructive"
             disabled={clearing || messages.length === 0}
             onClick={handleClearChat}
           >
             {clearing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-            Limpiar hilo
+            Limpiar
           </Button>
         </div>
       </Card>
@@ -1440,12 +1457,12 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 return (
                   <div
                     key={agent.id}
-                    className={`flex items-center gap-1.5 p-1.5 rounded-xl transition shrink-0 lg:shrink lg:w-full border ${
+                    className={`flex items-center gap-1.5 p-1.5 rounded-lg transition shrink-0 lg:shrink lg:w-full border ${
                       isSelected
-                        ? 'bg-primary/10 border-primary/40 shadow-sm'
+                        ? 'bg-primary/5 border-primary/30'
                         : isInvited
-                        ? 'bg-emerald-500/10 border-emerald-500/30'
-                        : 'border-transparent hover:bg-muted/60'
+                        ? 'bg-muted/40 border-border'
+                        : 'border-transparent hover:bg-muted/50'
                     }`}
                   >
                     <button
@@ -1475,8 +1492,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1">
-                          <span className="font-semibold text-xs truncate">{agent.name}</span>
-                          {agent.is_moderator && <Crown className="h-3 w-3 text-indigo-400 shrink-0" />}
+                          <span className="font-medium text-xs truncate">{agent.name}</span>
+                          {agent.is_moderator && <Crown className="h-3 w-3 text-primary shrink-0" />}
                         </div>
                         <p className="text-[11px] text-muted-foreground truncate">{agent.role_title}</p>
                       </div>
@@ -1486,10 +1503,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                         type="button"
                         size="icon"
                         variant={isInvited ? 'secondary' : 'ghost'}
-                        className={`h-7 w-7 rounded-lg shrink-0 ${
+                        className={`h-7 w-7 rounded-md shrink-0 ${
                           isInvited
-                            ? 'bg-emerald-500/20 text-emerald-500 hover:bg-destructive/15 hover:text-destructive'
-                            : 'text-muted-foreground hover:text-primary'
+                            ? 'bg-primary/10 text-primary hover:bg-destructive/10 hover:text-destructive'
+                            : 'text-muted-foreground hover:text-foreground'
                         }`}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1592,10 +1609,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 return (
                   <div
                     key={t.id}
-                    className={`group flex items-start gap-1.5 px-2 py-1.5 rounded-xl border transition ${
+                    className={`group flex items-start gap-1.5 px-2 py-1.5 rounded-lg border transition ${
                       isCurrent
-                        ? 'bg-primary/10 border-primary/40 shadow-sm'
-                        : 'border-transparent hover:bg-muted/60'
+                        ? 'bg-primary/5 border-primary/30'
+                        : 'border-transparent hover:bg-muted/50'
                     }`}
                   >
                     <button
@@ -1609,9 +1626,9 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                       className="flex items-start gap-2 min-w-0 flex-1 text-left"
                     >
                       {isRunning ? (
-                        <Loader2 className="h-3.5 w-3.5 mt-0.5 animate-spin text-emerald-500 shrink-0" />
+                        <Loader2 className="h-3.5 w-3.5 mt-0.5 animate-spin text-primary shrink-0" />
                       ) : isUnread ? (
-                        <span className="h-2.5 w-2.5 mt-1 rounded-full bg-sky-500 shrink-0" />
+                        <span className="h-2.5 w-2.5 mt-1 rounded-full bg-primary shrink-0" />
                       ) : (
                         <MessageSquare className="h-3.5 w-3.5 mt-0.5 text-muted-foreground shrink-0" />
                       )}
@@ -1621,14 +1638,14 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                         </div>
                         <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5">
                           {isRunning ? (
-                            <span className="text-emerald-500 font-medium">En segundo plano…</span>
+                            <span className="text-primary font-medium">En segundo plano…</span>
                           ) : t.title.startsWith('🤝') ? (
-                            <span className="inline-flex items-center gap-0.5 text-indigo-400 font-medium">
+                            <span className="inline-flex items-center gap-0.5 text-muted-foreground font-medium">
                               <Handshake className="h-2.5 w-2.5" />
                               {t.title.includes('Heartbeat') ? 'Heartbeat' : 'Entre agentes'}
                             </span>
                           ) : guestCount > 0 ? (
-                            <span className="inline-flex items-center gap-0.5 text-emerald-500">
+                            <span className="inline-flex items-center gap-0.5 text-muted-foreground">
                               <Users className="h-2.5 w-2.5" /> {guestCount + 1} agentes
                             </span>
                           ) : (
@@ -1690,14 +1707,14 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
         {/* Right Chat Area */}
         <Card className="kb-panel hover:translate-y-0 lg:col-span-9 flex flex-col min-h-0 overflow-hidden">
           {/* Active Agent / Group Header */}
-          <div className="border-b bg-gradient-to-r from-primary/10 via-transparent to-violet-500/10">
+          <div className="border-b border-border/70 bg-muted/20">
             <div className="flex items-center justify-between gap-3 px-4 py-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="flex items-center -space-x-2 shrink-0">
                   {participants.slice(0, 4).map((p) => (
                     <div
                       key={p.id}
-                      className="h-10 w-10 rounded-full flex items-center justify-center text-lg shadow-sm ring-2 ring-background"
+                      className="h-9 w-9 rounded-full flex items-center justify-center text-base ring-2 ring-card"
                       style={{ backgroundColor: p.avatar_color }}
                       title={`${p.name} — ${p.role_title}`}
                     >
@@ -1705,7 +1722,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                     </div>
                   ))}
                   {participants.length > 4 && (
-                    <div className="h-10 w-10 rounded-full flex items-center justify-center text-xs font-semibold bg-muted border ring-2 ring-background">
+                    <div className="h-9 w-9 rounded-full flex items-center justify-center text-xs font-medium bg-muted border border-border ring-2 ring-card">
                       +{participants.length - 4}
                     </div>
                   )}
@@ -1736,20 +1753,21 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                   <Button
                     type="button"
                     size="sm"
-                    className="h-8 text-xs gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+                    className="h-8 text-xs gap-1.5 rounded-lg"
+                    variant="outline"
                     onClick={resumeVideoCall}
                     title="Volver a la videollamada activa de este hilo"
                   >
                     <Video className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Volver a la llamada</span>
-                    <span className="sm:hidden">📞</span>
+                    <span className="sm:hidden">Llamada</span>
                   </Button>
                 )}
                 {onStartVideoCall && (
                   <Button
                     type="button"
                     size="sm"
-                    className="h-8 text-xs gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+                    className="kb-cta-primary h-8 text-xs gap-1.5 rounded-lg"
                     onClick={openEscalateToVideoCall}
                     title="Transformar este chat en una videollamada de equipo conservando el contexto"
                   >
@@ -1812,8 +1830,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                                   onClick={() => toggleInviteAgent(candidate)}
                                   className={`w-full flex items-center gap-2.5 p-2 rounded-lg text-left transition border ${
                                     isInvited
-                                      ? 'bg-emerald-500/10 border-emerald-500/30'
-                                      : 'border-transparent hover:bg-muted/70'
+                                      ? 'bg-primary/5 border-primary/30'
+                                      : 'border-transparent hover:bg-muted/50'
                                   }`}
                                 >
                                   <div
@@ -1831,7 +1849,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                                   <span
                                     className={`text-[10px] font-medium px-1.5 py-0.5 rounded-md ${
                                       isInvited
-                                        ? 'bg-emerald-500/20 text-emerald-500'
+                                        ? 'bg-primary/10 text-primary'
                                         : 'bg-muted text-muted-foreground'
                                     }`}
                                   >
@@ -1869,10 +1887,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                   return (
                     <span
                       key={p.id}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
                         isHost
-                          ? 'bg-primary/10 border-primary/30 text-foreground'
-                          : 'bg-emerald-500/10 border-emerald-500/30 text-foreground'
+                          ? 'bg-primary/5 border-primary/30 text-foreground'
+                          : 'bg-muted/30 border-border text-foreground'
                       }`}
                     >
                       <button
@@ -1918,7 +1936,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
             ) : messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-center max-w-md mx-auto space-y-4 py-6">
                 <div
-                  className="h-16 w-16 rounded-full flex items-center justify-center text-3xl shadow-md"
+                  className="h-16 w-16 rounded-full flex items-center justify-center text-3xl"
                   style={{ backgroundColor: activeAgent.avatar_color }}
                 >
                   {activeAgent.avatar_emoji || '🤖'}
@@ -1941,7 +1959,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                         key={idx}
                         type="button"
                         onClick={() => handleSend(prompt)}
-                        className="text-left text-xs rounded-xl border bg-muted/30 hover:bg-muted/70 px-3 py-2 transition"
+                        className="text-left text-xs rounded-lg border border-border/70 bg-transparent hover:bg-muted/40 px-3 py-2 transition"
                       >
                         {prompt}
                       </button>
@@ -2004,12 +2022,12 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
 
                         <div
                           className={`flex items-center gap-1 pt-0.5 ${
-                            isUser ? 'justify-end text-white/75' : 'justify-between text-muted-foreground'
+                            isUser ? 'justify-end text-muted-foreground' : 'justify-between text-muted-foreground'
                           }`}
                         >
                           <span className="text-[10px] flex items-center gap-1">
                             {msg.channel === 'call' && (
-                              <span title="Dicho en videollamada" className="px-1 rounded bg-emerald-500/15 text-emerald-600">
+                              <span title="Dicho en videollamada" className="px-1 rounded bg-muted text-muted-foreground">
                                 🎙️ videollamada
                               </span>
                             )}
@@ -2083,8 +2101,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 })}
 
                 {activeRuntime.activeConsult && (
-                  <div className="rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3.5 py-2.5 text-xs space-y-1">
-                    <div className="flex items-center gap-2 font-medium text-indigo-400">
+                  <div className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs space-y-1">
+                    <div className="flex items-center gap-2 font-medium text-primary">
                       <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                       <span>
                         🤝 {activeRuntime.activeConsult.from_agent_name} está coordinando por chat 1 a 1 con{' '}
@@ -2109,10 +2127,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                     {activeRuntime.recentConsultations.map((c, idx) => (
                       <div
                         key={`${c.thread_id}-${idx}`}
-                        className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                        className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-1.5 font-medium text-indigo-400">
+                          <div className="flex items-center gap-1.5 font-medium text-muted-foreground">
                             <Handshake className="h-3.5 w-3.5 shrink-0" />
                             <span className="truncate">
                               {c.from_agent_name} ↔ {c.to_agent_emoji || '🤖'} {c.to_agent_name} ({c.to_agent_role})
@@ -2145,7 +2163,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                       {streamingAgent.avatar_emoji || '🤖'}
                     </div>
                     {streamingText || activeTools.length > 0 ? (
-                      <div className="max-w-[82%] rounded-2xl rounded-tl-sm bg-muted/60 border border-border/60 px-3.5 py-2.5 text-sm space-y-2">
+                      <div className="max-w-[82%] rounded-lg rounded-tl-sm bg-muted/40 border border-border/70 px-3.5 py-2.5 text-sm space-y-2">
                         <div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
                           <span className="font-semibold text-foreground">
                             {streamingAgent.name}
@@ -2155,8 +2173,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                               </span>
                             )}
                           </span>
-                          <span className="flex items-center gap-1 text-emerald-500">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="flex items-center gap-1 text-primary">
+                            <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
                             En vivo
                           </span>
                         </div>
@@ -2193,7 +2211,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                         )}
                       </div>
                     ) : (
-                      <div className="rounded-2xl rounded-tl-sm bg-muted/60 border border-border/60 px-3.5 py-2.5 text-xs text-muted-foreground flex items-center gap-2">
+                      <div className="rounded-lg rounded-tl-sm bg-muted/40 border border-border/70 px-3.5 py-2.5 text-xs text-muted-foreground flex items-center gap-2">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         <span>
                           {isReasoning
@@ -2211,7 +2229,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
           </div>
 
           {/* Input Composer */}
-          <div className="border-t p-3 bg-background/50 space-y-2">
+          <div className="border-t border-border/70 p-3 space-y-2">
             {visionWarning && (
               <div className="flex items-start justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
                 <div className="flex items-start gap-2">
@@ -2461,7 +2479,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                   }`}
                 >
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                    <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
                     Elegir agentes
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -2516,8 +2534,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                           }
                           className={`w-full flex items-center gap-2.5 p-2 rounded-lg text-left transition border ${
                             checked
-                              ? 'bg-emerald-500/10 border-emerald-500/40'
-                              : 'border-transparent hover:bg-muted/60'
+                              ? 'bg-primary/5 border-primary/30'
+                              : 'border-transparent hover:bg-muted/50'
                           }`}
                         >
                           <div
@@ -2530,7 +2548,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                             <div className="flex items-center gap-1 text-xs font-medium truncate">
                               <span>{agent.name}</span>
                               {agent.is_moderator && (
-                                <Crown className="h-3 w-3 text-indigo-400 shrink-0" />
+                                <Crown className="h-3 w-3 text-primary shrink-0" />
                               )}
                             </div>
                             <p className="text-[10px] text-muted-foreground truncate">
@@ -2538,9 +2556,9 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                             </p>
                           </div>
                           <span
-                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
+                            className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${
                               checked
-                                ? 'bg-emerald-500/20 text-emerald-500'
+                                ? 'bg-primary/10 text-primary'
                                 : 'bg-muted text-muted-foreground'
                             }`}
                           >
@@ -2608,7 +2626,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 !escalateTitle.trim() ||
                 (escalateScope === 'selected' && escalateAgentIds.length === 0)
               }
-              className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="kb-cta-primary gap-1.5"
             >
               {escalating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -2721,7 +2739,9 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
 
                 <div className="flex-1 overflow-y-auto pr-1">
                   <div className="prose prose-sm dark:prose-invert max-w-none leading-relaxed bg-muted/30 p-5 rounded-xl border overflow-x-auto [&>table]:w-full [&>pre]:p-3 [&>pre]:rounded-lg [&>pre]:bg-background/90 [&>pre]:overflow-x-auto">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{artifact}</ReactMarkdown>
+                    {/* El artefacto puede ser Markdown o un bloque visual HTML/CSS:
+                        se renderiza igual que en las burbujas del chat. */}
+                    <AgentMessageContent content={artifact} />
                   </div>
                 </div>
               </>

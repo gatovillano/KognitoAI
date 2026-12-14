@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Volume2, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import apiClient from '@/lib/api';
 import { BoardroomAgent, VoiceOption, ElevenLabsStatus } from './types';
 
@@ -96,6 +97,14 @@ export const AgentEditorModal: React.FC<AgentEditorModalProps> = ({
         },
         { responseType: 'blob' }
       );
+      // El backend informa el motor real en X-TTS-Engine: si se pidió
+      // ElevenLabs y respondió Kokoro, avisar en vez de dejar la duda.
+      const engineUsed = resp.headers?.['x-tts-engine'];
+      if (engineUsed === 'kokoro' && ttsEngine !== 'kokoro') {
+        toast.warning(
+          'Se reprodujo con Kokoro, no ElevenLabs (sin API key, sin voz ElevenLabs o cuota agotada). Revisa «API ElevenLabs» en el panel principal.'
+        );
+      }
       const url = URL.createObjectURL(resp.data);
       const audio = new Audio(url);
       audio.onended = () => URL.revokeObjectURL(url);

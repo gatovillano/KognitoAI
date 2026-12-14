@@ -32,32 +32,29 @@ export const AgentAvatarCard: React.FC<AgentAvatarCardProps> = ({
     <Card
       data-state={isSpeaking ? 'speaking' : isThinking ? 'thinking' : 'idle'}
       data-targeted={isTargeted}
-      className="kb-stage-card kb-panel p-5 flex flex-col items-center justify-between hover:translate-y-0"
+      className="kb-stage-card kb-panel p-5 flex flex-col items-center justify-between hover:translate-y-0 rounded-xl"
       style={{ '--kb-agent-color': agent.avatar_color || 'hsl(var(--primary))' } as React.CSSProperties}
     >
-      <div
-        className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"
-        style={{ background: `linear-gradient(150deg, ${agent.avatar_color}26 0%, transparent 55%)` }}
-      />
       {/* Top badges */}
       <div className="w-full flex items-center justify-between gap-2 mb-3">
-        <Badge variant="outline" className="text-[11px] font-normal truncate max-w-[140px]">
+        <Badge variant="outline" className="text-[11px] font-normal truncate max-w-[140px] text-muted-foreground border-border">
           {agent.department || 'General'}
         </Badge>
         <div className="flex items-center gap-1">
           {agent.is_moderator && (
-            <Badge className="text-[10px] bg-indigo-500/15 text-indigo-400 border-indigo-500/30 gap-1">
+            <Badge variant="outline" className="text-[10px] gap-1 text-primary border-primary/30 bg-transparent">
               <Crown className="h-3 w-3" /> Mod
             </Badge>
           )}
           {isSpeaking && (
-            <Badge className="text-[10px] bg-emerald-500/15 text-emerald-400 border-emerald-500/30 gap-1">
-              <Volume2 className="h-3 w-3 animate-pulse" /> Hablando
+            <Badge variant="outline" className="text-[10px] gap-1 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/5">
+              <Volume2 className="h-3 w-3" /> Hablando
             </Badge>
           )}
           {isThinking && (
             <Badge
-              className="text-[10px] bg-amber-500/15 text-amber-400 border-amber-500/30 gap-1 max-w-[140px]"
+              variant="outline"
+              className="text-[10px] gap-1 max-w-[140px] text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/5"
               title={activeToolName ? `Ejecutando herramienta: ${activeToolName}` : 'Pensando'}
             >
               {activeToolName ? (
@@ -79,22 +76,10 @@ export const AgentAvatarCard: React.FC<AgentAvatarCardProps> = ({
       {/* Reactive Avatar */}
       <div className="relative my-4 flex items-center justify-center">
         {isSpeaking && (
-          <>
-            <span className="kb-halo" style={{ width: 88, height: 88 }} />
-            <span className="kb-halo kb-halo--delay" style={{ width: 88, height: 88 }} />
-            <div
-              className="absolute rounded-full opacity-30 blur-md transition-transform duration-75"
-              style={{
-                width: 98,
-                height: 98,
-                backgroundColor: agent.avatar_color,
-                transform: `scale(${scale * 1.12})`,
-              }}
-            />
-          </>
+          <span className="kb-halo" style={{ width: 88, height: 88 }} />
         )}
         <div
-          className="kb-agent-avatar relative h-20 w-20 rounded-full flex items-center justify-center text-3xl transition-transform duration-100 select-none border-2 border-background"
+          className="kb-agent-avatar relative h-20 w-20 rounded-full flex items-center justify-center text-3xl transition-transform duration-100 select-none border-4 border-card"
           style={{
             backgroundColor: agent.avatar_color,
             transform: `scale(${scale})`,
@@ -135,8 +120,10 @@ export const AgentAvatarCard: React.FC<AgentAvatarCardProps> = ({
       {/* Target action */}
       <Button
         size="sm"
-        variant={isTargeted ? 'secondary' : 'ghost'}
-        className="w-full h-8 rounded-xl text-xs gap-1.5 relative z-10"
+        variant={isTargeted ? 'outline' : 'ghost'}
+        className={`w-full h-8 rounded-lg text-xs gap-1.5 relative z-10 ${
+          isTargeted ? 'border-primary/30 bg-primary/5 text-primary' : 'text-muted-foreground hover:text-foreground'
+        }`}
         onClick={() => onSelectTarget(agent.id)}
       >
         <MessageSquare className="h-3 w-3" />

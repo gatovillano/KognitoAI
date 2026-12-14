@@ -43,6 +43,9 @@ import {
   Plus,
   Calendar,
   UserPlus,
+  MessageSquare,
+  PanelRightOpen,
+  PanelRightClose,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import apiClient from '@/lib/api';
@@ -57,6 +60,7 @@ import {
   CompanyPendingTask,
 } from './types';
 import { AgentAvatarCard } from './AgentAvatarCard';
+import { AgentMessageContent } from './HtmlBubbleRenderer';
 import { SkillSlashMenu, useSkillSlashMenu } from './SkillSlashMenu';
 
 /** Renderiza contenido markdown (GFM) dentro de una burbuja de chat. */
@@ -124,6 +128,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
   const [isCameraOn, setIsCameraOn] = useState(false);
   const [isScreenOn, setIsScreenOn] = useState(false);
   const [autoSpeakFallback, setAutoSpeakFallback] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'transcript' | 'artifacts' | 'tasks'>('transcript');
   const [assignedTasks, setAssignedTasks] = useState<CompanyPendingTask[]>([]);
   const [taskAgentId, setTaskAgentId] = useState<string>('');
@@ -150,6 +155,15 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inviteMenuRef = useRef<HTMLDivElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  // Espejo para el handler WS (registrado una sola vez por meeting): la voz
+  // en vivo de los anuncios (`agent_interim`) suena por el fallback del
+  // navegador siempre que la voz automática esté activa.
+  const autoSpeakRef = useRef(true);
+  useEffect(() => {
+    autoSpeakRef.current = autoSpeakFallback;
+  }, [autoSpeakFallback]);
+  const speechQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const interimSpeechRef = useRef<((msg: any) => Promise<void>) | null>(null);
 
   // Sincronizar el vídeo local después de montar/actualizar el recuadro.
   useEffect(() => {
@@ -362,6 +376,36 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             if (msg.system_turn) {
               const sysTurn: BoardroomTurn = msg.system_turn;
               setTurns((prev) => (prev.some((t) => t.id === sysTurn.id) ? prev : [...prev, sysTurn]));
+            }
+          } else if (msg.type === 'agent_interim' && msg.content) {
+            // Anuncio en vivo del agente mientras trabaja ("voy a revisar…"):
+            // burbuja inmediata + voz al instante, sin esperar al final del turno.
+            const interimId =
+              msg.turn_id || `interim-${msg.agent_id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            setThinkingAgentId(msg.agent_id);
+            setTurns((prev) => {
+              if (prev.some((t) => t.id === interimId)) return prev;
+              return [
+                ...prev,
+                {
+                  id: interimId,
+                  meeting_id: meeting.id,
+                  speaker_type: 'agent',
+                  agent_id: msg.agent_id,
+                  speaker_name: msg.speaker_name,
+                  speaker_role: msg.speaker_role,
+                  content: msg.content,
+                  voice_id: msg.voice_id,
+                  created_at: new Date().toISOString(),
+                },
+              ];
+            });
+            // OJO: no suprimir por tener WebRTC conectado. En el flujo real el
+            // media worker solo transcribe (su track de salida nunca recibe
+            // audio); quien habla es este fallback del navegador, también
+            // en modo WebRTC. Suprimirlo aquí dejó los anuncios mudos.
+            if (autoSpeakRef.current) {
+              void interimSpeechRef.current?.(msg);
             }
           } else if (msg.type === 'agent_reply') {
             setThinkingAgentId(null);
@@ -586,7 +630,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
   };
 
   // Reproducción TTS de respaldo cuando el usuario escribe en el chat sin WebRTC activo
-  const playReplyAudio = async (
+  const playReplyAudioNow = async (
     agentId: string,
     text: string,
     voice: string,
@@ -602,6 +646,16 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
         { text, voice, speed, tts_engine: ttsEngine || 'auto', elevenlabs_voice_id: elevenlabsVoiceId || null },
         { responseType: 'blob' }
       );
+      // X-TTS-Engine = motor real usado; si se esperaba ElevenLabs y el
+      // backend cayó a Kokoro (cuota/cooldown/error), hacerlo visible.
+      if (
+        resp.headers?.['x-tts-engine'] === 'kokoro' &&
+        (ttsEngine === 'elevenlabs' || elevenlabsVoiceId)
+      ) {
+        toast.warning(
+          'ElevenLabs no respondió: se usó Kokoro como respaldo (cuota, enfriamiento o error). Revisa «API ElevenLabs» en el panel principal.'
+        );
+      }
       const url = URL.createObjectURL(resp.data);
       const audio = new Audio(url);
       // Simular pulso suave si el navegador bloquea MediaElementSource por CORS
@@ -618,11 +672,40 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       URL.revokeObjectURL(url);
     } catch (err) {
       console.warn('TTS fallback error:', err);
+      toast.error('No se pudo reproducir la voz del agente (TTS). Revisa Kokoro/ElevenLabs en el backend.');
     } finally {
       if (animId) cancelAnimationFrame(animId);
       setAudioLevel(0);
       setSpeakingAgentId(null);
     }
+  };
+
+  // Cola secuencial de voz: los anuncios en vivo (`agent_interim`, vía WS)
+  // y las respuestas finales comparten la misma cola para que nunca se pisen
+  // entre sí, aunque el anuncio llegue mientras el turno HTTP sigue en curso.
+  const playReplyAudio = (
+    agentId: string,
+    text: string,
+    voice: string,
+    speed: number,
+    ttsEngine?: string,
+    elevenlabsVoiceId?: string | null
+  ): Promise<void> => {
+    const run = () => playReplyAudioNow(agentId, text, voice, speed, ttsEngine, elevenlabsVoiceId);
+    const p = speechQueueRef.current.then(run, run);
+    speechQueueRef.current = p.catch(() => undefined);
+    return p;
+  };
+
+  interimSpeechRef.current = async (msg: any) => {
+    await playReplyAudio(
+      msg.agent_id,
+      msg.content,
+      msg.voice_id || 'ef_dora',
+      msg.voice_speed || 1.0,
+      msg.tts_engine,
+      msg.elevenlabs_voice_id
+    );
   };
 
   const handleFileAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -919,26 +1002,26 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       <audio ref={remoteAudioRef} autoPlay className="hidden" />
 
       {/* Top bar */}
-      <Card className="kb-panel-strong hover:translate-y-0 overflow-visible z-20 flex flex-wrap items-center justify-between gap-2 px-5 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5">
+      <Card className="kb-panel hover:translate-y-0 overflow-visible z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <span
-              className={`h-2.5 w-2.5 rounded-full ${
-                webrtcState === 'connected' ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'
+              className={`h-2 w-2 rounded-full ${
+                webrtcState === 'connected' ? 'bg-emerald-500' : 'bg-amber-400'
               }`}
             />
             <span className="font-semibold text-sm">{meeting.title}</span>
           </div>
-          <Badge variant="secondary" className="text-xs">
+          <Badge variant="outline" className="text-[11px] font-normal">
             {company.name}
           </Badge>
           {isWorkMeetingSubset && (
             <Badge
               variant="outline"
-              className="text-xs border-indigo-500/40 bg-indigo-500/10 text-indigo-400"
+              className="text-[11px] font-normal"
               title="Reunión de trabajo con agentes seleccionados"
             >
-              Reunión de trabajo · {activeAgents.length}/{allActiveAgents.length}
+              Reunión · {activeAgents.length}/{allActiveAgents.length}
             </Badge>
           )}
           {missingAgents.length > 0 && (
@@ -947,14 +1030,14 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 text-xs gap-1.5 border-indigo-500/40 hover:bg-indigo-500/10"
+                className="h-7 text-xs gap-1.5"
                 disabled={invitingAgentId !== null}
                 onClick={() => setShowInviteMenu((v) => !v)}
               >
                 {invitingAgentId !== null ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <UserPlus className="h-3.5 w-3.5 text-indigo-400" />
+                  <UserPlus className="h-3.5 w-3.5 text-muted-foreground" />
                 )}
                 Invitar agente
               </Button>
@@ -1012,8 +1095,8 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             </div>
           )}
           {webrtcState === 'connected' ? (
-            <Badge className="bg-emerald-500/15 text-emerald-500 border-emerald-500/30 text-xs gap-1">
-              <Radio className="h-3 w-3" /> WebRTC Full-Duplex Activo
+            <Badge variant="outline" className="text-[11px] font-normal gap-1.5 text-muted-foreground">
+              <Radio className="h-3 w-3 text-emerald-500" /> WebRTC activo
             </Badge>
           ) : (
             <Button
@@ -1028,46 +1111,73 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
               ) : (
                 <Mic className="h-3.5 w-3.5 text-emerald-500" />
               )}
-              {mediaOnline ? 'Conectar Voz WebRTC' : 'Intentar WebRTC (:8015)'}
+              {mediaOnline ? 'Conectar voz' : 'Intentar WebRTC (:8015)'}
             </Button>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <Button size="icon" variant={isMicOn ? 'secondary' : 'destructive'} className="h-8 w-8" onClick={toggleMic} title="Micrófono">
+        <div className="flex items-center gap-1">
+          <Button
+            size="icon"
+            variant="ghost"
+            className={`h-8 w-8 rounded-lg ${isMicOn ? 'text-muted-foreground' : 'bg-destructive/10 text-destructive'}`}
+            onClick={toggleMic}
+            title="Micrófono"
+          >
             {isMicOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
           </Button>
-          <Button size="icon" variant={isCameraOn ? 'default' : 'secondary'} className="h-8 w-8" onClick={toggleCamera} title="Cámara">
+          <Button
+            size="icon"
+            variant="ghost"
+            className={`h-8 w-8 rounded-lg ${isCameraOn ? 'bg-primary/10 text-primary' : 'text-muted-foreground'}`}
+            onClick={toggleCamera}
+            title="Cámara"
+          >
             {isCameraOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
           </Button>
-          <Button size="icon" variant={isScreenOn ? 'default' : 'secondary'} className="h-8 w-8" onClick={toggleScreen} title="Compartir pantalla">
+          <Button
+            size="icon"
+            variant="ghost"
+            className={`h-8 w-8 rounded-lg ${isScreenOn ? 'bg-primary/10 text-primary' : 'text-muted-foreground'}`}
+            onClick={toggleScreen}
+            title="Compartir pantalla"
+          >
             <Monitor className="h-4 w-4" />
           </Button>
           <Button
             size="icon"
-            variant="secondary"
-            className="h-8 w-8"
+            variant="ghost"
+            className={`h-8 w-8 rounded-lg ${autoSpeakFallback ? 'bg-primary/10 text-primary' : 'text-muted-foreground'}`}
             onClick={() => setAutoSpeakFallback((v) => !v)}
             title={autoSpeakFallback ? 'Voz automática activada' : 'Voz automática silenciada'}
           >
             {autoSpeakFallback ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
           </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className={`h-8 w-8 rounded-lg ${isSidebarOpen ? 'bg-primary/10 text-primary' : 'text-muted-foreground'}`}
+            onClick={() => setIsSidebarOpen((v) => !v)}
+            title={isSidebarOpen ? 'Ocultar panel de chat, docs y tareas' : 'Mostrar panel de chat, docs y tareas'}
+          >
+            {isSidebarOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
+          </Button>
           {onContinueChat && (
             <Button
               size="sm"
-              variant="secondary"
-              className="h-8 gap-1.5 ml-2 rounded-xl"
+              variant="ghost"
+              className="h-8 gap-1.5 rounded-lg text-muted-foreground hover:text-foreground"
               onClick={handleContinueChat}
               title="Cortar el audio y continuar por chat sin terminar la reunión"
             >
-              <span>💬</span>
+              <MessageSquare className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Continuar por chat</span>
             </Button>
           )}
           <Button
             size="sm"
             variant="destructive"
-            className="h-8 gap-1.5 ml-2 rounded-xl"
+            className="h-8 gap-1.5 ml-1 rounded-lg"
             disabled={ending}
             onClick={handleEndMeeting}
           >
@@ -1080,9 +1190,13 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       {/* Main layout: Stage + Side Panel */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0">
         {/* Stage: Agents Grid + Local Video */}
-        <div className="kb-stage-bg kb-panel lg:col-span-8 flex flex-col gap-3 min-h-0 overflow-y-auto p-3">
+        <div
+          className={`kb-stage-bg kb-panel ${
+            isSidebarOpen ? 'lg:col-span-8' : 'lg:col-span-12'
+          } flex flex-col gap-3 min-h-0 overflow-y-auto p-3`}
+        >
           {(isCameraOn || isScreenOn) && (
-            <div className="relative rounded-2xl overflow-hidden border bg-black aspect-video max-h-64 shadow-xl">
+            <div className="relative rounded-xl overflow-hidden border bg-black aspect-video max-h-64">
               <video ref={localVideoRef} autoPlay muted playsInline className="w-full h-full object-contain" />
               <Badge className="absolute top-2 left-2 bg-black/60 text-white text-xs">
                 {isScreenOn ? 'Tu pantalla compartida' : 'Tu cámara'}
@@ -1090,7 +1204,11 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 ${
+              isSidebarOpen ? 'xl:grid-cols-3' : 'lg:grid-cols-3 xl:grid-cols-4'
+            } gap-3`}
+          >
             {activeAgents.map((agent) => {
               const st =
                 speakingAgentId === agent.id
@@ -1114,12 +1232,13 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
         </div>
 
         {/* Right Panel: Live Transcript, Artifacts & Assigned Tasks */}
+        {isSidebarOpen && (
         <Card className="kb-panel hover:translate-y-0 lg:col-span-4 flex flex-col min-h-0 overflow-hidden">
-          <div className="flex items-center border-b px-2 py-2 gap-1">
+          <div className="flex items-center border-b border-border/70 px-2 py-2 gap-1">
             <Button
               size="sm"
               variant={activeTab === 'transcript' ? 'secondary' : 'ghost'}
-              className="h-7 text-[11px] flex-1 px-2"
+              className="h-7 text-[11px] flex-1 px-2 rounded-md font-normal"
               onClick={() => setActiveTab('transcript')}
             >
               Chat ({turns.length})
@@ -1127,7 +1246,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             <Button
               size="sm"
               variant={activeTab === 'artifacts' ? 'secondary' : 'ghost'}
-              className="h-7 text-[11px] flex-1 gap-1 px-2"
+              className="h-7 text-[11px] flex-1 gap-1 px-2 rounded-md font-normal"
               onClick={() => setActiveTab('artifacts')}
             >
               <FileText className="h-3 w-3" /> Docs ({artifacts.length})
@@ -1135,10 +1254,19 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             <Button
               size="sm"
               variant={activeTab === 'tasks' ? 'secondary' : 'ghost'}
-              className="h-7 text-[11px] flex-1 gap-1 px-2"
+              className="h-7 text-[11px] flex-1 gap-1 px-2 rounded-md font-normal"
               onClick={() => setActiveTab('tasks')}
             >
               <ListTodo className="h-3 w-3" /> Tareas ({assignedTasks.length})
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+              onClick={() => setIsSidebarOpen(false)}
+              title="Ocultar panel"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" />
             </Button>
           </div>
 
@@ -1156,9 +1284,9 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                   t.speaker_type === 'system' ? (
                     <div
                       key={t.id}
-                      className="rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/5 px-3 py-2 text-[11px] text-muted-foreground text-center space-y-0.5"
+                      className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground text-center space-y-0.5"
                     >
-                      <div className="font-medium text-emerald-500 flex items-center justify-center gap-1.5">
+                      <div className="font-medium text-muted-foreground flex items-center justify-center gap-1.5">
                         <Video className="h-3 w-3 shrink-0" />
                         <span>{t.speaker_role || 'Sistema'}</span>
                       </div>
@@ -1215,8 +1343,8 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                           key={t.id}
                           type="button"
                           onClick={() => setSelectedArtifactTurnId(t.id)}
-                          className={`w-full text-left group rounded-xl border p-3 transition-colors hover:bg-muted/70 hover:border-primary/40 ${
-                            isSelected ? 'bg-primary/10 border-primary/40' : 'bg-muted/35 border-border/60'
+                          className={`w-full text-left group rounded-lg border p-3 transition-colors hover:bg-muted/40 hover:border-primary/30 ${
+                            isSelected ? 'bg-primary/5 border-primary/30' : 'bg-muted/20 border-border/70'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -1257,7 +1385,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
               <div className="space-y-3">
                 <form
                   onSubmit={handleAssignTaskManual}
-                  className="rounded-xl border border-border/60 bg-muted/30 p-2.5 space-y-2"
+                  className="rounded-lg border border-border/70 bg-muted/20 p-2.5 space-y-2"
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold flex items-center gap-1.5">
@@ -1497,6 +1625,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             </div>
           </div>
         </Card>
+        )}
       </div>
 
       {/* Artifact full viewer dialog */}
@@ -1594,9 +1723,10 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
 
                 <div className="flex-1 overflow-y-auto pr-1">
                   <div className="prose prose-sm dark:prose-invert max-w-none leading-relaxed bg-muted/30 p-5 rounded-xl border overflow-x-auto [&>table]:w-full [&>pre]:p-3 [&>pre]:rounded-lg [&>pre]:bg-background/90 [&>pre]:overflow-x-auto">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {selectedArtifact.artifact_markdown || ''}
-                    </ReactMarkdown>
+                    {/* El artefacto puede ser Markdown o un bloque visual HTML/CSS
+                        (formato preferente en respuestas largas): se renderiza igual
+                        que en las burbujas del chat. */}
+                    <AgentMessageContent content={selectedArtifact.artifact_markdown || ''} />
                   </div>
                 </div>
               </>

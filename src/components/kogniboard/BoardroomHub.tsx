@@ -593,32 +593,40 @@ export const BoardroomHub: React.FC = () => {
     <div className="kb-root flex flex-col h-full gap-6 overflow-y-auto pb-8 px-1">
       {/* Header / Hero */}
       <header className="kb-hero kb-enter px-6 py-6 sm:px-8 sm:py-7">
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="max-w-2xl">
             <span className="kb-eyebrow">
               <span className={`kb-dot ${mediaOnline ? 'kb-dot--on' : 'kb-dot--warn'}`} />
               Sala de Dirección · Executive Boardroom
             </span>
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight mt-2.5 leading-none">
+            <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight mt-2.5 leading-none">
               Kogni<span className="kb-title-gradient">Board</span>
             </h1>
-            <p className="text-sm sm:text-[15px] text-muted-foreground mt-2.5 leading-relaxed">
+            <p className="text-sm text-muted-foreground mt-2.5 leading-relaxed max-w-xl">
               Tu equipo ejecutivo de IA: chatea 1 a 1, reúnelos en videollamada WebRTC
               y convierte cada sesión en actas, tareas y entregables automáticos.
             </p>
-            <div className="flex flex-wrap gap-x-6 gap-y-2 mt-4 text-sm">
-              <span><strong className="text-lg font-bold">{companies.length}</strong> <span className="text-muted-foreground">empresa{companies.length === 1 ? '' : 's'}</span></span>
-              <span><strong className="text-lg font-bold">{totalAgents}</strong> <span className="text-muted-foreground">agentes</span></span>
-              <span><strong className="text-lg font-bold">{selectedCompany?.agents.length || 0}</strong> <span className="text-muted-foreground">en la sala activa</span></span>
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-5 text-sm">
+              <span className="text-muted-foreground">
+                <strong className="font-semibold text-foreground">{companies.length}</strong>{' '}
+                empresa{companies.length === 1 ? '' : 's'}
+              </span>
+              <span className="text-muted-foreground">
+                <strong className="font-semibold text-foreground">{totalAgents}</strong> agentes
+              </span>
+              <span className="text-muted-foreground">
+                <strong className="font-semibold text-foreground">{selectedCompany?.agents.length || 0}</strong>{' '}
+                en la sala activa
+              </span>
             </div>
           </div>
 
-          <div className="flex flex-col items-start lg:items-end gap-2.5 shrink-0">
+          <div className="flex flex-col items-start lg:items-end gap-3 shrink-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="kb-status" title="Worker de medios WebRTC (:8015)">
                 <span className={`kb-dot ${mediaOnline ? 'kb-dot--on' : 'kb-dot--warn'}`} />
                 <Radio className="h-3.5 w-3.5" />
-                WebRTC {mediaOnline ? 'Online' : 'Offline (:8015)'}
+                WebRTC {mediaOnline ? 'online' : 'offline'}
               </span>
               <span
                 className="kb-status"
@@ -630,12 +638,12 @@ export const BoardroomHub: React.FC = () => {
               >
                 <span className={`kb-dot ${ttsOnline || elevenlabsStatus?.configured ? 'kb-dot--on' : 'kb-dot--warn'}`} />
                 <Volume2 className="h-3.5 w-3.5" />
-                Voz {elevenlabsStatus?.configured ? 'ElevenLabs+Kokoro' : ttsOnline ? 'Online' : 'Fallback'}
+                Voz {elevenlabsStatus?.configured ? 'ElevenLabs + Kokoro' : ttsOnline ? 'online' : 'fallback'}
               </span>
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                className="h-8 gap-1.5 rounded-full"
+                className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
                 onClick={() => setElevenlabsSettingsOpen(true)}
                 title="Configurar la API key de ElevenLabs de tu cuenta"
               >
@@ -643,7 +651,7 @@ export const BoardroomHub: React.FC = () => {
                 API ElevenLabs
               </Button>
             </div>
-            <Button onClick={() => setShowNewCompany(true)} className="kb-cta-primary gap-2 rounded-full px-5">
+            <Button onClick={() => setShowNewCompany(true)} className="kb-cta-primary gap-2 rounded-lg px-4">
               <Plus className="h-4 w-4" /> Nueva Empresa
             </Button>
           </div>
@@ -652,22 +660,22 @@ export const BoardroomHub: React.FC = () => {
 
       {/* Selector de empresas */}
       {companies.length > 0 && (
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-border/70 pb-1">
           {companies.map((c) => (
             <Button
               key={c.id}
               size="sm"
-              variant={c.id === selectedCompanyId ? 'default' : 'outline'}
+              variant={c.id === selectedCompanyId ? 'secondary' : 'ghost'}
               onClick={() => setSelectedCompanyId(c.id)}
-              className={`gap-1.5 rounded-full px-4 transition-all ${
+              className={`h-9 gap-2 shrink-0 rounded-lg px-3 font-normal ${
                 c.id === selectedCompanyId
-                  ? 'shadow-md shadow-primary/15'
-                  : 'bg-card/40 backdrop-blur-md border-border/40 hover:bg-card/70'
+                  ? 'text-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Building2 className="h-3.5 w-3.5" />
+              <Building2 className="h-3.5 w-3.5 opacity-70" />
               {c.name}
-              <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 rounded-full">
+              <Badge variant="outline" className="ml-0.5 h-5 px-1.5 text-[10px] font-normal rounded-md">
                 {c.agents.length}
               </Badge>
             </Button>
@@ -677,18 +685,18 @@ export const BoardroomHub: React.FC = () => {
 
       {/* Empty state */}
       {!loading && companies.length === 0 && (
-        <Card className="hover:translate-y-0 border-dashed my-6">
+        <Card className="hover:translate-y-0 border-dashed bg-transparent my-6 shadow-none">
           <CardContent className="p-12 text-center space-y-4">
-            <div className="mx-auto h-16 w-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
-              <Sparkles className="h-8 w-8 text-primary" />
+            <div className="mx-auto h-14 w-14 rounded-xl border border-border bg-muted/30 flex items-center justify-center">
+              <Sparkles className="h-6 w-6 text-muted-foreground" />
             </div>
             <div>
-              <h2 className="text-xl font-semibold">Crea tu primera empresa de asistentes</h2>
-              <p className="text-sm text-muted-foreground max-w-md mx-auto mt-1.5">
+              <h2 className="text-lg font-semibold">Crea tu primera empresa de asistentes</h2>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto mt-1.5 leading-relaxed">
                 Puedes partir con una plantilla ejecutiva lista (COO, CTO, Producto, Finanzas) y personalizar sus voces y roles.
               </p>
             </div>
-            <Button size="lg" onClick={() => setShowNewCompany(true)} className="gap-2 rounded-xl">
+            <Button size="lg" onClick={() => setShowNewCompany(true)} className="gap-2 rounded-lg">
               <Plus className="h-4 w-4" /> Crear Empresa ahora
             </Button>
           </CardContent>
@@ -700,13 +708,13 @@ export const BoardroomHub: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Organigrama de Agentes */}
           <div className="lg:col-span-8 space-y-5">
-            <Card className="kb-panel-strong hover:translate-y-0">
+            <Card className="kb-panel hover:translate-y-0 shadow-none">
               <CardHeader className="pb-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1.5">
-                    <CardTitle className="text-xl flex items-center gap-2.5">
-                      <div className="p-2.5 rounded-2xl bg-primary/10 border border-primary/20 shadow-inner">
-                        <Building2 className="h-5 w-5 text-primary" />
+                    <CardTitle className="text-xl flex items-center gap-2.5 font-semibold">
+                      <div className="h-9 w-9 rounded-lg bg-muted/40 border border-border flex items-center justify-center">
+                        <Building2 className="h-5 w-5 text-muted-foreground" />
                       </div>
                       <span>{selectedCompany.name}</span>
                     </CardTitle>
@@ -724,7 +732,7 @@ export const BoardroomHub: React.FC = () => {
                         value={selectedCompany.workspace_id || ''}
                         disabled={updatingWorkspace}
                         onChange={(e) => handleChangeCompanyWorkspace(e.target.value)}
-                        className="h-8 rounded-xl border border-border/50 bg-background/60 backdrop-blur px-2.5 text-xs max-w-[230px]"
+                        className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs max-w-[230px]"
                       >
                         <option value="">Global (Sin workspace)</option>
                         {workspaces.map((w) => (
@@ -735,47 +743,47 @@ export const BoardroomHub: React.FC = () => {
                       </select>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <Button
                       size="sm"
-                      variant="outline"
-                      className="gap-1.5 rounded-xl bg-background/50"
+                      variant="ghost"
+                      className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
                       onClick={openEditCompany}
                     >
-                      <Edit3 className="h-4 w-4" /> Editar Empresa
+                      <Edit3 className="h-3.5 w-3.5" /> Editar
                     </Button>
                     <Button
                       size="sm"
-                      variant="outline"
-                      className="gap-1.5 rounded-xl bg-background/50"
+                      variant="ghost"
+                      className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
                       onClick={() => {
                         setEditingAgent(null);
                         setAgentModalOpen(true);
                       }}
                     >
-                      <Plus className="h-4 w-4" /> Agregar Rol
+                      <Plus className="h-3.5 w-3.5" /> Rol
                     </Button>
                     {selectedCompany.agents.length > 0 && (
                       <Button
                         size="sm"
-                        variant="secondary"
-                        className="gap-1.5 rounded-xl"
+                        variant="outline"
+                        className="h-8 gap-1.5 rounded-lg"
                         onClick={() => setActiveChatAgent(selectedCompany.agents[0])}
                       >
-                        <MessageSquare className="h-4 w-4" /> Chat 1 a 1
+                        <MessageSquare className="h-3.5 w-3.5" /> Chat
                       </Button>
                     )}
                     <Button
                       size="sm"
                       variant="outline"
-                      className="gap-1.5 rounded-xl border-emerald-500/40 text-emerald-500 hover:bg-emerald-500/10"
+                      className="h-8 gap-1.5 rounded-lg"
                       onClick={() => setMeetModalOpen(true)}
                     >
-                      <Video className="h-4 w-4" /> Google Meet
+                      <Video className="h-3.5 w-3.5" /> Google Meet
                     </Button>
                     <Button
                       size="sm"
-                      className="kb-cta-primary gap-1.5 rounded-full px-4"
+                      className="kb-cta-primary h-8 gap-1.5 rounded-lg px-3"
                       onClick={() => {
                         setMeetingScope('all');
                         setSelectedMeetingAgentIds([]);
@@ -783,7 +791,7 @@ export const BoardroomHub: React.FC = () => {
                         setShowNewMeeting(true);
                       }}
                     >
-                      <Video className="h-4 w-4" /> Iniciar Videollamada
+                      <Video className="h-3.5 w-3.5" /> Videollamada
                     </Button>
                   </div>
                 </div>
@@ -794,59 +802,58 @@ export const BoardroomHub: React.FC = () => {
               {selectedCompany.agents.map((agent, agentIdx) => (
                 <Card
                   key={agent.id}
-                  className="kb-agent-card kb-enter flex flex-col justify-between"
+                  className="kb-agent-card kb-enter group flex flex-col justify-between hover:translate-y-0"
                   style={
                     {
                       '--kb-agent-color': agent.avatar_color || 'hsl(var(--primary))',
-                      animationDelay: `${Math.min(agentIdx, 8) * 70}ms`,
+                      animationDelay: `${Math.min(agentIdx, 8) * 50}ms`,
                     } as React.CSSProperties
                   }
                 >
-                  {/* Resplandor del color del agente al pasar el cursor */}
-                  <div
-                    className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"
-                    style={{ background: `linear-gradient(135deg, ${agent.avatar_color}1f 0%, transparent 55%)` }}
-                  />
-                  <CardHeader className="pb-3 relative z-10">
+                  <CardHeader className="pb-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-3 min-w-0">
                         <div
-                          className="kb-agent-avatar h-12 w-12 rounded-2xl border shadow-inner flex items-center justify-center text-2xl shrink-0"
+                          className="kb-agent-avatar h-11 w-11 rounded-lg border flex items-center justify-center text-xl shrink-0"
                           style={{
-                            backgroundColor: `${agent.avatar_color}24`,
-                            borderColor: `${agent.avatar_color}55`,
+                            backgroundColor: `${agent.avatar_color}1a`,
+                            borderColor: `${agent.avatar_color}40`,
                           }}
                         >
                           {agent.avatar_emoji || '🤖'}
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <h3 className="font-bold text-base truncate group-hover:text-primary transition-colors">
+                            <h3 className="font-semibold text-base truncate">
                               {agent.name}
                             </h3>
-                            {agent.is_moderator && <Crown className="h-3.5 w-3.5 text-indigo-400 shrink-0" />}
+                            {agent.is_moderator && (
+                              <Crown className="h-3.5 w-3.5 text-primary shrink-0" />
+                            )}
                           </div>
                           <p className="text-xs text-muted-foreground truncate">{agent.role_title}</p>
                         </div>
                       </div>
 
-                      <div className="flex gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+                      <div className="flex gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                         <Button
                           size="icon"
                           variant="ghost"
-                          className="h-8 w-8 rounded-xl"
+                          className="h-7 w-7 rounded-md text-muted-foreground hover:text-foreground"
                           onClick={() => {
                             setEditingAgent(agent);
                             setAgentModalOpen(true);
                           }}
+                          title="Editar agente"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           size="icon"
                           variant="ghost"
-                          className="h-8 w-8 rounded-xl text-destructive hover:bg-destructive/10"
+                          className="h-7 w-7 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                           onClick={() => handleDeleteAgent(agent.id)}
+                          title="Eliminar agente"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -854,27 +861,28 @@ export const BoardroomHub: React.FC = () => {
                     </div>
                   </CardHeader>
 
-                  <CardContent className="pb-3 relative z-10 space-y-3">
+                  <CardContent className="pb-3 space-y-3">
                     <AgentPrompt text={agent.system_prompt} />
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-2 border-t border-border/40">
-                      <Badge variant="outline" className="text-[10px] font-normal rounded-full px-2.5 bg-background/40">
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-2.5 border-t border-border/60">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/40" />
                         {agent.department || 'General'}
-                      </Badge>
+                      </span>
                       <span className="flex items-center gap-1 truncate max-w-[140px]">
                         <Volume2 className="h-3 w-3 shrink-0" /> {agent.voice_id}
                       </span>
                     </div>
                   </CardContent>
 
-                  <CardFooter className="pt-0 relative z-10">
+                  <CardFooter className="pt-0">
                     <Button
                       size="sm"
-                      variant="secondary"
-                      className="w-full h-9 rounded-xl text-xs gap-1.5"
+                      variant="outline"
+                      className="w-full h-9 rounded-lg text-xs gap-1.5 hover:border-primary/40 hover:bg-primary/5"
                       onClick={() => setActiveChatAgent(agent)}
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
-                      Chatear 1 a 1 con {agent.name}
+                      Chatear 1 a 1
                     </Button>
                   </CardFooter>
                 </Card>
@@ -1179,10 +1187,10 @@ export const BoardroomHub: React.FC = () => {
                     {meetings
                       .filter((m) => m.status === 'active')
                       .map((m) => (
-                        <div key={m.id} className="rounded-2xl border border-emerald-500/40 bg-emerald-500/5 p-3 text-xs space-y-1.5">
+                        <div key={m.id} className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium truncate">{m.title}</span>
-                            <Badge variant="default" className="text-[10px] rounded-full bg-emerald-600">
+                            <Badge variant="outline" className="text-[10px] rounded-md border-primary/30 text-primary">
                               Activa
                             </Badge>
                           </div>
@@ -1219,7 +1227,7 @@ export const BoardroomHub: React.FC = () => {
                 ) : (
                   <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
                     {actas.map((a) => (
-                      <div key={a.id} className="rounded-2xl border border-border/40 bg-background/40 p-3 text-xs space-y-1.5">
+                      <div key={a.id} className="rounded-lg border border-border/70 bg-background/40 p-3 text-xs space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium truncate" title={a.title}>{a.title}</span>
                           <Badge
@@ -1286,7 +1294,7 @@ export const BoardroomHub: React.FC = () => {
                   <a
                     key={doc.id}
                     href="/documents"
-                    className="flex items-center justify-between gap-2 rounded-2xl border border-border/40 bg-background/40 p-2.5 text-xs hover:bg-muted/50 transition"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/40 p-2.5 text-xs hover:bg-muted/40 transition"
                   >
                     <div className="min-w-0 flex-1">
                       <p className="font-medium truncate">{doc.filename}</p>
@@ -1511,7 +1519,7 @@ export const BoardroomHub: React.FC = () => {
                   }`}
                 >
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                    <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
                     Reunión de trabajo
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -1568,8 +1576,8 @@ export const BoardroomHub: React.FC = () => {
                           }
                           className={`w-full flex items-center gap-2.5 p-2 rounded-lg text-left transition border ${
                             checked
-                              ? 'bg-emerald-500/10 border-emerald-500/40'
-                              : 'border-transparent hover:bg-muted/60'
+                              ? 'bg-primary/5 border-primary/30'
+                              : 'border-transparent hover:bg-muted/50'
                           }`}
                         >
                           <div
@@ -1582,7 +1590,7 @@ export const BoardroomHub: React.FC = () => {
                             <div className="flex items-center gap-1 text-xs font-medium truncate">
                               <span>{agent.name}</span>
                               {agent.is_moderator && (
-                                <Crown className="h-3 w-3 text-indigo-400 shrink-0" />
+                                <Crown className="h-3 w-3 text-primary shrink-0" />
                               )}
                             </div>
                             <p className="text-[10px] text-muted-foreground truncate">
@@ -1590,9 +1598,9 @@ export const BoardroomHub: React.FC = () => {
                             </p>
                           </div>
                           <span
-                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
+                            className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${
                               checked
-                                ? 'bg-emerald-500/20 text-emerald-500'
+                                ? 'bg-primary/10 text-primary'
                                 : 'bg-muted text-muted-foreground'
                             }`}
                           >
@@ -1627,7 +1635,7 @@ export const BoardroomHub: React.FC = () => {
                 !meetingTitle.trim() ||
                 (meetingScope === 'selected' && selectedMeetingAgentIds.length === 0)
               }
-              className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="kb-cta-primary gap-1.5"
             >
               <Video className="h-4 w-4" /> Entrar a la Sala
             </Button>
