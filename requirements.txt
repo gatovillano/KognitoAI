@@ -112,7 +112,7 @@ WeasyPrint>=59.0
 fpdf2
 psutil
 pydub
-audioop-lts>=0.2  # audioop was removed from the stdlib in Python 3.13+; pydub needs it
+audioop-lts>=0.2; python_version >= "3.13"  # audioop was removed from the stdlib in Python 3.13+; pydub needs it
 playwright
 protego
 ddgs
