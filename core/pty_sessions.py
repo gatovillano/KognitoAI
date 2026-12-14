@@ -196,18 +196,34 @@ async def _reader_loop(session_id: str) -> None:
             except Exception:
                 logger.exception("Error enviando output a conexiones 'terminal'")
 
+    except OSError as e:
+        # EIO (Errno 5) al leer el master cuando el slave se cierra es el
+        # EOF normal de un PTY en Linux al terminar el proceso hijo: no es
+        # un error, es el fin de la sesión.
+        import errno as _errno
+
+        if e.errno == _errno.EIO:
+            logger.debug("Reader loop PTY %s: EOF (EIO, slave cerrado)", session_id)
+        else:
+            logger.exception("Error en reader loop PTY")
     except Exception:
         logger.exception("Error en reader loop PTY")
 
     finally:
-        # Intentar obtener returncode
-        try:
-            returncode = session["proc"].wait(timeout=0.1)
-        except Exception:
+        # Intentar obtener returncode sin bloquear el event loop.
+        def _wait_proc():
             try:
-                session["proc"].wait(timeout=1)
+                return session["proc"].wait(timeout=0.1)
             except Exception:
-                returncode = None
+                try:
+                    return session["proc"].wait(timeout=1)
+                except Exception:
+                    return None
+
+        try:
+            returncode = await loop.run_in_executor(None, _wait_proc)
+        except Exception:
+            returncode = None
 
         try:
             tool_end_msg: Dict[str, Any] = {
