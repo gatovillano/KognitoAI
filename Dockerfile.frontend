@@ -27,6 +27,10 @@ COPY . .
 # Esto le dice a Next.js cuál es la URL de tu backend.
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+# BUILD-TIME: Next.js inlinea NEXT_PUBLIC_* al construir. Cambiarlo en
+# runtime (VPS) no tiene efecto sin rebuild de la imagen frontend.
+ARG NEXT_PUBLIC_MVP_HIDDEN_MODULES=
+ENV NEXT_PUBLIC_MVP_HIDDEN_MODULES=${NEXT_PUBLIC_MVP_HIDDEN_MODULES}
 
 RUN npm run build
 

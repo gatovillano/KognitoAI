@@ -57,6 +57,12 @@ services:
     environment:
       NODE_ENV: production
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://kognitoai.cloud}
+      # OJO: NEXT_PUBLIC_MVP_HIDDEN_MODULES es BUILD-TIME (se inlinea al
+      # construir la imagen en CI/GHCR). Esta entrada runtime NO surte
+      # efecto sobre una imagen ya construida: para ocultar módulos hay
+      # que reconstruir el frontend con ese build-arg. El backend sí es
+      # runtime vía MVP_DISABLED_MODULES en .env.prod (core).
+      NEXT_PUBLIC_MVP_HIDDEN_MODULES: ${NEXT_PUBLIC_MVP_HIDDEN_MODULES:-forms,galleries}
     depends_on:
       core:
         condition: service_healthy

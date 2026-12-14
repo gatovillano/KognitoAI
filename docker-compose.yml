@@ -97,6 +97,7 @@ services:
   #     dockerfile: Dockerfile.frontend
   #     args:
   #       NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-https://apibase.gatoslibres.art}"
+  #       NEXT_PUBLIC_MVP_HIDDEN_MODULES: "${NEXT_PUBLIC_MVP_HIDDEN_MODULES:-}"
   #   container_name: kognito_frontend
   #   restart: always
   #   environment:
