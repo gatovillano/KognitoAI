@@ -100,3 +100,10 @@ kogninotes-eink/
 cyberpunk-neon-cursors/
 docker/jitsi/
 mcp/zotero-mcp/
+
+# Produccion VPS: nunca commitear secretos ni overrides locales
+.env.prod
+.env.prod.*
+!.env.prod.example
+docker-compose.override.yml
+certs/
