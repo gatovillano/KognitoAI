@@ -15,8 +15,8 @@
 #   docker compose -f docker-compose.beta-local.yml --env-file .env.beta-local exec core alembic upgrade head
 #
 # Túnel Cloudflare público debe apuntar solo a:
-#   - Frontend/Landing: http://127.0.0.1:3005
-#   - Backend API:      http://127.0.0.1:8890
+#   - Frontend/Landing (kognitoai.cloud / app.kognitoai.cloud): http://127.0.0.1:3006
+#   - Backend API (api.kognitoai.cloud):                        http://127.0.0.1:8890
 # ==============================================================================
 
 name: kognito-beta-local
@@ -29,7 +29,7 @@ x-logging: &beta-logging
 
 services:
   # ----------------------------------------------------------------------------
-  # 1. Frontend Next.js + Landing /beta + /api/contacto (aislado en :3005)
+  # 1. Frontend Next.js + Landing /beta + /api/contacto (aislado en :3006)
   # ----------------------------------------------------------------------------
   frontend:
     build:
@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     ports:
-      - "127.0.0.1:${BETA_FRONTEND_PORT:-3005}:3000"
+      - "127.0.0.1:${BETA_FRONTEND_PORT:-3006}:3000"
     environment:
       NODE_ENV: production
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL requerida}
