@@ -120,7 +120,10 @@ def resolve_beta_model(
 
     requested = normalize_beta_model_id(requested_model)
     if requested in BETA_MODEL_ALIASES:
-        if configured:
+        # Borde: configurado alias ("default"/"kognito-agent", ya
+        # normalizado) no es un modelo real -> fail-closed, nunca
+        # servir el alias literal upstream.
+        if configured and configured not in BETA_MODEL_ALIASES:
             return configured
         raise BetaModelNotConfigured("beta model not configured")
     return requested

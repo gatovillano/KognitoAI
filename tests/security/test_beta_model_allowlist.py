@@ -106,6 +106,19 @@ def test_resolve_default_alias_maps_to_configured_and_never_literal_default():
         resolve_beta_model("default", allowed_models=[], configured_model="")
 
 
+def test_resolve_alias_configured_is_fail_closed_never_literal():
+    # Configurado literalmente alias -> fail-closed, nunca upstream.
+    for cfg in ("default", "kognito-agent", " DEFAULT ", "Kognito-Agent"):
+        for req in ("default", "kognito-agent", "", None):
+            with pytest.raises(BetaModelNotConfigured):
+                resolve_beta_model(req, allowed_models=[], configured_model=cfg)
+    # Control intencional: pedido concreto se honra aunque el
+    # configurado sea alias (no hay fuga: nunca se devuelve el alias).
+    assert resolve_beta_model(
+        "gpt-4o", allowed_models=[], configured_model="default"
+    ) == "gpt-4o"
+
+
 def test_resolve_honors_requested_model_without_allowlist():
     # Decisión CEO 2026-12-15: sin lista blanca en beta, el modelo
     # pedido se honra (normalizado) aunque difiera del global.
