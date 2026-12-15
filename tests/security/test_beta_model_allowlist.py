@@ -74,6 +74,36 @@ def test_resolve_allows_alias_and_empty_request():
         )
         == "gemini-2.0-flash"
     )
+    assert (
+        resolve_beta_model(
+            None,
+            allowed_models=["gemini-2.0-flash"],
+            configured_model="gemini-2.0-flash",
+        )
+        == "gemini-2.0-flash"
+    )
+
+
+def test_resolve_default_alias_maps_to_configured_and_never_literal_default():
+    resolved = resolve_beta_model(
+        "default",
+        allowed_models=["meta/muse-ember-1.1:free"],
+        configured_model="meta/muse-ember-1.1:free",
+    )
+    assert resolved == "meta/muse-ember-1.1:free"
+    assert resolved != "default"
+
+    assert (
+        resolve_beta_model(
+            " DEFAULT ",
+            allowed_models=["meta/muse-ember-1.1:free"],
+            configured_model="meta/muse-ember-1.1:free",
+        )
+        == "meta/muse-ember-1.1:free"
+    )
+
+    with pytest.raises(BetaModelNotConfigured):
+        resolve_beta_model("default", allowed_models=[], configured_model="")
 
 
 def test_resolve_honors_requested_model_without_allowlist():

@@ -17,6 +17,7 @@ import os
 from typing import Optional, Tuple
 
 BETA_MODEL_ALIAS = "kognito-agent"
+BETA_MODEL_ALIASES = frozenset({BETA_MODEL_ALIAS, "default", ""})
 
 
 class BetaModelNotConfigured(Exception):
@@ -118,8 +119,8 @@ def resolve_beta_model(
         configured = get_configured_beta_model()
 
     requested = normalize_beta_model_id(requested_model)
-    if requested and requested != BETA_MODEL_ALIAS:
-        return requested
-    if configured:
-        return configured
-    raise BetaModelNotConfigured("beta model not configured")
+    if requested in BETA_MODEL_ALIASES:
+        if configured:
+            return configured
+        raise BetaModelNotConfigured("beta model not configured")
+    return requested

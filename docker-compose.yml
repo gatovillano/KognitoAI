@@ -57,7 +57,7 @@ services:
       - neo4j_logs:/logs
       - ./docker/neo4j/docker-entrypoint.sh:/app/docker/neo4j/docker-entrypoint.sh
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}
       NEO4J_ACCEPT_LICENSE_AGREEMENT: "yes"
       NEO4J_dbms_default__database: "neo4j"
       NEO4J_dbms_allow__upgrade: "true"
@@ -140,11 +140,11 @@ services:
     volumes:
       - ./docker/neo4j/init_neo4j_indexes.cypher:/init_neo4j_indexes.cypher:ro
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}
     command: >
       bash -c "
         sleep 10 &&
-        cypher-shell -u neo4j -p \"${NEO4J_PASSWORD}\" -f /init_neo4j_indexes.cypher || true
+        cypher-shell -u neo4j -p \"${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}\" -f /init_neo4j_indexes.cypher || true
       "
 
   # 7. Servicio TTS Kokoro (Local ONNX)
@@ -238,7 +238,7 @@ services:
       - PGPASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_DB=${POSTGRES_DB}
-      - NEO4J_PASSWORD=${NEO4J_PASSWORD}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:?NEO4J_PASSWORD requerida}
     volumes:
       - ./scripts/backup.sh:/backup.sh
       - backups_data:/backups  # Volumen nombrado (portable; exportar fuera del host si se requiere)
