@@ -2082,8 +2082,9 @@ class EmailAttachment(Base):
 # Import models defined in separate files at the bottom to ensure they are registered with SQLAlchemy
 # --- Al final del archivo, asegúrate de que todos los modelos estén definidos antes de exportar ---
 
-# Importar modelos adicionales para relaciones
-from core.api_key_model import ApiKey
+# ApiKey se registra importando core.api_key_model explicitamente
+# (api/public_api.py, core/api_key_service.py, scripts/seed_beta_qa.py).
+# No importar aqui: api_key_model -> database -> api_key_model es circular.
 
 
 class EpisodicMemory(Base):
