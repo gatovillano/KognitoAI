@@ -1707,6 +1707,18 @@ async def get_or_create_account_from_platform_id(
             # Crear nueva cuenta. Si es la primera cuenta real del sistema,
             # nace administradora (sin asistente de instalación).
             is_first = await is_first_real_account(db_session)
+            # Fail-closed (beta cerrada): sin registro abierto, una identidad
+            # de plataforma nunca crea cuentas; debe enlazarse a una cuenta
+            # creada con correo + invitación. La primera cuenta real es la
+            # única excepción (bootstrap administradora).
+            try:
+                from core.config import settings as _settings
+                _open_registration = bool(getattr(_settings, "allow_open_registration", False))
+            except Exception:
+                _open_registration = False
+            if not _open_registration and not is_first:
+                logger.warning("Alta por plataforma bloqueada: registro cerrado (fail-closed).")
+                return None
             new_account = Account(
                 name=first_name, username=username, is_admin=is_first
             )

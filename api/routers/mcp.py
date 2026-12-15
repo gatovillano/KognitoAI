@@ -10,6 +10,7 @@ from core.dependencies import get_db_session
 from core.database import Account, MCPServer
 from utils.security import get_current_active_account
 from core.mcp_manager import mcp_manager
+from core.config import settings
 
 try:
     from langchain_mcp_adapters.tools import load_mcp_tools
@@ -38,6 +39,21 @@ class MCPServerResponse(MCPServerBase):
     class Config:
         from_attributes = True
 
+def _stdio_server_blocked() -> bool:
+    """True si el stdio de usuarios no puede ejecutarse en el servidor."""
+    return not bool(getattr(settings, "allow_user_stdio_mcp", False))
+
+
+def _bridge_status_for(server) -> dict:
+    """Estado del puente local para un servidor stdio (sin ejecutar nada)."""
+    try:
+        from core.mcp_bridge import bridge_registry
+        connected = bridge_registry.is_connected(str(server.account_id))
+    except Exception:
+        connected = False
+    return {"bridge_connected": connected, "execution": "local_agent" if connected else "blocked_no_agent"}
+
+
 @router.get("", response_model=List[MCPServerResponse])
 async def list_mcp_servers(
     current_user: Account = Depends(get_current_active_account),
@@ -57,6 +73,8 @@ async def create_mcp_server(
     allowed = {"stdio", "sse", "http", "streamable", "streamable-http", "streamable_http"}
     if server_in.transport_type not in allowed:
         raise HTTPException(status_code=400, detail="Invalid transport_type. Must be stdio, sse or http/streamable-http.")
+    # Stdio se guarda solo como definición local: en beta/prod lo ejecuta el
+    # agente en la PC del usuario vía puente, nunca este servidor.
 
     new_server = MCPServer(
         account_id=current_user.id,
@@ -147,6 +165,14 @@ async def list_mcp_server_tools_by_id(
         raise HTTPException(status_code=404, detail="Server not found")
 
     sid = str(server.id)
+    if server.transport_type == "stdio" and _stdio_server_blocked():
+        try:
+            from core.mcp_bridge import bridge_list_tools
+            tool_defs = await bridge_list_tools(server)
+            tools = [{"name": t.get("name"), "description": t.get("description") or "", "server": server.name, "server_id": sid} for t in tool_defs]
+            return {"count": len(tools), "tools": tools, "server_id": sid, "server": server.name, "status": "connected", **_bridge_status_for(server)}
+        except Exception as exc:
+            return {"count": 0, "tools": [], "server_id": sid, "server": server.name, "status": "error", "error": str(exc), **_bridge_status_for(server)}
     try:
         if not mcp_manager.is_session_alive(sid):
             logger.info(f"Conectando servidor MCP {server.name} para listar herramientas...")
@@ -252,6 +278,15 @@ async def connect_mcp_server(
     if not server or server.account_id != current_user.id:
         raise HTTPException(status_code=404, detail="Server not found")
 
+    if server.transport_type == "stdio" and _stdio_server_blocked():
+        try:
+            from core.mcp_bridge import bridge_open
+            await bridge_open(server)
+            server.status = "connected"
+        except Exception:
+            server.status = "error"
+        await db.commit()
+        return {"status": server.status, **_bridge_status_for(server)}
     success = await mcp_manager.connect_server(server)
     if success:
         server.status = "connected"

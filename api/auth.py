@@ -17,12 +17,13 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, EmailStr
 import httpx
 
+from core.api_key_service import ensure_default_beta_api_key
 from core.config import settings
 from core.database import SessionLocal, Account, PlatformIdentity, VerificationCode, is_first_real_account
 from core.repositories.account_repository import AccountRepository
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from utils.security import get_password_hash, verify_password, create_access_token, get_current_account_id, oauth2_scheme
+from utils.security import get_password_hash, verify_password, create_access_token, get_current_account_id, get_current_active_account, oauth2_scheme
 from core.dependencies import get_db_session
 from utils.limiter import limiter
 from api.invitations import redeem_invitation, require_valid_invite_token
@@ -104,6 +105,8 @@ class TokenResponse(BaseModel):
 class RegisterResponse(TokenResponse):
     """Define la estructura de datos para la respuesta de registro, incluyendo un mensaje."""
     message: str
+    api_key: Optional[str] = None
+    beta_api_key_created: Optional[bool] = None
 
 class TelegramLoginRequest(BaseModel):
     """Define la estructura de datos para una solicitud de login de Telegram."""
@@ -164,10 +167,19 @@ async def register_user(request: Request, register_data: RegisterRequest, db: As
                 detail="Invitación inválida o expirada.",
             )
 
+    provisioned_api_key = await ensure_default_beta_api_key(db, new_account.id)
+
     await db.commit()
     await db.refresh(new_account)
     access_token = create_access_token(data={"sub": str(new_account.id)})
-    return RegisterResponse(access_token=access_token, message="¡Registro exitoso! Ya puedes iniciar sesión.")
+    resp_kwargs: Dict[str, Any] = {
+        "access_token": access_token,
+        "message": "¡Registro exitoso! Ya puedes iniciar sesión.",
+    }
+    if provisioned_api_key is not None:
+        resp_kwargs["api_key"] = provisioned_api_key
+        resp_kwargs["beta_api_key_created"] = True
+    return RegisterResponse(**resp_kwargs)
 
 @router.post(
     "/auth/login",
@@ -265,27 +277,99 @@ async def handle_telegram_login(request: Request, login_data: TelegramLoginReque
     logger.warning("--- /api/auth/telegram/callback endpoint has been hit! ---")
     if not settings.telegram_bot_token: raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Autenticación de Telegram no configurada.")
 
-    logger.warning(f"Incoming Telegram login data: {login_data}")
+    logger.info("Telegram login callback recibido (telegram_id=%s)", login_data.id)
     data_dict = login_data.dict(exclude={'hash'})
     data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(data_dict.items()) if v is not None)
     secret_key = hashlib.sha256(settings.telegram_bot_token.encode()).digest()
     calculated_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
-    logger.warning(f"Calculated hash: {calculated_hash}, Provided hash: {login_data.hash}")
 
     if not verify_telegram_hash(login_data, settings.telegram_bot_token): raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hash de Telegram inválido.")
     if time.time() - login_data.auth_date > 300: raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Datos de autenticación expirados.")
 
     repo = AccountRepository(db)
-    account, _ = await repo.get_or_create_account_from_platform_id(
-        platform='telegram',
-        platform_user_id=str(login_data.id),
-        first_name=login_data.first_name,
-        last_name=login_data.last_name,
-        username=login_data.username
-    )
+    account = await repo.get_account_by_telegram_id(login_data.id)
+    if account is None:
+        # Beta cerrada (fail-closed): Telegram nunca crea cuentas. La cuenta
+        # se crea solo con correo + invitación; Telegram se enlaza después
+        # desde Configuración > Seguridad. Solo con registro abierto
+        # (desarrollo local) se mantiene el alta automática histórica.
+        if not settings.allow_open_registration:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Primero crea tu cuenta con correo electrónico e invitación, luego enlaza Telegram desde Configuración > Seguridad.",
+            )
+        account, _ = await repo.get_or_create_account_from_platform_id(
+            platform='telegram',
+            platform_user_id=str(login_data.id),
+            first_name=login_data.first_name,
+            last_name=login_data.last_name,
+            username=login_data.username
+        )
 
     access_token = create_access_token(data={"sub": str(account.id)})
     return TokenResponse(access_token=access_token)
+
+class TelegramLinkStatusResponse(BaseModel):
+    """Estado del enlace de Telegram de la cuenta autenticada."""
+    linked: bool
+    telegram_id: Optional[str] = None
+
+
+@router.get("/auth/telegram/status", response_model=TelegramLinkStatusResponse, summary="Estado del enlace de Telegram")
+async def telegram_link_status(
+    current_account: Account = Depends(get_current_active_account),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Indica si la cuenta actual ya tiene Telegram enlazado."""
+    stmt = select(PlatformIdentity).where(
+        PlatformIdentity.platform == 'telegram',
+        PlatformIdentity.account_id == current_account.id,
+    )
+    identity = (await db.execute(stmt)).scalars().first()
+    if identity:
+        return TelegramLinkStatusResponse(linked=True, telegram_id=str(identity.platform_user_id))
+    return TelegramLinkStatusResponse(linked=False)
+
+
+@router.post("/auth/telegram/link", response_model=TelegramLinkStatusResponse, summary="Enlazar Telegram a la cuenta actual")
+@limiter.limit("5/minute")
+async def link_telegram(
+    request: Request,
+    login_data: TelegramLoginRequest,
+    current_account: Account = Depends(get_current_active_account),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Enlaza el Telegram verificado (Login Widget) a la cuenta con sesión.
+
+    Requiere sesión iniciada: un Telegram sin cuenta no se enlaza a nada y
+    un Telegram ya enlazado a otra cuenta responde 409. Reenlazar el mismo
+    Telegram a la misma cuenta es idempotente.
+    """
+    if not settings.telegram_bot_token:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Autenticación de Telegram no configurada.")
+    if not verify_telegram_hash(login_data, settings.telegram_bot_token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hash de Telegram inválido.")
+    if time.time() - login_data.auth_date > 300:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Datos de autenticación expirados. Vuelve a intentarlo.")
+
+    stmt = select(PlatformIdentity).where(
+        PlatformIdentity.platform == 'telegram',
+        PlatformIdentity.platform_user_id == str(login_data.id),
+    )
+    identity = (await db.execute(stmt)).scalars().first()
+    if identity:
+        if str(identity.account_id) != str(current_account.id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Este Telegram ya está enlazado a otra cuenta.")
+        return TelegramLinkStatusResponse(linked=True, telegram_id=str(identity.platform_user_id))
+
+    db.add(PlatformIdentity(
+        account_id=current_account.id,
+        platform='telegram',
+        platform_user_id=str(login_data.id),
+    ))
+    await db.commit()
+    return TelegramLinkStatusResponse(linked=True, telegram_id=str(login_data.id))
+
 
 # --- Endpoints de Login con Código (Legado y Específico de Telegram) ---
 class AuthRequestCode(BaseModel):

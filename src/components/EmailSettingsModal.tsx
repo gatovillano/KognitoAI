@@ -20,7 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Plus, Trash2, Check, Sparkles, Mail, ShieldCheck, Server } from 'lucide-react';
+import { Plus, Trash2, Check, Sparkles, Mail, ShieldCheck, Server, KeyRound, ExternalLink, ChevronDown, ChevronUp } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { toast } from 'sonner';
 
@@ -87,6 +87,17 @@ export function EmailSettingsModal({ isOpen, onClose, onSaved }: SettingsProps) 
   const [autonomousAuthorizedAt, setAutonomousAuthorizedAt] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [showAppPassGuide, setShowAppPassGuide] = useState(false);
+
+  const applyGmailImapPreset = () => {
+    setImapServer('imap.gmail.com');
+    setImapPort(993);
+    setImapSsl(true);
+    setSmtpServer('smtp.gmail.com');
+    setSmtpPort(465);
+    setSmtpSsl(true);
+    toast.success('Servidores IMAP/SMTP de Gmail completados. Ingresa tu correo y tu Contraseña de aplicación.');
+  };
 
   const populateForm = (cfg: EmailAccountConfig) => {
     setEditingId(cfg.id);
@@ -426,7 +437,81 @@ export function EmailSettingsModal({ isOpen, onClose, onSaved }: SettingsProps) 
                   </div>
 
                   {provider === 'custom' ? (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="space-y-4">
+                      {/* Guía rápida para Gmail con Contraseña de aplicación */}
+                      <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setShowAppPassGuide(prev => !prev)}
+                            className="flex items-center gap-2 text-xs font-semibold text-foreground hover:text-primary transition-colors text-left"
+                          >
+                            <KeyRound className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                            <span>¿Usas Gmail? Cómo sacar tu Contraseña de aplicación</span>
+                            {showAppPassGuide ? (
+                              <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                            )}
+                          </button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={applyGmailImapPreset}
+                            className="h-7 px-2.5 text-[11px] rounded-lg"
+                          >
+                            Autocompletar servidores Gmail
+                          </Button>
+                        </div>
+
+                        {showAppPassGuide && (
+                          <div className="space-y-2 pt-2 border-t border-amber-500/15 text-[11px] text-muted-foreground leading-relaxed">
+                            <p>
+                              Google no permite usar tu contraseña normal en clientes IMAP/SMTP. Debes generar una <strong>Contraseña de aplicación</strong> de 16 caracteres:
+                            </p>
+                            <ol className="list-decimal pl-4 space-y-1">
+                              <li>
+                                Asegúrate de tener activada la <strong>Verificación en 2 pasos</strong> en{' '}
+                                <a
+                                  href="https://myaccount.google.com/security"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-primary underline underline-offset-2 inline-flex items-center gap-0.5"
+                                >
+                                  Seguridad de Google
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                                .
+                              </li>
+                              <li>
+                                Ingresa directamente a{' '}
+                                <a
+                                  href="https://myaccount.google.com/apppasswords"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-primary underline underline-offset-2 inline-flex items-center gap-0.5 font-medium"
+                                >
+                                  Contraseñas de aplicaciones
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                                .
+                              </li>
+                              <li>
+                                Escribe un nombre (por ejemplo, <code className="px-1 py-0.5 rounded bg-muted text-foreground">KognitoAI</code>) y haz clic en <strong>Crear</strong>.
+                              </li>
+                              <li>
+                                Copia la clave de 16 letras que aparece y pégala en <strong>Contraseña / App Password</strong> tanto en <strong>IMAP</strong> como en <strong>SMTP</strong> (usa tu correo <code className="px-1 py-0.5 rounded bg-muted text-foreground">@gmail.com</code> en Usuario).
+                              </li>
+                            </ol>
+                            <p className="text-[10px] text-muted-foreground/80">
+                              Servidores Gmail: IMAP <code className="px-1 rounded bg-muted text-foreground">imap.gmail.com:993</code> (SSL) · SMTP <code className="px-1 rounded bg-muted text-foreground">smtp.gmail.com:465</code> (SSL).
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       {/* IMAP */}
                       <div className="space-y-2.5 p-3.5 rounded-xl border border-border/40 bg-background/60">
                         <p className="text-xs font-semibold text-foreground">Entrada (IMAP)</p>
@@ -479,6 +564,7 @@ export function EmailSettingsModal({ isOpen, onClose, onSaved }: SettingsProps) 
                           <Label htmlFor="smtp_pass" className="text-[11px]">Contraseña / App Password</Label>
                           <Input id="smtp_pass" type="password" value={smtpPass} onChange={e => setSmtpPass(e.target.value)} placeholder="••••••••••••" className="h-8 text-xs rounded-lg" />
                         </div>
+                      </div>
                       </div>
                     </div>
                   ) : (

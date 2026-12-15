@@ -1,20 +1,29 @@
 # core/beta_gateway_config.py
 """Configuración runtime del gateway público beta (Candados 3 y 5).
 
-Dos fuentes, en orden de precedencia:
-1. Base de datos (SystemSettings + secreto cifrado del sistema): editable
-   desde la cuenta administradora en el frontend, sin reiniciar.
-2. Variables de entorno (.env / Docker Secrets): BETA_KILOCODE_API_KEY,
-   BETA_LLM_MODEL, BETA_ALLOWED_MODELS, BETA_DAILY_QUOTA_DEFAULT.
-3. Cuenta administradora activa en Kilo Code: su llm_model y su secreto
-   KILOCODE_API_KEY (mismo origen que la app interna). Es el default de
-   la beta: Sebastián ya lo configuró en su cuenta.
+FUENTE ÚNICA (unificación CEO 2026-12-15): el panel global del
+administrador (/admin/llm-settings -> SystemSettings
+`global_llm_settings` + secreto del sistema KILOCODE_API_KEY) es la
+única fuente de verdad del modelo por defecto y de la clave Kilo.
+El gateway público beta la lee directamente: ya no existe una segunda
+configuración separada que cargar a mano.
 
-Proveedor fijo: Kilo Code (modelos gratuitos). Fail-closed: si no hay
-clave Kilo efectiva, modelo beta o allowlist efectiva, el gateway
-responde 503. Nunca se usa la clave global de Google ni el modelo
-global del sistema como fallback. Este módulo nunca registra el valor
-de la clave: solo su presencia y una máscara con los últimos 4.
+Precedencia efectiva:
+1. Override beta explícito en DB (`beta_gateway_settings`): solo
+   cuota diaria y, si un admin lo fija, clave beta dedicada
+   BETA_KILOCODE_API_KEY. Su `llm_model`/`allowed_models` legacy se
+   ignoran (compatibilidad de lectura).
+2. Panel global del administrador (modelo + clave Kilo del sistema).
+3. Entorno (.env): BETA_KILOCODE_API_KEY / BETA_DAILY_QUOTA_DEFAULT
+   como respaldo de arranque. BETA_LLM_MODEL/BETA_ALLOWED_MODELS
+   legacy se ignoran.
+4. Cuenta administradora activa en Kilo (respaldo histórico).
+
+Sin lista blanca en beta (decisión CEO): `allowed_models` se conserva
+solo como campo de compatibilidad (= modelo por defecto) y nunca
+bloquea. Fail-closed solo si falta clave Kilo efectiva o no hay
+modelo (ni pedido ni global). Nunca se usa la clave global de Google
+ni se registra el valor de la clave: solo presencia y máscara.
 """
 
 import json
@@ -50,12 +59,10 @@ class BetaGatewayConfig:
 
     @property
     def is_configured(self) -> bool:
-        return bool(
-            self.has_api_key
-            and self.llm_model
-            and self.allowed_models
-            and self.llm_model in self.allowed_models
-        )
+        # Sin lista blanca en beta: basta clave Kilo efectiva + modelo
+        # por defecto (global del admin). El modelo pedido por el
+        # cliente se honra en resolve_beta_model aunque difiera.
+        return bool(self.has_api_key and self.llm_model)
 
     @property
     def missing(self) -> List[str]:
@@ -63,11 +70,7 @@ class BetaGatewayConfig:
         if not self.has_api_key:
             missing.append("BETA_KILOCODE_API_KEY")
         if not self.llm_model:
-            missing.append("BETA_LLM_MODEL")
-        if not self.allowed_models:
-            missing.append("BETA_ALLOWED_MODELS")
-        elif self.llm_model and self.llm_model not in self.allowed_models:
-            missing.append("BETA_LLM_MODEL fuera de BETA_ALLOWED_MODELS")
+            missing.append("GLOBAL_LLM_MODEL (panel admin /admin/llm-settings)")
         return missing
 
 
@@ -90,12 +93,11 @@ def _safe_int(value, default: int) -> int:
 
 
 def _env_raw() -> dict:
+    # BETA_LLM_MODEL / BETA_ALLOWED_MODELS legacy: se ignoran a propósito
+    # (fuente única = panel global). Solo cuota y clave dedicada por env.
     return {
-        "llm_model": normalize_beta_model_id(
-            getattr(settings, "beta_llm_model", None) or os.getenv("BETA_LLM_MODEL")
-        ),
-        "allowed_models_raw": getattr(settings, "beta_allowed_models", None)
-        or os.getenv("BETA_ALLOWED_MODELS"),
+        "llm_model": "",
+        "allowed_models_raw": None,
         "daily_quota_default": _safe_int(
             getattr(settings, "beta_daily_quota_default", None)
             or os.getenv("BETA_DAILY_QUOTA_DEFAULT"),
@@ -174,39 +176,80 @@ async def _read_admin_kilo(db) -> Tuple[str, Optional[str]]:
     return "", None
 
 
-async def load_beta_gateway_config(db=None) -> BetaGatewayConfig:
-    """Carga la configuración efectiva: DB (admin) > entorno (.env).
+async def _read_global_panel(db) -> Tuple[str, Optional[str]]:
+    """(modelo, clave Kilo) del panel global del administrador.
 
-    La clave dedicada se toma del entorno/Docker Secret si existe; si no,
-    del almacén cifrado de secretos del sistema (cargada por un admin).
-    Nunca cae a la clave global.
+    Lee SystemSettings `global_llm_settings` (llm_provider/llm_model)
+    y el secreto del sistema KILOCODE_API_KEY. Es la fuente única que
+    Sebastián configura en /admin/llm-settings. Nunca la clave Google.
+    """
+    if db is None:
+        return "", None
+    try:
+        from sqlalchemy import select
+
+        from core.database import SystemSettings
+        from core.llm_manager import SYSTEM_ACCOUNT_ID
+        from core.repositories.secret_repository import SecretRepository
+
+        result = await db.execute(
+            select(SystemSettings).where(SystemSettings.key == "global_llm_settings")
+        )
+        row = result.scalar_one_or_none()
+        data = json.loads(row.value) if row and row.value else {}
+        if not isinstance(data, dict):
+            data = {}
+        provider = str(data.get("llm_provider") or "").strip().lower()
+        model = str(data.get("llm_model") or "").strip()
+        # Solo Kilo sirve al gateway beta; otro proveedor global no se
+        # usa como fallback silencioso (fail-closed -> 503).
+        if provider and provider != "kilocode" and not model.lower().startswith("kilocode/"):
+            return "", None
+        key = await SecretRepository(db).get_decrypted_secret(
+            SYSTEM_ACCOUNT_ID, "KILOCODE_API_KEY"
+        )
+        return normalize_beta_model_id(model), (key.strip() if key and key.strip() else None)
+    except Exception as e:
+        logger.warning("No se pudo leer el panel global para el gateway beta: %s", e)
+        return "", None
+
+
+async def load_beta_gateway_config(db=None) -> BetaGatewayConfig:
+    """Config efectiva con fuente única = panel global del admin.
+
+    Modelo por defecto: panel global (`global_llm_settings`) >
+    cuenta admin Kilo (respaldo). El `llm_model` legacy de
+    `beta_gateway_settings` se ignora. Clave: BETA_KILOCODE_API_KEY
+    dedicada (env o almacén del sistema) > KILOCODE_API_KEY del panel
+    global > clave Kilo de la cuenta admin. Cuota: override beta en
+    DB > entorno > default 100. Nunca la clave global de Google.
     """
     env = _env_raw()
     db_data = await _read_db_settings(db)
+    panel_model, panel_key = await _read_global_panel(db)
     admin_model, admin_key = await _read_admin_kilo(db)
 
-    llm_model = env["llm_model"] or admin_model
-    allowed_raw = env["allowed_models_raw"]
+    llm_model = panel_model or admin_model
     quota = env["daily_quota_default"]
-    if env["llm_model"] or allowed_raw or env["api_key"]:
-        source = "environment"
+    if panel_model or panel_key:
+        source = "global_panel"
     elif admin_model or admin_key:
         source = "admin_account"
+    elif env["api_key"]:
+        source = "environment"
     else:
         source = "none"
 
     if db_data:
-        db_model = normalize_beta_model_id(db_data.get("llm_model"))
-        if db_model:
-            llm_model = db_model
-        if db_data.get("allowed_models"):
-            allowed_raw = db_data.get("allowed_models")
+        # Override beta: solo cuota (y clave dedicada vía almacén).
+        # llm_model/allowed_models legacy se ignoran deliberadamente.
         if db_data.get("daily_quota_default") is not None:
             quota = _safe_int(db_data.get("daily_quota_default"), quota)
-        source = "database"
+            source = "database"
 
-    allowed = parse_beta_allowed_models(allowed_raw) or parse_beta_allowed_models(llm_model)
-    api_key = env["api_key"] or await _read_db_api_key(db) or admin_key
+    # Compatibilidad: allowed_models = solo el modelo por defecto.
+    allowed = parse_beta_allowed_models(llm_model)
+    api_key = env["api_key"] or await _read_db_api_key(db) or panel_key or admin_key
 
     return BetaGatewayConfig(
         llm_model=llm_model,
@@ -238,21 +281,17 @@ async def refresh_beta_gateway_config(db=None) -> BetaGatewayConfig:
 
 
 def validate_beta_gateway_payload(llm_model, allowed_models_raw, daily_quota_default):
-    """Valida y normaliza el payload de actualización (admin).
+    """Valida el payload admin del gateway beta (sin lista blanca).
 
-    Devuelve (modelo, allowlist_tuple, cuota). Lanza ValueError con un
-    mensaje seguro (sin secretos) si la configuración es inválida.
+    `allowed_models_raw` se acepta por compatibilidad y se ignora:
+    en beta no hay lista blanca (decisión CEO 2026-12-15). Devuelve
+    (modelo, (modelo,), cuota). Si no viene modelo, se conserva el
+    actual (la fuente única es el panel global).
     """
     model = normalize_beta_model_id(llm_model)
-    if not model:
-        raise ValueError("El modelo beta (BETA_LLM_MODEL) es obligatorio.")
-    if len(model) > 128 or any(c.isspace() for c in model):
+    if model and (len(model) > 128 or any(c.isspace() for c in model)):
         raise ValueError("El modelo beta tiene un formato inválido.")
-    allowed = parse_beta_allowed_models(allowed_models_raw) or (model,)
-    if model not in allowed:
-        raise ValueError(
-            "El modelo beta debe estar incluido en la allowlist (BETA_ALLOWED_MODELS)."
-        )
+    allowed = (model,) if model else ()
     quota = _safe_int(daily_quota_default, -1)
     if quota < 1:
         raise ValueError(f"La cuota diaria debe estar entre 1 y {MAX_BETA_DAILY_QUOTA}.")

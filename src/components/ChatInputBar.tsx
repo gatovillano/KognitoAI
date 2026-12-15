@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { ArrowUp, X, Paperclip, Loader2, Mic, Square, BookMarked, FlaskConical, Plus, RotateCw } from 'lucide-react';
 import { MoreActionsMenu } from './MoreActionsMenu';
 import ContextSelectorDialog from './ContextSelectorDialog';
-import { LLMSelectorMenu } from './LLMSelectorMenu';
+import { LLMSelectorMenu, CHAT_MODEL_SELECTOR_CHANGE_EVENT, getShowChatModelSelector } from './LLMSelectorMenu';
 import { AgentEngineSelector } from './AgentEngineSelector';
 import { useAuth } from '@/contexts/AuthContext';
 import { SelectedContextItem } from '@/types/context';
@@ -128,7 +128,21 @@ const ChatInputBarComponent: React.FC<ChatInputBarProps> = ({
   onContextSelected = () => {},
   onSendAnthropologicalResearch,
 }) => {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const [showChatModelSelector, setShowChatModelSelectorState] = useState<boolean>(false);
+
+  useEffect(() => {
+    const syncPreference = () => {
+      if (user?.is_admin) {
+        setShowChatModelSelectorState(true);
+      } else {
+        setShowChatModelSelectorState(getShowChatModelSelector(user?.id));
+      }
+    };
+    syncPreference();
+    window.addEventListener(CHAT_MODEL_SELECTOR_CHANGE_EVENT, syncPreference);
+    return () => window.removeEventListener(CHAT_MODEL_SELECTOR_CHANGE_EVENT, syncPreference);
+  }, [user?.id, user?.is_admin]);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
   const autocompleteAbortRef = useRef<AbortController | null>(null);
   const autocompleteTimerRef = useRef<number | null>(null);
@@ -869,8 +883,8 @@ const ChatInputBarComponent: React.FC<ChatInputBarProps> = ({
                 >
                   <FlaskConical className="h-4 w-4" />
                 </Button>
-                <AgentEngineSelector />
-                <LLMSelectorMenu />
+                {user?.is_admin && <AgentEngineSelector />}
+                {showChatModelSelector && <LLMSelectorMenu />}
               </div>
               <div className="flex items-center gap-1">
                 <Button

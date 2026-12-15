@@ -1,9 +1,9 @@
-"""Contratos de seguridad para el candado 5 (allowlist T3 del gateway beta).
+"""Contratos del gateway beta tras unificación (fuente única, sin lista blanca).
 
-Sin base de datos ni red: ejercita el resolver puro de allowlist y el
-orden de validación del endpoint (allowlist antes que cuota y LLM).
-Si alguien reintroduce el eco del modelo del cliente o un fallback al
-modelo global, estos tests fallan.
+Sin base de datos ni red: ejercita el resolver (sin lista blanca en
+beta: se honra el modelo pedido; alias/vacío -> global del admin) y el
+orden del endpoint (resolver antes que cuota y LLM). La fuente única
+es el panel global; nunca la clave global de Google.
 """
 
 import asyncio
@@ -76,40 +76,53 @@ def test_resolve_allows_alias_and_empty_request():
     )
 
 
-def test_resolve_rejects_non_allowlisted_model():
-    with pytest.raises(BetaModelNotAllowed):
+def test_resolve_honors_requested_model_without_allowlist():
+    # Decisión CEO 2026-12-15: sin lista blanca en beta, el modelo
+    # pedido se honra (normalizado) aunque difiera del global.
+    assert (
         resolve_beta_model(
             "gpt-4o",
             allowed_models=["gemini-2.0-flash"],
             configured_model="gemini-2.0-flash",
         )
+        == "gpt-4o"
+    )
 
 
-def test_resolve_rejects_other_allowlisted_but_not_configured_model():
-    # Estar en la lista no basta: el servido es siempre el configurado.
-    with pytest.raises(BetaModelNotAllowed):
+def test_resolve_honors_other_model_even_if_listed():
+    assert (
         resolve_beta_model(
             "gemini-2.5-flash",
             allowed_models=["gemini-2.0-flash", "gemini-2.5-flash"],
             configured_model="gemini-2.0-flash",
         )
+        == "gemini-2.5-flash"
+    )
 
 
-def test_resolve_fail_closed_without_allowlist():
-    with pytest.raises(BetaModelNotConfigured):
+def test_resolve_fail_closed_only_without_any_model():
+    # Sin lista blanca: con modelo pedido basta aunque no haya global.
+    assert (
         resolve_beta_model(
             "gemini-2.0-flash", allowed_models=[], configured_model="gemini-2.0-flash"
         )
-    with pytest.raises(BetaModelNotConfigured):
+        == "gemini-2.0-flash"
+    )
+    assert (
         resolve_beta_model(
             "gemini-2.0-flash",
             allowed_models=["gemini-2.5-flash"],
             configured_model="gemini-2.0-flash",
         )
+        == "gemini-2.0-flash"
+    )
+    # Fail-closed solo si no hay pedido ni configurado.
     with pytest.raises(BetaModelNotConfigured):
         resolve_beta_model(
-            "gemini-2.0-flash", allowed_models=["gemini-2.0-flash"], configured_model=""
+            "kognito-agent", allowed_models=["gemini-2.0-flash"], configured_model=""
         )
+    with pytest.raises(BetaModelNotConfigured):
+        resolve_beta_model("", allowed_models=[], configured_model="")
 
 
 def test_effective_allowlist_defaults_to_configured_beta_model(monkeypatch):
@@ -125,7 +138,7 @@ def test_effective_allowlist_empty_when_no_beta_model(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 3. Endpoint: la allowlist se valida ANTES de cuota y de construir el LLM
+# 3. Endpoint: el modelo se resuelve ANTES de cuota y de construir el LLM
 # ---------------------------------------------------------------------------
 def _request(model: str):
     return public_api_module.ChatCompletionRequest(
@@ -148,21 +161,21 @@ def _patch_cfg(cfg):
         public_api_module, "load_beta_gateway_config", AsyncMock(return_value=cfg)
     )
 
-def test_chat_completions_rejects_disallowed_model_before_quota_and_llm():
+def test_chat_completions_503_without_any_model_before_quota_and_llm():
     quota = AsyncMock()
     get_llm = AsyncMock(side_effect=AssertionError("get_beta_llm_for_admin no debió llamarse"))
     with patch.object(public_api_module, "_consume_daily_quota", quota), patch.object(
         public_api_module, "get_beta_llm_for_admin", get_llm
-    ), _patch_cfg(_fake_beta_cfg()), patch.object(
+    ), _patch_cfg(_fake_beta_cfg(model="", allowed=())), patch.object(
         public_api_module,
         "resolve_beta_model",
-        side_effect=BetaModelNotAllowed("gpt-4o"),
+        side_effect=BetaModelNotConfigured("beta model not configured"),
     ):
         with pytest.raises(HTTPException) as exc:
             asyncio.run(
-                public_api_module.chat_completions(_request("gpt-4o"), _beta_key(), MagicMock())
+                public_api_module.chat_completions(_request("kognito-agent"), _beta_key(), MagicMock())
             )
-    assert exc.value.status_code == 400
+    assert exc.value.status_code == 503
     quota.assert_not_awaited()
     get_llm.assert_not_awaited()
 
@@ -189,7 +202,7 @@ def test_chat_completions_503_when_allowlist_not_configured():
 
 
 def test_chat_completions_allowed_model_consumes_quota_then_503_without_beta_key():
-    # Modelo aprobado + sin clave beta: consume cuota y responde 503
+    # Modelo resuelto + sin clave beta: consume cuota y responde 503
     # (Candado 3 intacto: nunca fallback a la clave global).
     quota = AsyncMock()
     with patch.object(public_api_module, "_consume_daily_quota", quota), patch.object(
@@ -227,9 +240,9 @@ def test_chat_completions_serves_configured_model_not_request_echo():
 
 
 # ---------------------------------------------------------------------------
-# 4. /v1/models: solo allowlist efectiva; sin lista -> 503
+# 4. /v1/models: modelo por defecto + alias; sin modelo -> 503
 # ---------------------------------------------------------------------------
-def test_list_models_only_allowlisted_plus_alias():
+def test_list_models_default_plus_alias():
     with patch.object(
         public_api_module, "get_beta_allowed_models", return_value=("gemini-2.0-flash",)
     ), _patch_cfg(_fake_beta_cfg()):
@@ -238,7 +251,7 @@ def test_list_models_only_allowlisted_plus_alias():
     assert ids == ["gemini-2.0-flash", "kognito-agent"]
 
 
-def test_list_models_503_without_allowlist():
+def test_list_models_503_without_default_model():
     with patch.object(public_api_module, "get_beta_allowed_models", return_value=()), _patch_cfg(
         _fake_beta_cfg(model="", allowed=())
     ):
@@ -248,15 +261,16 @@ def test_list_models_503_without_allowlist():
 
 
 # ---------------------------------------------------------------------------
-# 5. Fuente: sin eco del modelo del cliente ni fallback al modelo global
+# 5. Fuente: sin fallback a la clave global; resolver presente
 # ---------------------------------------------------------------------------
-def test_gateway_source_has_no_client_echo_or_global_fallback():
+def test_gateway_source_has_no_global_key_fallback():
     src = inspect.getsource(public_api_module)
     assert "or request.model" not in src
     assert "get_main_llm" not in src
     assert "get_fast_llm" not in src
     assert "resolve_beta_model" in src
     assert "BetaModelNotConfigured" in src
+    assert "Model not allowed for beta gateway" not in src
 
 
 def test_beta_llm_source_has_no_global_model_fallback():

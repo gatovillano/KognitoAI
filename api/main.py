@@ -32,6 +32,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from utils.limiter import limiter
 from core.utils.log_redaction import install_log_redaction
+from core.mvp_modules import is_mvp_module_disabled
 # Aplicar parches de estabilidad antes de cualquier otra cosa
 apply_patches()
 
@@ -317,6 +318,18 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
 
 from utils.audio_transcriber import StreamingTranscriber, get_whisper_model # Importar aquí
 
+@app.websocket("/api/mcp-bridge/ws")
+async def mcp_bridge_ws(websocket: WebSocket):
+    """Puente MCP local: el agente en la PC del usuario ejecuta stdio ahí.
+
+    El servidor nunca lanza el comando del usuario; solo reenvía mensajes
+    MCP tipados por esta conexión saliente autenticada con el JWT de la
+    cuenta. Ver core/mcp_bridge.py.
+    """
+    from core.mcp_bridge import handle_bridge_websocket
+    await handle_bridge_websocket(websocket)
+
+
 @app.websocket("/ws/audio/transcribe/{account_id}")
 async def websocket_transcribe(websocket: WebSocket, account_id: str):
     """Endpoint para manejar conexiones WebSocket de transcripción con autenticación."""
@@ -464,8 +477,9 @@ app.include_router(knowledge_graph_router, prefix="/api/knowledge-graph", tags=[
 app.include_router(graph_router, prefix="/api", tags=["graph"])
 app.include_router(search_router, prefix="/api", tags=["search"])
 app.include_router(galleries_router, prefix="/api/galleries", tags=["galleries"])
-app.include_router(gallery_selection_extension_router)
-if jitsi_meet_router is not None:
+if not is_mvp_module_disabled("extensions_runtime"):
+    app.include_router(gallery_selection_extension_router)
+if jitsi_meet_router is not None and not is_mvp_module_disabled("extensions_runtime"):
     app.include_router(jitsi_meet_router)
 # Módulo nativo de Correo (KogniMail): debe montarse antes de api.email (email_router)
 # para mantener precedencia en POST /api/email/send usado por EmailComposeModal.tsx
@@ -519,26 +533,30 @@ app.include_router(feedback_router)
 # Extensiones
 try:
     from extensions.fediverso.backend.router import router as fediverso_router
-    app.include_router(fediverso_router)
+    if not is_mvp_module_disabled("extensions_runtime"):
+        app.include_router(fediverso_router)
 except Exception as e:
     logger.warning(f"No se pudo cargar el router de fediverso: {e}")
 
 try:
     from extensions.kognito_chat.backend.router import router as kognito_chat_router
-    app.include_router(kognito_chat_router)
+    if not is_mvp_module_disabled("extensions_runtime"):
+        app.include_router(kognito_chat_router)
 except Exception as e:
     logger.warning(f"No se pudo cargar el router de kognito_chat: {e}")
 
 try:
     from extensions.growth.backend.router import router as growth_router
-    app.include_router(growth_router)
+    if not is_mvp_module_disabled("extensions_runtime"):
+        app.include_router(growth_router)
 except Exception as e:
     logger.warning(f"No se pudo cargar el router de growth: {e}")
 
 # Extension KogniBoard
 try:
     from extensions.kogniboard.backend.router import router as kogniboard_router
-    app.include_router(kogniboard_router)
+    if not is_mvp_module_disabled("extensions_runtime"):
+        app.include_router(kogniboard_router)
 except Exception as e:
     logger.warning(f"No se pudo cargar el router de kogniboard: {e}")
 

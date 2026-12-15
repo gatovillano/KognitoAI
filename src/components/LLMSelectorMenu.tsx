@@ -66,6 +66,26 @@ const MODELS_BY_PROVIDER: Record<string, string[]> = {
   inceptionlabs: [],
 };
 
+export const CHAT_MODEL_SELECTOR_CHANGE_EVENT = 'kognito:chat-model-selector-changed';
+const CHAT_MODEL_SELECTOR_STORAGE_PREFIX = 'kognito_show_chat_model_selector_';
+
+export function getShowChatModelSelector(userId?: string | number | null): boolean {
+  if (typeof window === 'undefined') return false;
+  const key = `${CHAT_MODEL_SELECTOR_STORAGE_PREFIX}${userId ?? 'default'}`;
+  return localStorage.getItem(key) === 'true';
+}
+
+export function setShowChatModelSelector(enabled: boolean, userId?: string | number | null): void {
+  if (typeof window === 'undefined') return;
+  const key = `${CHAT_MODEL_SELECTOR_STORAGE_PREFIX}${userId ?? 'default'}`;
+  localStorage.setItem(key, enabled ? 'true' : 'false');
+  window.dispatchEvent(
+    new CustomEvent(CHAT_MODEL_SELECTOR_CHANGE_EVENT, {
+      detail: { enabled, userId },
+    })
+  );
+}
+
 export const LLMSelectorMenu: React.FC = () => {
   const { settings, updateSettings } = useUserSettings();
   const [isOpen, setIsOpen] = useState(false);

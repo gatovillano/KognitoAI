@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import settings
 from core.dependencies import get_db_session
 from core.api_key_model import ApiKey
+from core.api_key_service import generate_api_key, hash_api_key
 from core.beta_model_allowlist import (
     BETA_MODEL_ALIAS,
     BetaModelNotAllowed,
@@ -110,21 +111,9 @@ class ChatCompletionResponse(BaseModel):
 
 # --- Helper Functions ---
 
-def generate_api_key() -> str:
-    """
-    Genera una API key compatible con OpenAI.
-    Formato: sk-kaito-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-    """
-    random_part = secrets.token_hex(24)
-    return f"sk-kaito-{random_part}"
-
-def hash_api_key(api_key: str) -> str:
-    """Hash de una API key para almacenamiento seguro"""
-    return hashlib.sha256(api_key.encode()).hexdigest()
-
 def verify_api_key(plain_key: str, hashed_key: str) -> bool:
     """Verifica una API key contra su hash"""
-    return hashlib.sha256(plain_key.encode()).hexdigest() == hashed_key
+    return hash_api_key(plain_key) == hashed_key
 
 # --- Endpoints for API Key management ---
 
@@ -394,21 +383,16 @@ async def chat_completions(
 ):
     """Gateway público beta (Candados 3 y 5): fail-closed, sin fallback.
 
-    Orden obligatorio: 0) allowlist T3 del modelo pedido, 1) cuota
-    diaria atómica, 2) proveedor beta, 3) invocación LLM. Si el modelo
-    no está aprobado, la cuota se excede o no hay proveedor beta, el
-    LLM nunca se construye ni se invoca.
+    Orden obligatorio: 0) resolver modelo (sin lista blanca en beta:
+    se honra el pedido; alias/vacío -> global del admin), 1) cuota
+    diaria atómica, 2) proveedor beta, 3) invocación LLM. Sin modelo
+    ni clave Kilo efectiva, la cuota se excede o no hay proveedor
+    beta, el LLM nunca se construye ni se invoca.
     """
-    # 0) Config efectiva + allowlist T3 (Candado 5) ANTES de cuota/LLM.
-    #    La config efectiva sale de DB(admin) > entorno > cuenta admin Kilo
-    #    (load_beta_gateway_config). Sin modelo/allowlist efectiva -> 503.
-    #    Modelo no permitido -> 400 sin consumir cuota ni tocar el proveedor.
+    # 0) Config efectiva (fuente única = panel global del admin) +
+    #    resolución de modelo ANTES de cuota/LLM. Sin modelo pedido ni
+    #    global configurado -> 503 sin consumir cuota.
     _beta_cfg = await load_beta_gateway_config(db)
-    if not _beta_cfg.llm_model or not _beta_cfg.allowed_models:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Beta model allowlist not configured",
-        )
     try:
         served_model = resolve_beta_model(
             request.model,
@@ -418,12 +402,7 @@ async def chat_completions(
     except BetaModelNotConfigured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Beta model allowlist not configured",
-        )
-    except BetaModelNotAllowed:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Model not allowed for beta gateway",
+            detail="Beta model not configured",
         )
 
     # 1) Cuota diaria ANTES de tocar el LLM (429 si excedida).
@@ -431,6 +410,10 @@ async def chat_completions(
 
     # 2) Proveedor beta Kilo (dedicado o cuenta administradora).
     #    Sin clave Kilo efectiva -> 503, nunca la clave global de Google.
+    try:
+        _beta_cfg.served_model = served_model
+    except Exception:
+        pass
     llm = await get_beta_llm_for_admin(db, config=_beta_cfg)
     if llm is None:
         raise HTTPException(
@@ -451,7 +434,7 @@ async def chat_completions(
             role = "human"
         langchain_messages.append((role, msg.content))
 
-    # served_model ya fue resuelto y aprobado por la allowlist T3 (paso 0).
+    # served_model ya fue resuelto en el paso 0 (sin lista blanca en beta).
 
     if request.stream:
         return StreamingResponse(
@@ -483,17 +466,18 @@ async def chat_completions(
 
 @router.get("/v1/models", summary="OpenAI-compatible Models List")
 async def list_models(beta_key: ApiKey = Depends(get_beta_api_key), db: AsyncSession = Depends(get_db_session)):
-    """Lista SOLO los modelos aprobados por la allowlist T3 (Candado 5).
+    """Lista el modelo por defecto (global del admin) + alias.
 
-    Sin allowlist efectiva responde 503 (fail-closed): nunca se listan
-    modelos globales ni preferencias del usuario.
+    Sin lista blanca en beta (decisión CEO 2026-12-15): cualquier
+    modelo pedido por /v1/chat/completions se honra vía Kilo; este
+    listado solo anuncia el default. Sin modelo global -> 503.
     """
     _beta_cfg = await load_beta_gateway_config(db)
     allowed = _beta_cfg.allowed_models or get_beta_allowed_models()
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Beta model allowlist not configured",
+            detail="Beta model not configured",
         )
     created = int(time.time())
     models = [

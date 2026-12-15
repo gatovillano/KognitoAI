@@ -234,10 +234,22 @@ class Config:
         # configurado. Ver core/beta_model_allowlist.py.
         self.beta_allowed_models: Optional[str] = os.getenv("BETA_ALLOWED_MODELS")
         self.beta_daily_quota_default: int = int(os.getenv("BETA_DAILY_QUOTA_DEFAULT", "100"))
+        self.beta_auto_provision_api_key: bool = os.getenv("BETA_AUTO_PROVISION_API_KEY", "false").lower() in ("true", "1", "t", "yes", "on")
         # Registro beta cerrada: sin ALLOW_OPEN_REGISTRATION=true, el alta
         # exige invitación single-use (ver api/invitations.py). Default
         # cerrado: prod debe declararlo explícito en .env.prod.
         self.allow_open_registration: bool = os.getenv("ALLOW_OPEN_REGISTRATION", "false").lower() in ("true", "1", "t", "yes", "on")
+        # MCP stdio en el servidor: fail-closed por defecto. Solo un despliegue
+        # local de confianza (Instancia 1 en la PC del propio usuario) puede
+        # ponerlo en true; en beta/prod queda false y el stdio se delega al
+        # puente local del usuario (ver core/mcp_bridge.py). Nunca heredar
+        # el entorno del backend hacia un proceso lanzado por un usuario.
+        self.allow_user_stdio_mcp: bool = os.getenv("ALLOW_USER_STDIO_MCP", "false").lower() in ("true", "1", "t", "yes", "on")
+        # Puente MCP local (WebSocket saliente desde la PC del usuario).
+        # Token dedicado y revocable por cuenta; si está vacío, el puente
+        # no acepta conexiones (fail-closed).
+        self.mcp_bridge_token: Optional[str] = get_secret("mcp_bridge_token", "MCP_BRIDGE_TOKEN")
+        self.mcp_bridge_timeout: int = int(os.getenv("MCP_BRIDGE_TIMEOUT", "150"))
         
         # ID del proyecto en Google Cloud (necesario para Vertex AI).
         self.google_project_id: Optional[str] = os.getenv("GOOGLE_PROJECT_ID")

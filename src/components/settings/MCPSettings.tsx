@@ -14,9 +14,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { toast } from 'sonner';
 import apiClient from '@/lib/api';
-import { Plus, Trash2, Plug, Unplug, Server, AlertCircle, Puzzle, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, Plug, Unplug, Server, AlertCircle, Puzzle, RefreshCw, Info, Terminal, Globe, FileJson, MonitorDown, Download, ShieldAlert } from 'lucide-react';
 
 interface MCPServer {
   id: string;
@@ -30,9 +37,84 @@ interface MCPServer {
   status: string;
 }
 
+
+/**
+ * Sección "Agente local en tu computadora" para la pestaña Servidores MCP.
+ *
+ * Honestidad de producto: hoy KognitoSync (Windows/Linux) es el cliente
+ * local oficial de escritorio/sincronización y NO es un puente MCP stdio.
+ * Un MCP stdio (mouse, terminal, navegador) se ejecuta donde vive el
+ * backend; en la beta eso es el servidor, no la PC del usuario. Por eso
+ * esta sección enlaza las descargas reales existentes y deja explícito
+ * que el puente MCP local (WebSocket autenticado + allowlist) es el
+ * siguiente paso de ingeniería, sin prometer ejecución local que aún
+ * no existe. No inventar URLs: solo /KognitoSync-Setup.exe y
+ * /kognito-sync-linux.zip, ya servidos desde public/ y enlazados en
+ * Configuración > Sincronizador.
+ */
+export const LocalAgentMcpSection = () => (
+  <Card className="border-primary/30 bg-primary/5">
+    <CardHeader>
+      <CardTitle className="flex items-center gap-2 text-base">
+        <MonitorDown className="h-5 w-5 text-primary" />
+        Agente local en tu computadora (para MCP que actúan sobre tu PC)
+      </CardTitle>
+      <CardDescription>
+        Si un servidor MCP debe controlar tu mouse, teclado, ventanas, terminal o navegador,
+        necesita ejecutarse en <strong>tu</strong> computadora, no en el servidor de Kognito.
+        Instala el cliente local oficial y déjalo conectado con tu cuenta.
+      </CardDescription>
+    </CardHeader>
+    <CardContent className="space-y-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="flex flex-col justify-between gap-3 rounded-xl border bg-card p-4">
+          <div className="space-y-1">
+            <h4 className="font-bold text-sm">Windows x64 — Instalador (.exe)</h4>
+            <p className="text-xs text-muted-foreground">
+              Asistente guiado con acceso directo y arranque automático opcional.
+              Ábrelo, inicia sesión con tu cuenta de Kognito y deja el agente corriendo en segundo plano.
+            </p>
+          </div>
+          <Button asChild className="w-full font-bold">
+            <a href="/KognitoSync-Setup.exe" download="KognitoSync-Setup.exe">
+              <Download className="h-4 w-4 mr-2" /> Descargar para Windows (.exe)
+            </a>
+          </Button>
+        </div>
+        <div className="flex flex-col justify-between gap-3 rounded-xl border bg-card p-4">
+          <div className="space-y-1">
+            <h4 className="font-bold text-sm">Linux x64 — Paquete (.zip)</h4>
+            <p className="text-xs text-muted-foreground">
+              Descomprime y ejecuta <code className="bg-muted px-1 py-0.5 rounded">bash install_client.sh</code>,
+              luego inicia “Kognito Sync” desde tu lanzador de aplicaciones e inicia sesión.
+            </p>
+          </div>
+          <Button asChild variant="outline" className="w-full font-bold">
+            <a href="/kognito-sync-linux.zip" download="kognito-sync-linux.zip">
+              <Download className="h-4 w-4 mr-2" /> Descargar para Linux (.zip)
+            </a>
+          </Button>
+        </div>
+      </div>
+      <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-muted-foreground">
+        <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" />
+        <p>
+          <strong className="text-foreground">Estado actual, sin letra chica:</strong> el cliente local
+          oficial (Kognito Sync) cubre escritorio y sincronización. El puente que delega un MCP
+          stdio desde el servidor hacia tu PC (mouse/terminal/navegador) está en ingeniería y debe
+          quedar bloqueado en la beta hasta tener allowlist de comandos y conexión autenticada:
+          un MCP stdio nunca debe ejecutarse en el servidor con los permisos del backend.
+          Los MCP remotos por URL (SSE / Streamable HTTP) sí funcionan hoy sin instalar nada.
+        </p>
+      </div>
+    </CardContent>
+  </Card>
+);
+
 export const MCPSettings = () => {
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isInfoSheetOpen, setIsInfoSheetOpen] = useState(false);
   
   // Form state
   const [isAdding, setIsAdding] = useState(false);
@@ -357,11 +439,24 @@ export const MCPSettings = () => {
 
   return (
     <div className="space-y-6">
+      <LocalAgentMcpSection />
       <Card>
         <CardHeader>
           <div className="flex justify-between items-center">
             <div>
-              <CardTitle>Servidores MCP (Model Context Protocol)</CardTitle>
+              <div className="flex items-center gap-1.5">
+                <CardTitle>Servidores MCP (Model Context Protocol)</CardTitle>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 text-muted-foreground"
+                  onClick={() => setIsInfoSheetOpen(true)}
+                  title="Guía de Servidores MCP"
+                >
+                  <Info className="h-4 w-4" />
+                </Button>
+              </div>
               <CardDescription>
                 Conecta herramientas externas a Kognito AI utilizando el estándar MCP.
               </CardDescription>
@@ -655,6 +750,98 @@ export const MCPSettings = () => {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Panel lateral de información desplegable */}
+      <Sheet open={isInfoSheetOpen} onOpenChange={setIsInfoSheetOpen}>
+        <SheetContent side="right" className="w-[400px] sm:w-[540px] overflow-y-auto">
+          <SheetHeader className="pb-6 border-b">
+            <SheetTitle className="text-2xl font-bold flex items-center gap-2">
+              <Server className="h-6 w-6 text-primary" />
+              Guía de Servidores MCP
+            </SheetTitle>
+            <SheetDescription>
+              Qué es el Model Context Protocol y cómo instalar o conectar servidores externos a Kognito AI.
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="py-6 space-y-8">
+            <section className="space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-primary">¿Qué es un servidor MCP?</h3>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                <strong>MCP (Model Context Protocol)</strong> es un estándar abierto que permite conectar a Kognito AI con herramientas, bases de datos y servicios externos (como GitHub, Notion, SQLite, WordPress, sistemas de archivos o APIs propias) sin tener que programar integraciones manuales.
+              </p>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Cuando conectas un servidor MCP, sus herramientas quedan disponibles automáticamente para que el agente las use durante tus conversaciones.
+              </p>
+            </section>
+
+            <section className="space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-primary">Tipos de conexión</h3>
+              <div className="grid grid-cols-1 gap-3 text-xs">
+                <div className="flex gap-3 p-3 rounded-xl bg-blue-500/5 text-blue-700 dark:text-blue-400 border border-blue-500/10">
+                  <Terminal className="h-5 w-5 shrink-0 text-blue-500" />
+                  <div>
+                    <span className="font-bold block mb-1">Stdio (Comando local)</span>
+                    Ejecuta un servidor MCP directamente en el servidor donde corre Kognito AI mediante comandos como <code className="px-1 rounded bg-background/60">npx</code>, <code className="px-1 rounded bg-background/60">uvx</code> o <code className="px-1 rounded bg-background/60">python</code>.
+                  </div>
+                </div>
+                <div className="flex gap-3 p-3 rounded-xl bg-emerald-500/5 text-emerald-700 dark:text-emerald-400 border border-emerald-500/10">
+                  <Globe className="h-5 w-5 shrink-0 text-emerald-500" />
+                  <div>
+                    <span className="font-bold block mb-1">SSE / Streamable HTTP (Remoto)</span>
+                    Conecta con servidores MCP alojados en una URL externa (propios o de terceros). Puedes añadir cabeceras HTTP como <code className="px-1 rounded bg-background/60">Authorization</code> si requieren token.
+                  </div>
+                </div>
+                <div className="flex gap-3 p-3 rounded-xl bg-purple-500/5 text-purple-700 dark:text-purple-400 border border-purple-500/10">
+                  <FileJson className="h-5 w-5 shrink-0 text-purple-500" />
+                  <div>
+                    <span className="font-bold block mb-1">Importación rápida desde JSON</span>
+                    Si ya tienes la configuración en formato <code className="px-1 rounded bg-background/60">mcpServers</code> (como la de Claude Desktop o Cursor), puedes pegarla directamente para crear o importar varios servidores a la vez.
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-primary">Cómo instalar un servidor paso a paso</h3>
+              <ol className="text-xs space-y-2.5 text-muted-foreground list-decimal pl-4 leading-relaxed">
+                <li>
+                  Haz clic en <strong>+ Añadir Servidor</strong> y elige un nombre descriptivo (por ejemplo, <em>Filesystem</em> o <em>GitHub</em>).
+                </li>
+                <li>
+                  Selecciona el <strong>Tipo de Transporte</strong>:
+                  <ul className="list-disc pl-4 mt-1 space-y-1">
+                    <li><strong>Stdio:</strong> indica el comando (ej. <code className="px-1 rounded bg-muted text-foreground">npx</code>) y los argumentos separados por espacio (ej. <code className="px-1 rounded bg-muted text-foreground">-y @modelcontextprotocol/server-memory</code>).</li>
+                    <li><strong>SSE / Streamable HTTP:</strong> pega la URL del endpoint MCP y, si aplica, los headers en formato JSON.</li>
+                  </ul>
+                </li>
+                <li>
+                  Si el servidor requiere claves o tokens (API keys, contraseñas), agrégalos en <strong>Variables de entorno (JSON)</strong>. Se guardan de forma segura en el backend y no se muestran en la lista.
+                </li>
+                <li>
+                  Guarda el servidor y pulsa <strong>Conectar</strong> en la lista.
+                </li>
+                <li>
+                  Haz clic en el servidor conectado para inspeccionar las <strong>herramientas detectadas</strong> y confirmar que quedó listo para usar.
+                </li>
+              </ol>
+            </section>
+
+            <section className="space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-primary">Ejemplo rápido (Stdio con npx)</h3>
+              <div className="p-3 rounded-xl bg-muted/50 border text-xs space-y-1.5 font-mono">
+                <div><span className="text-muted-foreground">Nombre:</span> Memoria MCP</div>
+                <div><span className="text-muted-foreground">Transporte:</span> Stdio (Local command)</div>
+                <div><span className="text-muted-foreground">Comando:</span> npx</div>
+                <div><span className="text-muted-foreground">Argumentos:</span> -y @modelcontextprotocol/server-memory</div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Nota: para servidores <strong>Stdio</strong> con <code className="px-1 rounded bg-muted text-foreground">npx</code> o <code className="px-1 rounded bg-muted text-foreground">uvx</code>, Node.js o Python/uv deben estar disponibles en el entorno del backend.
+              </p>
+            </section>
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 };

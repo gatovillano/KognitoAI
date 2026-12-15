@@ -40,7 +40,7 @@ const ENGINE_STORAGE_KEY = 'kognito_agent_engine';
 const ENGINE_MODEL_STORAGE_PREFIX = 'kognito_agent_engine_model_';
 export const AGENT_ENGINE_CHANGE_EVENT = 'kognito:agent-engine-changed';
 
-const DEFAULT_ENGINES: AgentEngineInfo[] = [
+export const DEFAULT_ENGINES: AgentEngineInfo[] = [
   {
     id: 'native',
     name: 'KognitoAI Nativo',

@@ -1,6 +1,10 @@
 # api/admin_beta_gateway.py
 """Endpoints de administración del gateway público beta (Candados 3 y 5).
 
+Fuente única (2026-12-15): el modelo por defecto sale del panel
+global (/admin/llm-settings); aquí solo se ajusta cuota diaria y,
+opcionalmente, una clave Kilo beta dedicada. Sin lista blanca.
+
 Solo rol administrador (get_current_admin_account de api/admin_llm).
 La clave beta dedicada se guarda cifrada en el almacén de secretos del
 sistema (UserSecret de SYSTEM_ACCOUNT_ID) y nunca se devuelve en
@@ -43,7 +47,7 @@ router = APIRouter()
 class BetaGatewayUpdateRequest(BaseModel):
     llm_model: Optional[str] = Field(None, description="Modelo beta servido (BETA_LLM_MODEL)")
     allowed_models: Optional[str] = Field(
-        None, description="Allowlist T3 en CSV (BETA_ALLOWED_MODELS)"
+        None, description="Ignorado en beta (sin lista blanca); compatibilidad"
     )
     daily_quota_default: Optional[int] = Field(None, ge=1, le=100000)
     beta_kilocode_api_key: Optional[str] = Field(
@@ -92,15 +96,22 @@ async def update_beta_gateway_config_endpoint(
 ):
     current = await load_beta_gateway_config(db)
     try:
+        # Fuente única: el modelo por defecto es el global del panel;
+        # un llm_model explícito aquí solo se acepta si coincide con
+        # el global (no crea una segunda fuente de verdad).
+        _requested_model = request.llm_model
         model, allowed, quota = validate_beta_gateway_payload(
-            request.llm_model if request.llm_model is not None else current.llm_model,
-            request.allowed_models
-            if request.allowed_models is not None
-            else ",".join(current.allowed_models),
+            current.llm_model,
+            None,
             request.daily_quota_default
             if request.daily_quota_default is not None
             else current.daily_quota_default,
         )
+        if _requested_model and _requested_model.strip() and model and _requested_model.strip().lower() != model.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El modelo por defecto se configura en el panel global (/admin/llm-settings).",
+            )
         new_key = current.api_key
         _incoming_key = request.beta_kilocode_api_key or request.beta_google_api_key
         if _incoming_key and _incoming_key.strip():
@@ -109,8 +120,6 @@ async def update_beta_gateway_config_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     payload = {
-        "llm_model": model,
-        "allowed_models": ",".join(allowed),
         "daily_quota_default": quota,
     }
     result = await db.execute(
@@ -142,10 +151,9 @@ async def update_beta_gateway_config_endpoint(
     )
     apply_beta_gateway_config(config)
     logger.info(
-        "Gateway beta actualizado por admin %s: modelo=%s allowlist=%s cuota=%s clave=%s",
+        "Gateway beta actualizado por admin %s: modelo_global=%s cuota=%s clave=%s",
         admin_account.id,
         model,
-        ",".join(allowed),
         quota,
         "configurada" if config.has_api_key else "no configurada",
     )

@@ -6,6 +6,7 @@ Solo se persiste el hash SHA-256; el plaintext se devuelve una sola vez
 al crear y jamás se loguea (solo invitation_id).
 
 Endpoints (solo admin, vía get_current_admin_account):
+  GET    /admin/invitations          -> lista metadatos (sin token ni hash)
   POST   /admin/invitations          -> crea; devuelve plaintext una vez
   DELETE /admin/invitations/{id}     -> revoca (revoked_at)
 
@@ -20,7 +21,7 @@ import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
@@ -94,6 +95,25 @@ async def redeem_invitation(
     return redeemed
 
 
+
+def invitation_status(invitation, now: Optional[datetime] = None) -> str:
+    """Estado derivado para UI admin: used | revoked | expired | pending.
+
+    Nunca incluye el token: solo metadatos seguros para listar.
+    """
+    now = now or datetime.now(timezone.utc)
+    if getattr(invitation, "used_at", None) is not None:
+        return "used"
+    if getattr(invitation, "revoked_at", None) is not None:
+        return "revoked"
+    expires_at = getattr(invitation, "expires_at", None)
+    if expires_at is not None:
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= now:
+            return "expired"
+    return "pending"
+
 class CreateInvitationRequest(BaseModel):
     email: EmailStr
 
@@ -107,9 +127,57 @@ class CreateInvitationResponse(BaseModel):
     expires_at: datetime
 
 
+
+class InvitationListItem(BaseModel):
+    """Metadatos para el panel admin. Sin token_hash ni plaintext."""
+
+    id: uuid.UUID
+    email: str
+    status: str
+    created_at: Optional[datetime] = None
+    expires_at: datetime
+    used_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+    created_by: Optional[uuid.UUID] = None
+
+
 class RevokeInvitationResponse(BaseModel):
     id: uuid.UUID
     revoked: bool
+
+
+
+@router.get(
+    "/admin/invitations",
+    response_model=List[InvitationListItem],
+    summary="Listar invitaciones (solo admin, sin tokens)",
+)
+async def list_invitations(
+    admin_account: Account = Depends(get_current_admin_account),
+    db: AsyncSession = Depends(get_db_session),
+    limit: int = 100,
+):
+    safe_limit = max(1, min(int(limit or 100), 200))
+    result = await db.execute(
+        select(InvitationToken)
+        .order_by(InvitationToken.created_at.desc())
+        .limit(safe_limit)
+    )
+    invitations = result.scalars().all()
+    now = datetime.now(timezone.utc)
+    return [
+        InvitationListItem(
+            id=inv.id,
+            email=inv.email,
+            status=invitation_status(inv, now=now),
+            created_at=inv.created_at,
+            expires_at=inv.expires_at,
+            used_at=inv.used_at,
+            revoked_at=inv.revoked_at,
+            created_by=inv.created_by,
+        )
+        for inv in invitations
+    ]
 
 
 @router.post(

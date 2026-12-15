@@ -2,15 +2,27 @@
 import asyncio
 import logging
 import uuid
+
+import pytest
+
+from core.config import settings
 from knowledge_graph.graph_database import GraphDB
-from knowledge_graph.graph_integration import GraphIntegration
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-async def test_workspace_isolation():
-    graph_db = GraphDB()
-    graph_integration = GraphIntegration()
+
+def test_workspace_isolation():
+    # Sin pytest-asyncio en el entorno: wrapper sync explicito.
+    # Sin skip: si Neo4j no responde, el test debe FALLAR (candado T2).
+    asyncio.run(_test_workspace_isolation())
+
+
+async def _test_workspace_isolation():
+    # Singleton GraphDB: reset para no reutilizar un driver stale de otro proceso.
+    GraphDB._instance = None
+    graph_db = GraphDB(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+    graph_db.connect()
     
     account_id = f"test_acc_{uuid.uuid4().hex[:8]}"
     ws_a = str(uuid.uuid4())
@@ -99,10 +111,14 @@ async def test_workspace_isolation():
     finally:
         # Clean up
         logger.info("🧹 Cleaning up test data...")
-        await graph_db.execute_query(
-            "MATCH (n) WHERE n.account_id = $acc AND n.dataset_name = $dataset DELETE n",
-            {"acc": account_id, "dataset": dataset_name}
-        )
+        try:
+            await graph_db.execute_query(
+                "MATCH (n) WHERE n.account_id = $acc AND n.dataset_name = $dataset DELETE n",
+                {"acc": account_id, "dataset": dataset_name}
+            )
+        finally:
+            graph_db.close()
+            GraphDB._instance = None
 
 if __name__ == "__main__":
-    asyncio.run(test_workspace_isolation())
+    asyncio.run(_test_workspace_isolation())

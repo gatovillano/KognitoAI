@@ -15,7 +15,11 @@ except ImportError:
     load_mcp_tools = None
     _convert_call_tool_result = None
 from mcp import ClientSession
-from mcp.client.stdio import stdio_client, StdioServerParameters
+try:
+    from mcp.client.stdio import stdio_client, StdioServerParameters
+except Exception:  # mcp 2.x movió/renombró APIs stdio
+    stdio_client = None
+    StdioServerParameters = None
 from mcp.client.sse import sse_client
 try:
     from mcp.client.streamable_http import streamable_http_client
@@ -82,6 +86,27 @@ class MCPManager:
         try:
             async with AsyncExitStack() as exit_stack:
                 if server.transport_type == "stdio":
+                    # Fail-closed: el servidor NUNCA ejecuta stdio de usuarios
+                    # salvo despliegue local de confianza explícito. En beta/prod
+                    # el stdio se delega al agente local del usuario vía puente
+                    # (core/mcp_bridge.py); sin puente, falla cerrado.
+                    try:
+                        from core.config import settings as _cfg
+                        _allow_stdio = bool(getattr(_cfg, "allow_user_stdio_mcp", False))
+                    except Exception:
+                        _allow_stdio = False
+                    if not _allow_stdio:
+                        logger.error(
+                            "Stdio bloqueado en el servidor para %s (fail-closed). "
+                            "Usa el agente local en tu PC vía puente MCP.",
+                            server.name,
+                        )
+                        ready_event.set()
+                        return
+                    if stdio_client is None or StdioServerParameters is None:
+                        logger.error("Cliente stdio MCP no disponible en esta versión de mcp.")
+                        ready_event.set()
+                        return
                     if not server.command:
                         logger.error("Transporte stdio requiere un comando.")
                         ready_event.set()
@@ -105,11 +130,12 @@ class MCPManager:
                         except Exception as e:
                             logger.error(f"Error parsing MCP server env: {e}")
                             raw_env = None
-                    merged_env: Optional[Dict[str, str]] = None
-                    try:
-                        merged_env = {k: str(v) for k, v in os.environ.items() if v is not None}
-                    except Exception:
-                        merged_env = None
+                    # Nunca heredar el entorno del backend (secretos del servidor).
+                    # Solo subset mínimo + env propio del servidor MCP.
+                    merged_env: Optional[Dict[str, str]] = {}
+                    for _k in ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "SHELL", "TMPDIR"):
+                        if os.environ.get(_k) is not None:
+                            merged_env[_k] = str(os.environ[_k])
                     if isinstance(raw_env, dict) and raw_env:
                         clean = {str(k): str(v) for k, v in raw_env.items() if v is not None}
                         if merged_env is None:
@@ -263,6 +289,22 @@ class MCPManager:
         
         all_tools = []
         for server in servers:
+            # Stdio de usuario: nunca en el servidor. Se delega al agente
+            # local del usuario (puente WebSocket); sin puente, se omite.
+            if server.transport_type == "stdio":
+                try:
+                    from core.config import settings as _cfg2
+                    _allow_stdio2 = bool(getattr(_cfg2, "allow_user_stdio_mcp", False))
+                except Exception:
+                    _allow_stdio2 = False
+                if not _allow_stdio2:
+                    try:
+                        from core.mcp_bridge import bridge_list_tools, build_bridge_tools, BridgeNotConnected
+                        tool_defs = await bridge_list_tools(server)
+                        all_tools.extend(build_bridge_tools(server, tool_defs))
+                    except Exception as exc:
+                        logger.info(f"Puente MCP no disponible para {server.name}: {exc}")
+                    continue
             server_id = str(server.id)
             if not self.is_session_alive(server_id):
                 logger.info(f"Reconectando servidor MCP {server.name} (sesión no viva)...")

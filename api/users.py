@@ -19,6 +19,7 @@ from api.schemas import UserSettingsResponse, UserSettingsUpdateRequest, UserPas
 from utils.security import get_password_hash, verify_password
 from core.repositories.secret_repository import SecretRepository
 from utils.sanitization import sanitize_text
+from core.api_key_service import ensure_default_beta_api_key
 from core.mvp_modules import is_mvp_module_disabled
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -197,13 +198,16 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
     except Exception as e:
         logger.warning(f"No se pudo obtener el secreto email_password: {e}")
 
+    # Fuente única de verdad: DB. Nunca inferir instalación desde el filesystem:
+    # la imagen siempre trae extensions/ (COPY . .), por lo que eso marcaba
+    # todo como instalado aunque la cuenta nunca lo instaló (bug beta).
     installed_exts = list(account.installed_extensions or [])
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for ext_name in ["kognito_chat", "fediverso", "jitsi_meet", "gallery_selection_panel"]:
-        if ext_name not in installed_exts:
-            ext_path = os.path.join(project_root, "extensions", ext_name)
-            if os.path.exists(ext_path):
-                installed_exts.append(ext_name)
+    if is_mvp_module_disabled("extensions_runtime"):
+        installed_exts = []
+    else:
+        from api.extensions import get_global_installed_extensions
+        global_exts = await get_global_installed_extensions(db)
+        installed_exts = list(dict.fromkeys(global_exts + installed_exts))
 
     return UserSettingsResponse(
         name=account.name,
@@ -281,8 +285,7 @@ async def update_user_settings(
 
     # MVP (beta cerrada): los módulos deshabilitados no se pueden reactivar
     # por API directa, y `installed_extensions` nunca se acepta por esta vía
-    # (solo POST /api/extensions/install, admin-only). No se vacía en GET:
-    # el auto-agregado de preinstaladas en GET/PUT-response debe seguir visible.
+    # (solo POST /api/extensions/install, admin-only).
     update_data.pop("installed_extensions", None)
     if is_mvp_module_disabled("galleries"):
         update_data.pop("galleries_enabled", None)
@@ -421,12 +424,12 @@ async def update_user_settings(
             logger.error(f"Error al reprogramar heartbeat tras actualización de configuración: {e}")
 
     installed_exts = list(account.installed_extensions or [])
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for ext_name in ["kognito_chat", "kognichat", "fediverso", "jitsi_meet", "gallery_selection_panel"]:
-        if ext_name not in installed_exts:
-            ext_path = os.path.join(project_root, "extensions", ext_name)
-            if os.path.exists(ext_path):
-                installed_exts.append(ext_name)
+    if is_mvp_module_disabled("extensions_runtime"):
+        installed_exts = []
+    else:
+        from api.extensions import get_global_installed_extensions
+        global_exts = await get_global_installed_extensions(db)
+        installed_exts = list(dict.fromkeys(global_exts + installed_exts))
 
     return UserSettingsResponse(
         name=account.name,
@@ -650,9 +653,14 @@ async def create_user_by_admin(
         is_admin=request.is_admin
     )
     db.add(new_account)
+    await db.flush()
+    provisioned_api_key = await ensure_default_beta_api_key(db, new_account.id)
     await db.commit()
     await db.refresh(new_account)
-    return {"message": "Usuario creado correctamente.", "id": str(new_account.id)}
+    response = {"message": "Usuario creado correctamente.", "id": str(new_account.id)}
+    if provisioned_api_key is not None:
+        response["api_key"] = provisioned_api_key
+    return response
 
 
 @router.put("/admin/users/{user_id}", summary="Actualizar información o privilegios de un usuario (solo admin)")

@@ -1416,17 +1416,13 @@ async def get_beta_llm_for_admin(db, config=None) -> Optional[ChatLiteLLM]:
     if config is not None:
         _cfg_model = str(getattr(config, "llm_model", "") or "").strip()
         _cfg_key = _sanitize_ascii(getattr(config, "api_key", None))
-        if not _cfg_model or not _cfg_key:
+        if not _cfg_key:
             return None
-        try:
-            from core.beta_model_allowlist import resolve_beta_model as _resolve
-
-            _model = _resolve(
-                _cfg_model,
-                allowed_models=getattr(config, "allowed_models", None),
-                configured_model=_cfg_model,
-            )
-        except Exception:
+        # Sin lista blanca en beta: si el endpoint ya resolvió un
+        # modelo pedido concreto (served_model), se honra tal cual.
+        _served = str(getattr(config, "served_model", "") or "").strip()
+        _model = _served or _cfg_model
+        if not _model:
             return None
         return _build_beta_llm(_model, _cfg_key)
     try:

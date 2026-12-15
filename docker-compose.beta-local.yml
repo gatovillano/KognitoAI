@@ -1,4 +1,9 @@
 # ==============================================================================
+# OJO precedencia Compose: variable de shell > --env-file. Por eso beta usa
+# BETA_NEXT_PUBLIC_API_URL (propia) y la mapea a NEXT_PUBLIC_API_URL del build.
+# Nunca reutilizar NEXT_PUBLIC_API_URL a secas en beta: tu shell local la exporta
+# a https://apibase.cuerpolibre.cl y el build beta quedaba apuntando a local.
+# ==============================================================================
 # docker-compose.beta-local.yml — Instancia 2 Aislada (Beta Cerrada + Landing)
 # ==============================================================================
 # Permite correr una segunda instancia de KognitoAI en paralelo a tu instancia
@@ -36,8 +41,8 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL requerida}
-        NEXT_PUBLIC_MVP_HIDDEN_MODULES: ${NEXT_PUBLIC_MVP_HIDDEN_MODULES:-forms,galleries}
+        NEXT_PUBLIC_API_URL: ${BETA_NEXT_PUBLIC_API_URL:?BETA_NEXT_PUBLIC_API_URL requerida (no usar NEXT_PUBLIC_API_URL del shell local)}
+        NEXT_PUBLIC_MVP_HIDDEN_MODULES: ${BETA_NEXT_PUBLIC_MVP_HIDDEN_MODULES:-forms,galleries}
     container_name: kognito_beta_frontend
     restart: unless-stopped
     mem_limit: 512m
@@ -45,7 +50,7 @@ services:
       - "127.0.0.1:${BETA_FRONTEND_PORT:-3006}:3000"
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL requerida}
+      NEXT_PUBLIC_API_URL: ${BETA_NEXT_PUBLIC_API_URL:?BETA_NEXT_PUBLIC_API_URL requerida (no usar NEXT_PUBLIC_API_URL del shell local)}
       # /api/contacto persiste beta_leads en la base aislada de la Instancia 2
       DATABASE_URL: postgresql://${BETA_POSTGRES_USER:?BETA_POSTGRES_USER requerida}:${BETA_POSTGRES_PASSWORD:?BETA_POSTGRES_PASSWORD requerida}@beta_db:5432/${BETA_POSTGRES_DB:?BETA_POSTGRES_DB requerida}
     depends_on:
@@ -82,7 +87,8 @@ services:
       NEO4J_PASSWORD: ${BETA_NEO4J_PASSWORD:?BETA_NEO4J_PASSWORD requerida}
       REDIS_URL: redis://beta_redis:6379/0
       ALLOW_OPEN_REGISTRATION: "false"
-      ALLOW_RUNTIME_EXTENSION_INSTALL: "false"
+      ALLOW_RUNTIME_EXTENSION_INSTALL: ${ALLOW_RUNTIME_EXTENSION_INSTALL:-false}
+      BETA_AUTO_PROVISION_API_KEY: ${BETA_AUTO_PROVISION_API_KEY:-false}
       ALLOW_USER_STDIO_MCP: "false"
       EXTENSIONS_ALLOWLIST: ""
       MVP_DISABLED_MODULES: ${MVP_DISABLED_MODULES:-forms,galleries,extensions_runtime}
@@ -90,6 +96,15 @@ services:
     volumes:
       - beta_media_data:/app/media
       - beta_storage_data:/app/storage
+      - ./api:/app/api:ro
+      - ./core:/app/core:ro
+      - ./utils:/app/utils:ro
+      - ./extensions:/app/extensions:ro
+      - ./knowledge_graph:/app/knowledge_graph:ro
+      - ./agent:/app/agent:ro
+      - ./tools:/app/tools:ro
+      - ./skills:/app/skills:ro
+      - ./run_api.py:/app/run_api.py:ro
     depends_on:
       beta_db:
         condition: service_healthy

@@ -14,7 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import apiClient from '@/lib/api'; // Importar apiClient
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Plus, Edit, Trash2, Eye, Calendar, User, Sparkles, Brain, Zap, Image as ImageIcon, Wrench, Puzzle, Info, RefreshCw, Globe, Github, Slack, ShieldCheck, Menu, X, Server, Mail, Video, Bug, FlaskConical, Terminal, Clock } from 'lucide-react';
+import { Plus, Edit, Trash2, Eye, Calendar, User, Sparkles, Brain, Zap, Image as ImageIcon, Wrench, Puzzle, Info, RefreshCw, Globe, Github, Slack, ShieldCheck, Menu, X, Server, Mail, Video, Bug, FlaskConical, Terminal, Clock, Cpu } from 'lucide-react';
 import { detectBrowserTimeZone, getTimeZoneOptions } from '@/lib/timezone';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import ReactMarkdown from 'react-markdown';
@@ -22,6 +22,19 @@ import remarkGfm from 'remark-gfm';
 import { MCPSettings } from '@/components/settings/MCPSettings';
 import { BetaFeedbackSettings } from '@/components/settings/BetaFeedbackSettings';
 import { CliInstallerSettings } from '@/components/settings/CliInstallerSettings';
+import { TelegramLinkSettings } from '@/components/settings/TelegramLinkSettings';
+import {
+  AgentEngineInfo,
+  DEFAULT_ENGINES,
+  AGENT_ENGINE_CHANGE_EVENT,
+  getSelectedAgentEngine,
+  setStoredAgentEngine,
+} from '@/components/AgentEngineSelector';
+import {
+  CHAT_MODEL_SELECTOR_CHANGE_EVENT,
+  getShowChatModelSelector,
+  setShowChatModelSelector,
+} from '@/components/LLMSelectorMenu';
 
 interface Memory {
   id: string;
@@ -388,6 +401,7 @@ const IntegrationsSettings: React.FC = () => {
 
 const ExtensionsSettings: React.FC = () => {
   const { settings, getSettings } = useUserSettings();
+  const { user } = useAuth();
   const [extensions, setExtensions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
@@ -487,23 +501,36 @@ const ExtensionsSettings: React.FC = () => {
                 {ext.description}
               </p>
               <div className="mt-6 flex items-center justify-between gap-2">
-                <Badge variant={isInstalled ? 'default' : 'secondary'} className="text-[10px] uppercase font-extrabold px-2 py-0.5">
-                  {isInstalled ? 'Activa' : 'Disponible'}
-                </Badge>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <Badge variant={isInstalled ? 'default' : 'secondary'} className="text-[10px] uppercase font-extrabold px-2 py-0.5">
+                    {isInstalled ? 'Activa' : 'Disponible'}
+                  </Badge>
+                  {ext.is_global && (
+                    <Badge variant="outline" className="text-[9px] uppercase font-bold px-1.5 py-0.5 border-primary/30 text-primary">
+                      Global (Admin)
+                    </Badge>
+                  )}
+                  {!ext.is_global && ext.is_personal && (
+                    <Badge variant="outline" className="text-[9px] uppercase font-bold px-1.5 py-0.5">
+                      Personal
+                    </Badge>
+                  )}
+                </div>
                 
                 <Button
                   size="sm"
                   variant={isInstalled ? 'destructive' : 'default'}
                   onClick={() => isInstalled ? handleUninstall(ext.id) : handleInstall(ext.id)}
-                  disabled={actionLoading[ext.id]}
+                  disabled={actionLoading[ext.id] || (isInstalled && ext.can_uninstall === false)}
+                  title={isInstalled && ext.can_uninstall === false ? 'Instalada globalmente por un administrador' : undefined}
                   className="h-8 rounded-xl px-4 text-xs font-semibold shadow-sm transition-all duration-200"
                 >
                   {actionLoading[ext.id] ? (
                     <div className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
                   ) : isInstalled ? (
-                    'Desinstalar'
+                    ext.can_uninstall === false ? 'Global' : 'Desinstalar'
                   ) : (
-                    'Instalar'
+                    user?.is_admin ? 'Instalar (Global)' : 'Instalar'
                   )}
                 </Button>
               </div>
@@ -517,9 +544,75 @@ const ExtensionsSettings: React.FC = () => {
 
 const LLMSettingsForm: React.FC = () => {
   const { settings, updateSettings } = useUserSettings();
+  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [secrets, setSecrets] = useState<UserSecret[]>([]);
   const [newKey, setNewKey] = useState({ provider: '', value: '' });
+  const [agentEngines, setAgentEngines] = useState<AgentEngineInfo[]>(DEFAULT_ENGINES);
+  const [selectedAgentEngine, setSelectedAgentEngine] = useState<string>('native');
+  const [showChatModelSelector, setShowChatModelSelectorState] = useState<boolean>(false);
+
+  useEffect(() => {
+    const syncEngine = () => {
+      const current = getSelectedAgentEngine();
+      setSelectedAgentEngine(current.engine);
+    };
+    syncEngine();
+    window.addEventListener(AGENT_ENGINE_CHANGE_EVENT, syncEngine);
+    return () => window.removeEventListener(AGENT_ENGINE_CHANGE_EVENT, syncEngine);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadEngines = async () => {
+      try {
+        const res = await apiClient.get('/api/agent-engines');
+        if (!cancelled && Array.isArray(res?.data?.engines) && res.data.engines.length > 0) {
+          setAgentEngines(res.data.engines);
+        }
+      } catch (err) {
+        console.error('Error cargando motores de agente:', err);
+      }
+    };
+    loadEngines();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncSelectorPref = () => {
+      if (user?.is_admin) {
+        setShowChatModelSelectorState(true);
+      } else {
+        setShowChatModelSelectorState(getShowChatModelSelector(user?.id));
+      }
+    };
+    syncSelectorPref();
+    window.addEventListener(CHAT_MODEL_SELECTOR_CHANGE_EVENT, syncSelectorPref);
+    return () => window.removeEventListener(CHAT_MODEL_SELECTOR_CHANGE_EVENT, syncSelectorPref);
+  }, [user?.id, user?.is_admin]);
+
+  const handleAgentEngineChange = (engineId: string) => {
+    const engine = agentEngines.find((e) => e.id === engineId);
+    if (engine && !engine.available) {
+      toast.error(`El motor ${engine.name} no está disponible (falta el binario '${engine.binary}').`);
+      return;
+    }
+    setSelectedAgentEngine(engineId);
+    setStoredAgentEngine(engineId);
+    toast.success(`Motor de IA actualizado: ${engine?.name || engineId}`);
+  };
+
+  const handleToggleChatModelSelector = (checked: boolean) => {
+    setShowChatModelSelectorState(checked);
+    setShowChatModelSelector(checked, user?.id);
+    toast.success(
+      checked
+        ? 'Selector de proveedor y modelo activado en el chat.'
+        : 'Selector de proveedor y modelo ocultado en el chat. Se usará el modelo global.'
+    );
+  };
 
   const [localLLM, setLocalLLM] = useState({
     llm_provider: settings?.llm_provider || 'gemini',
@@ -1070,6 +1163,55 @@ const LLMSettingsForm: React.FC = () => {
         </CardHeader>
         <CardContent>
           <div className="space-y-6">
+            {/* SECCIÓN MOTOR DE IA Y SELECTOR EN CHAT */}
+            <div className="p-4 rounded-xl bg-secondary/40 border border-border/60 space-y-4">
+              <div className="flex items-center gap-2">
+                <Cpu className="h-5 w-5 text-primary" />
+                <h3 className="font-bold text-sm uppercase tracking-wider text-primary">Motor de IA y Controles del Chat</h3>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="space-y-2">
+                  <Label className="text-[11px] font-bold uppercase text-muted-foreground">Motor de IA (Agente)</Label>
+                  <Select value={selectedAgentEngine} onValueChange={handleAgentEngineChange}>
+                    <SelectTrigger className="w-full bg-background/50 backdrop-blur-sm border-primary/20">
+                      <SelectValue placeholder="Seleccionar motor de IA" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {agentEngines.map((engine) => (
+                        <SelectItem key={engine.id} value={engine.id} disabled={!engine.available}>
+                          {engine.name}{!engine.available ? ' (No disponible)' : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {agentEngines.find((e) => e.id === selectedAgentEngine)?.description ||
+                      'Selecciona el motor de agente que procesará tus mensajes en el chat.'}
+                  </p>
+                </div>
+
+                <div className="flex items-start justify-between gap-4 p-3 rounded-lg bg-background/50 border border-border/50">
+                  <div className="space-y-1">
+                    <Label htmlFor="toggle-chat-model-selector" className="text-sm font-semibold">
+                      Mostrar selector de proveedor y modelo en el chat
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      {user?.is_admin
+                        ? 'Activo por defecto para cuentas de administrador.'
+                        : 'Por defecto las cuentas comunes utilizan el modelo global configurado por administración. Activa esta opción para cambiar proveedor y modelo desde el input del chat.'}
+                    </p>
+                  </div>
+                  <Switch
+                    id="toggle-chat-model-selector"
+                    checked={Boolean(user?.is_admin) || showChatModelSelector}
+                    disabled={Boolean(user?.is_admin)}
+                    onCheckedChange={handleToggleChatModelSelector}
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* SECCIÓN MODELO PRINCIPAL */}
             <div className="p-4 rounded-xl bg-primary/5 border border-primary/10 space-y-4">
               <div className="flex items-center gap-2 mb-2">
@@ -3131,8 +3273,9 @@ const SettingsPage: React.FC = () => {
                 Gestiona tu contraseña y la seguridad de tu cuenta.
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-8">
               <PasswordUpdateForm />
+              <TelegramLinkSettings />
             </CardContent>
           </Card>
         </TabsContent>

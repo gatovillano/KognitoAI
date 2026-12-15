@@ -1,15 +1,16 @@
 # core/beta_model_allowlist.py
-"""Allowlist de modelos del gateway público beta (Candado 5, T3).
+"""Resolución de modelo del gateway público beta.
 
-Fail-closed: si no hay allowlist efectiva o el modelo beta configurado
-no está en la allowlist, el gateway no sirve ningún modelo (503).
-El cliente nunca puede imponer un modelo fuera de la lista: el modelo
-servido es siempre el configurado (BETA_LLM_MODEL) cuando está
-explícitamente aprobado por BETA_ALLOWED_MODELS.
+Decisión CEO 2026-12-15: sin lista blanca en la beta. El modelo por
+defecto es el global configurado por el administrador en el panel
+(/admin/llm-settings); si el cliente pide otro modelo por API, se
+honra tal cual (normalizado) a través del proveedor fijo Kilo, sujeto
+a cuota diaria y clave beta. El riesgo de elegir un modelo que
+entrene con datos es del usuario que lo pide.
 
-Este módulo es puro a nivel de import (no importa settings al cargar):
-las funciones que leen configuración importan settings de forma perezosa
-para evitar ciclos con core.config.
+Compatibilidad: `allowed_models` se acepta pero se ignora;
+`get_beta_allowed_models()` devuelve solo el modelo configurado.
+Fail-closed solo si no hay modelo pedido ni configurado.
 """
 
 import os
@@ -104,25 +105,21 @@ def resolve_beta_model(
 ) -> str:
     """Resuelve el modelo servido para una petición del gateway beta.
 
-    Devuelve el id normalizado del modelo configurado si está aprobado.
-    Lanza BetaModelNotConfigured (503) si no hay allowlist efectiva o el
-    configurado no está en la lista, y BetaModelNotAllowed (400) si el
-    cliente pide cualquier otro modelo. El alias público kognito-agent
-    y un modelo vacío se resuelven al configurado aprobado.
+    Sin lista blanca en beta (decisión CEO 2026-12-15): el parámetro
+    `allowed_models` se ignora por compatibilidad. Si el cliente pide
+    un modelo concreto (distinto del alias), se honra normalizado; el
+    alias `kognito-agent` o un modelo vacío se resuelven al modelo
+    global configurado por el administrador. Solo lanza
+    BetaModelNotConfigured si no hay ni modelo pedido ni configurado.
     """
-    if allowed_models is not None:
-        allowed = parse_beta_allowed_models(allowed_models)
-    else:
-        allowed = get_beta_allowed_models()
     if configured_model is not None:
         configured = normalize_beta_model_id(configured_model)
     else:
         configured = get_configured_beta_model()
 
-    if not allowed or not configured or configured not in allowed:
-        raise BetaModelNotConfigured("beta model allowlist not configured")
-
     requested = normalize_beta_model_id(requested_model)
-    if requested in ("", BETA_MODEL_ALIAS) or requested == configured:
+    if requested and requested != BETA_MODEL_ALIAS:
+        return requested
+    if configured:
         return configured
-    raise BetaModelNotAllowed(requested)
+    raise BetaModelNotConfigured("beta model not configured")
