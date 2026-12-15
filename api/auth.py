@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, EmailStr
 import httpx
 
 from core.config import settings
-from core.database import SessionLocal, Account, PlatformIdentity, VerificationCode
+from core.database import SessionLocal, Account, PlatformIdentity, VerificationCode, is_first_real_account
 from core.repositories.account_repository import AccountRepository
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -115,58 +115,6 @@ class TelegramLoginRequest(BaseModel):
     auth_date: int
     hash: str
 
-class SetupStatusResponse(BaseModel):
-    is_initialized: bool
-
-class InitialSetupRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(..., min_length=8)
-    name: Optional[str] = None
-    cloud_storage_path: Optional[str] = None
-    llm_provider: Optional[str] = None
-    llm_model: Optional[str] = None
-    fast_llm_provider: Optional[str] = None
-    fast_llm_model: Optional[str] = None
-    vision_llm_provider: Optional[str] = None
-    vision_llm_model: Optional[str] = None
-    llm_api_base: Optional[str] = None
-
-# --- Endpoints de Asistente de Instalación ---
-@router.get("/auth/setup-status", response_model=SetupStatusResponse, summary="Verificar estado de instalación del sistema")
-async def check_setup_status(db: AsyncSession = Depends(get_db_session)):
-    from sqlalchemy import func
-    result = await db.execute(select(func.count(Account.id)))
-    count = result.scalar_one_or_none() or 0
-    return SetupStatusResponse(is_initialized=(count > 0))
-
-@router.post("/auth/setup-initial-admin", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED, summary="Configuración inicial del primer usuario administrador")
-async def setup_initial_admin(request_data: InitialSetupRequest, db: AsyncSession = Depends(get_db_session)):
-    from sqlalchemy import func
-    count_result = await db.execute(select(func.count(Account.id)))
-    count = count_result.scalar_one_or_none() or 0
-    if count > 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="El sistema ya ha sido inicializado.")
-
-    new_account = Account(
-        email=request_data.email,
-        hashed_password=get_password_hash(request_data.password),
-        name=request_data.name or request_data.email.split('@')[0],
-        username=request_data.name or request_data.email.split('@')[0],
-        is_admin=True,  # Es el primer usuario del sistema (count == 0): debe ser administrador.
-        cloud_storage_path=request_data.cloud_storage_path,
-        llm_provider=request_data.llm_provider or "gemini",
-        llm_model=request_data.llm_model,
-        fast_llm_provider=request_data.fast_llm_provider or "gemini",
-        fast_llm_model=request_data.fast_llm_model,
-        vision_llm_provider=request_data.vision_llm_provider or "gemini",
-        vision_llm_model=request_data.vision_llm_model,
-        llm_api_base=request_data.llm_api_base
-    )
-    db.add(new_account)
-    await db.commit()
-    await db.refresh(new_account)
-    access_token = create_access_token(data={"sub": str(new_account.id)})
-    return RegisterResponse(access_token=access_token, message="¡Instalación inicial completada exitosamente!")
 
 # --- Endpoints de Email/Pass y Social Login ---
 @router.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED, summary="Registrar con email/pass")
@@ -175,27 +123,34 @@ async def register_user(request: Request, register_data: RegisterRequest, db: As
     """Registra una nueva cuenta de usuario con email y contraseña.
 
     Beta cerrada: si ALLOW_OPEN_REGISTRATION=false se exige invitación
-    single-use válida para el mismo email. El token se consume en la
-    misma transacción que crea la cuenta (redeem atómico); si falla,
-    rollback + 403 genérico (sin enumerar el motivo).
+    single-use válida para el mismo email, excepto para la primera cuenta
+    real del sistema, que nace administradora sin invitación (no hay
+    asistente de instalación). El token se consume en la misma transacción
+    que crea la cuenta (redeem atómico); si falla, rollback + 403 genérico
+    (sin enumerar el motivo).
     """
-    if not settings.allow_open_registration:
-        require_valid_invite_token(register_data.invite_token)
-
     existing_account_result = await db.execute(select(Account).where(Account.email == register_data.email))
     if existing_account_result.scalars().first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ya existe una cuenta con este correo electrónico.")
+
+    # Primera cuenta real = administradora. El advisory lock serializa
+    # las altas concurrentes dentro de esta misma transacción.
+    is_first = await is_first_real_account(db)
+    invite_required = not settings.allow_open_registration and not is_first
+    if invite_required:
+        require_valid_invite_token(register_data.invite_token)
 
     new_account = Account(
         email=register_data.email,
         hashed_password=get_password_hash(register_data.password),
         name=register_data.name or register_data.email.split('@')[0],
-        username=register_data.name or register_data.email.split('@')[0] # Usar el nombre proporcionado o parte del email como username
+        username=register_data.name or register_data.email.split('@')[0], # Usar el nombre proporcionado o parte del email como username
+        is_admin=is_first
     )
     db.add(new_account)
     await db.flush()
 
-    if not settings.allow_open_registration:
+    if invite_required:
         redeemed = await redeem_invitation(
             db,
             token_plain=register_data.invite_token,

@@ -16,6 +16,9 @@ from core.dependencies import check_workspace_permission
 import api.forms as forms_module
 import api.extensions as extensions_module
 import api.knowledge_graph as kg_module
+import api.auth as auth_module
+import core.database as database_module
+from core.repositories.account_repository import AccountRepository
 
 
 class _FakeResult:
@@ -136,8 +139,10 @@ def _dependency_names(dependant):
 def test_all_admin_routes_require_admin_guard():
     from api.main import app
 
-    # Bootstrap legítimo: solo funciona cuando el sistema no tiene ninguna cuenta.
-    bootstrap_allowlist = {"/api/auth/setup-initial-admin"}
+    # Sin asistente de instalación: la primera cuenta real se promueve a
+    # admin dentro de /api/auth/register (ver sección 6), que no es una
+    # ruta /admin. No queda ninguna excepción bootstrap.
+    bootstrap_allowlist = set()
 
     offenders = []
     for path, route in _flatten_routes(app):
@@ -148,3 +153,34 @@ def test_all_admin_routes_require_admin_guard():
             offenders.append(path)
 
     assert not offenders, f"Rutas admin sin guard: {offenders}"
+
+
+# ---------------------------------------------------------------------------
+# 6. Sin asistente de instalación: primera cuenta real = administradora
+# ---------------------------------------------------------------------------
+def test_setup_wizard_endpoints_removed():
+    src = inspect.getsource(auth_module)
+    assert "setup-initial-admin" not in src
+    assert "setup-status" not in src
+    assert not hasattr(auth_module, "setup_initial_admin")
+    assert not hasattr(auth_module, "check_setup_status")
+
+
+def test_register_promotes_first_real_account_to_admin():
+    src = _endpoint_source(auth_module, "register_user")
+    assert "is_first_real_account" in src
+    assert "is_admin=is_first" in src
+    # La invitación solo se exige a partir de la segunda cuenta real.
+    assert "not is_first" in src
+
+
+def test_first_account_helper_excludes_system_account_and_locks():
+    src = inspect.getsource(database_module.is_first_real_account)
+    assert "SYSTEM_ACCOUNT_ID" in src
+    assert "pg_advisory_xact_lock" in src
+
+
+def test_telegram_creation_promotes_first_real_account():
+    src = inspect.getsource(AccountRepository.get_or_create_account_from_platform_id)
+    assert "is_first_real_account" in src
+    assert "is_admin=is_first" in src

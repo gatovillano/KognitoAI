@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from fastapi import HTTPException
 from utils.sanitization import sanitize_text
 
-from core.database import Account, PlatformIdentity, Perfil
+from core.database import Account, PlatformIdentity, Perfil, is_first_real_account
 from utils.db_session import DBSession
 
 class AccountRepository:
@@ -35,9 +35,12 @@ class AccountRepository:
             return identity.account, False
         
         # Si no existe la identidad o no tiene cuenta asociada (caso raro), creamos una nueva cuenta.
+        # Si es la primera cuenta real del sistema, nace administradora.
+        is_first = await is_first_real_account(self.db_session)
         new_account = Account(
             name=sanitize_text(first_name) if first_name else None,
-            username=sanitize_text(username) if username else None
+            username=sanitize_text(username) if username else None,
+            is_admin=is_first
         )
         self.db_session.add(new_account)
         await self.db_session.flush()

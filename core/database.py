@@ -278,6 +278,35 @@ class Account(Base):
         return f"<Account(id={self.id}, name='{self.name}')>"
 
 
+# --- Primera cuenta real = administradora (sin asistente de instalación) ---
+# La cuenta interna de sistema (SYSTEM_ACCOUNT_ID) no es una persona: tiene
+# is_admin=True e is_active=False y se crea sola para guardar secretos
+# globales. Por eso "primera cuenta" siempre excluye ese UUID.
+SYSTEM_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
+FIRST_REAL_ACCOUNT_LOCK_KEY = 4242424242424242
+
+
+async def is_first_real_account(db_session) -> bool:
+    """True si aún no existe ninguna cuenta real (distinta de la de sistema).
+
+    Debe llamarse dentro de la misma transacción que crea la cuenta y antes
+    del commit. El advisory lock transaccional de Postgres serializa las
+    altas concurrentes: dos registros simultáneos en una base vacía no
+    pueden ganar ambos la condición de primera cuenta. El lock se libera
+    solo al commit/rollback, así que el conteo y la inserción quedan en la
+    misma sección crítica.
+    """
+    await db_session.execute(
+        text("SELECT pg_advisory_xact_lock(:lock_key)"),
+        {"lock_key": FIRST_REAL_ACCOUNT_LOCK_KEY},
+    )
+    result = await db_session.execute(
+        select(func.count(Account.id)).where(Account.id != SYSTEM_ACCOUNT_ID)
+    )
+    count = result.scalar_one_or_none() or 0
+    return count == 0
+
+
 
 class PlatformIdentity(Base):
     """
@@ -1675,8 +1704,12 @@ async def get_or_create_account_from_platform_id(
                     await db_session.commit()
                 return (identity.account, False)
 
-            # Crear nueva cuenta
-            new_account = Account(name=first_name, username=username)
+            # Crear nueva cuenta. Si es la primera cuenta real del sistema,
+            # nace administradora (sin asistente de instalación).
+            is_first = await is_first_real_account(db_session)
+            new_account = Account(
+                name=first_name, username=username, is_admin=is_first
+            )
             db_session.add(new_account)
             await db_session.flush()
 
