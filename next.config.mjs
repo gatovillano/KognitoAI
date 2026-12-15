@@ -40,6 +40,11 @@ const nextConfig = {
         permanent: false,
       },
       {
+        source: '/setup',
+        destination: '/register',
+        permanent: false,
+      },
+      {
         source: '/presentacion/casos',
         destination: '/presentacion',
         statusCode: 301,

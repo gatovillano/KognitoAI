@@ -14,6 +14,7 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(false);
+  const [inviteToken, setInviteToken] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -31,6 +32,7 @@ export default function RegisterPage() {
         name,
         email,
         password,
+        invite_token: inviteToken.trim() || undefined,
         consent_accepted: true,
         policy_version: LEGAL_POLICY_VERSION,
       });
@@ -171,13 +173,35 @@ export default function RegisterPage() {
               <input
                 id="password"
                 type="password"
-                placeholder="Mínimo 6 caracteres"
+                placeholder="Mínimo 8 caracteres"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full h-12 px-3.5 rounded-[10px] bg-[#F6F4EF] border border-[#8C8577] text-[#0A0F1A] placeholder:text-[#5C677A] text-[15px] focus:outline-none focus:bg-white focus:border-[#2D5BFF] focus:ring-2 focus:ring-[#2D5BFF]/20 transition-colors"
                 required
-                minLength={6}
+                minLength={8}
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="invite-token"
+                className="block text-[13.5px] font-semibold text-[#0A0F1A]"
+              >
+                Código de invitación (opcional)
+              </label>
+              <input
+                id="invite-token"
+                type="text"
+                placeholder="Si te invitaron a la beta, pega tu código aquí"
+                value={inviteToken}
+                onChange={(e) => setInviteToken(e.target.value)}
+                className="w-full h-12 px-3.5 rounded-[10px] bg-[#F6F4EF] border border-[#8C8577] text-[#0A0F1A] placeholder:text-[#5C677A] text-[15px] focus:outline-none focus:bg-white focus:border-[#2D5BFF] focus:ring-2 focus:ring-[#2D5BFF]/20 transition-colors"
+                autoComplete="off"
+              />
+              <p className="text-[12px] text-[#5C677A]">
+                Solo lo necesitas desde la segunda cuenta en adelante. La
+                primera cuenta de una instalación nueva no requiere código.
+              </p>
             </div>
 
             <label
