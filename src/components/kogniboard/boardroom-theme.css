@@ -59,6 +59,7 @@
 .kb-root .kb-hero {
   position: relative;
   overflow: hidden;
+  flex-shrink: 0;
   border-radius: 1.25rem;
   border: 1px solid var(--kb-line);
   background: var(--kb-surface);

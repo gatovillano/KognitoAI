@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dialog';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { KogniBoardCitedContent } from './KogniBoardCitations';
 import {
   ArrowLeft,
   Send,
@@ -38,7 +39,6 @@ import {
   Paperclip,
   X,
   FileText,
-  Image as ImageIcon,
   AlertTriangle,
   UserPlus,
   Users,
@@ -60,6 +60,7 @@ import {
   ChatAttachmentItem,
   ChatThreadItem,
   DirectMessage,
+  TurnQueueItem,
 } from './types';
 import {
   AgentMessageContent,
@@ -69,6 +70,11 @@ import {
   stripContentForTTS,
 } from './HtmlBubbleRenderer';
 import { SkillSlashMenu, useSkillSlashMenu } from './SkillSlashMenu';
+import {
+  ComposerAttachmentsBar,
+  MessageAttachments,
+  parseMessageAttachments,
+} from './AttachmentPreview';
 
 interface AgentDirectChatProps {
   company: BoardroomCompany;
@@ -91,6 +97,7 @@ interface ThreadRuntimeState {
   sending: boolean;
   streamingText: string;
   streamingAgentId: string | null;
+  turnQueue: TurnQueueItem[];
   isReasoning: boolean;
   activeTools: { name: string; status: 'running' | 'done' | 'error' }[];
   activeConsult: ActiveConsultState | null;
@@ -103,6 +110,7 @@ const EMPTY_RUNTIME: ThreadRuntimeState = {
   sending: false,
   streamingText: '',
   streamingAgentId: null,
+  turnQueue: [],
   isReasoning: false,
   activeTools: [],
   activeConsult: null,
@@ -149,10 +157,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
   const [selectedArtifactMsgId, setSelectedArtifactMsgId] = useState<string | null>(null);
   const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
-  const [savedArtifacts, setSavedArtifacts] = useState<Record<string, { filename: string; folder_path: string }>>({});
+  const [savedArtifacts, setSavedArtifacts] = useState<Record<string, { document_id?: string; filename: string; folder_path: string }>>({});
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [savingMsgId, setSavingMsgId] = useState<string | null>(null);
-  const [savedMsgMap, setSavedMsgMap] = useState<Record<string, { filename: string; folder_path: string }>>({});
+  const [savedMsgMap, setSavedMsgMap] = useState<Record<string, { document_id?: string; filename: string; folder_path: string }>>({});
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
   const [attachments, setAttachments] = useState<ChatAttachmentItem[]>([]);
@@ -178,6 +186,11 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const loadedThreadsRef = useRef<Set<string>>(new Set());
   const activeThreadIdRef = useRef<string | null>(null);
+  const clientIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -446,6 +459,172 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
     loadThreadMessages(activeAgent.id, activeThreadId);
   }, [activeAgent.id, activeThreadId, loadThreadMessages]);
 
+  // Sincronización en tiempo real por WebSocket del hilo activo (Web <-> Android)
+  useEffect(() => {
+    if (!activeThreadId || typeof window === 'undefined') return;
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const rawBase = (apiClient.defaults.baseURL || window.location.origin).replace(/\/$/, '');
+    const wsBase = rawBase.startsWith('http')
+      ? rawBase.replace(/^http/, 'ws')
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${rawBase}`;
+    const wsUrl = `${wsBase}/api/kogniboard/ws/threads/${activeThreadId}`;
+
+    const connect = () => {
+      if (cancelled) return;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        reconnectTimer = setTimeout(connect, 3000);
+        return;
+      }
+
+      ws.onopen = () => {
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send('ping');
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (event) => {
+        if (cancelled || typeof event.data !== 'string' || event.data === 'pong') return;
+        let ev: any;
+        try {
+          ev = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.origin_client_id && ev.origin_client_id === clientIdRef.current) return;
+        if (ev.thread_id && ev.thread_id !== activeThreadId) return;
+
+        if (ev.type === 'thread_updated' && ev.thread) {
+          setThreadsByAgent((prev) => ({
+            ...prev,
+            [activeAgent.id]: (prev[activeAgent.id] || []).map((t) =>
+              t.id === ev.thread.id ? { ...t, ...ev.thread } : t
+            ),
+          }));
+        } else if (ev.type === 'user_message' && ev.message) {
+          setMessagesByThread((prev) => {
+            const list = prev[activeThreadId] || [];
+            if (list.some((m) => m.id === ev.message.id)) return prev;
+            return { ...prev, [activeThreadId]: [...list, ev.message] };
+          });
+        } else if (ev.type === 'turn_queue' && Array.isArray(ev.queue)) {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            turnQueue: ev.queue,
+          }));
+        } else if (ev.type === 'agent_start' && ev.agent_id) {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            sending: true,
+            streamingAgentId: ev.agent_id,
+            streamingText: '',
+            isReasoning: false,
+            activeTools: [],
+          }));
+        } else if (ev.type === 'reasoning') {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            sending: true,
+            isReasoning: true,
+          }));
+        } else if (ev.type === 'tool_start' && ev.tool_name) {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            sending: true,
+            activeTools: [...cur.activeTools, { name: ev.tool_name, status: 'running' }],
+          }));
+        } else if (ev.type === 'tool_end' && ev.tool_name) {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => {
+            const idx = [...cur.activeTools]
+              .reverse()
+              .findIndex((t) => t.name === ev.tool_name && t.status === 'running');
+            if (idx === -1) return cur;
+            const realIdx = cur.activeTools.length - 1 - idx;
+            const copy = [...cur.activeTools];
+            copy[realIdx] = {
+              ...copy[realIdx],
+              status: ev.status === 'error' ? 'error' : 'done',
+            };
+            return { ...cur, activeTools: copy };
+          });
+        } else if (ev.type === 'delta' && ev.delta) {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            sending: true,
+            isReasoning: false,
+            streamingAgentId: cur.streamingAgentId || ev.agent_id || activeAgent.id,
+            streamingText: (cur.streamingText || '') + ev.delta,
+          }));
+        } else if ((ev.type === 'agent_done' || ev.type === 'done') && ev.agent_message) {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            sending: false,
+            streamingText: '',
+            streamingAgentId: null,
+            isReasoning: false,
+            activeTools: [],
+          }));
+          setMessagesByThread((prev) => {
+            const list = prev[activeThreadId] || [];
+            if (list.some((m) => m.id === ev.agent_message.id)) return prev;
+            return { ...prev, [activeThreadId]: [...list, ev.agent_message] };
+          });
+        } else if (ev.type === 'turn_complete' || ev.type === 'error') {
+          updateThreadRuntime(activeThreadId, activeAgent.id, (cur) => ({
+            ...cur,
+            sending: false,
+            streamingText: '',
+            streamingAgentId: null,
+            turnQueue: [],
+            isReasoning: false,
+            activeTools: [],
+          }));
+        }
+      };
+
+      const scheduleReconnect = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!cancelled) {
+          reconnectTimer = setTimeout(connect, 3000);
+        }
+      };
+
+      ws.onclose = scheduleReconnect;
+      ws.onerror = () => {
+        try {
+          ws?.close();
+        } catch {
+          // ignore
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (pingTimer) clearInterval(pingTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [activeThreadId, activeAgent.id, updateThreadRuntime]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, sending, streamingText, activeThreadId]);
@@ -599,6 +778,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
       sending: true,
       streamingText: '',
       streamingAgentId: targetAgent.id,
+      turnQueue: [],
       isReasoning: false,
       activeTools: [],
       activeConsult: null,
@@ -615,6 +795,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
       thread_id: threadId,
       role: 'user',
       content: text,
+      attachments: currentAttachments,
       created_at: new Date().toISOString(),
     };
     loadedThreadsRef.current.add(threadId);
@@ -648,6 +829,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
+          'X-KogniBoard-Client-Id': clientIdRef.current,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
@@ -710,10 +892,17 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 ),
               }));
             } else if (ev.type === 'user_message' && ev.message) {
+              const serverMsg: DirectMessage = {
+                ...ev.message,
+                attachments:
+                  Array.isArray(ev.message.attachments) && ev.message.attachments.length > 0
+                    ? ev.message.attachments
+                    : currentAttachments,
+              };
               setMessagesByThread((prev) => ({
                 ...prev,
                 [threadId]: (prev[threadId] || []).map((m) =>
-                  m.id === optimisticId ? ev.message : m
+                  m.id === optimisticId ? serverMsg : m
                 ),
               }));
             } else if (ev.type === 'warning' && ev.message) {
@@ -721,6 +910,11 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 setVisionWarning(ev.message);
               }
               toast.warning(ev.message);
+            } else if (ev.type === 'turn_queue' && Array.isArray(ev.queue)) {
+              updateThreadRuntime(threadId, targetAgent.id, (cur) => ({
+                ...cur,
+                turnQueue: ev.queue,
+              }));
             } else if (ev.type === 'agent_start' && ev.agent_id) {
               accumulated = '';
               updateThreadRuntime(threadId, targetAgent.id, (cur) => ({
@@ -829,6 +1023,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 ...cur,
                 streamingText: '',
                 streamingAgentId: null,
+                turnQueue: [],
                 isReasoning: false,
                 activeTools: [],
               }));
@@ -962,6 +1157,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
         sending: false,
         streamingText: '',
         streamingAgentId: null,
+        turnQueue: [],
         isReasoning: false,
         activeTools: [],
         activeConsult: null,
@@ -1076,6 +1272,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
       setSavedArtifacts((prev) => ({
         ...prev,
         [msg.id]: {
+          document_id: resp.data.document_id,
           filename: resp.data.filename,
           folder_path: resp.data.folder_path,
         },
@@ -1116,6 +1313,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
       setSavedMsgMap((prev) => ({
         ...prev,
         [msg.id]: {
+          document_id: resp.data.document_id,
           filename: resp.data.filename,
           folder_path: resp.data.folder_path,
         },
@@ -1438,7 +1636,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
           <div className="flex flex-col min-h-0 lg:max-h-[46%]">
             <div className="flex items-center justify-between px-1 pb-2 border-b mb-2 shrink-0">
               <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                Roles de la Empresa
+                Roles del Equipo
               </span>
               <Badge variant="outline" className="text-[10px]">
                 {agents.length}
@@ -2001,12 +2199,31 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                         )}
 
                         {isUser ? (
-                          <p className="whitespace-pre-wrap leading-relaxed text-xs sm:text-sm">
-                            {msg.content}
-                          </p>
+                          (() => {
+                            const parsedUser = parseMessageAttachments(msg.content, msg.attachments);
+                            return (
+                              <div className="space-y-2">
+                                {parsedUser.attachments.length > 0 && (
+                                  <MessageAttachments attachments={parsedUser.attachments} />
+                                )}
+                                {parsedUser.cleanContent && (
+                                  <p className="whitespace-pre-wrap leading-relaxed text-xs sm:text-sm">
+                                    {parsedUser.cleanContent}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()
                         ) : (
                           <>
-                            <AgentMessageContent content={displayContent} />
+                            {Array.isArray(msg.sources) && msg.sources.length > 0 ? (
+                              <KogniBoardCitedContent
+                                content={displayContent}
+                                sources={msg.sources}
+                              />
+                            ) : (
+                              <AgentMessageContent content={displayContent} />
+                            )}
                             {msgArtifact && (
                               <Button
                                 size="sm"
@@ -2066,7 +2283,11 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                               </Button>
                               {savedMsgMap[msg.id] ? (
                                 <a
-                                  href="/documents"
+                                  href={
+                                    savedMsgMap[msg.id].document_id
+                                      ? `/documents?open=${encodeURIComponent(savedMsgMap[msg.id].document_id!)}`
+                                      : '/documents'
+                                  }
                                   target="_blank"
                                   rel="noreferrer"
                                   className="inline-flex items-center gap-1 px-1.5 text-[10px] font-medium text-emerald-500 hover:underline"
@@ -2223,6 +2444,22 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                   </div>
                 )}
 
+                {activeRuntime.turnQueue.length > 0 && (
+                  <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-1.5 text-xs flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-primary shrink-0">Cola de turnos:</span>
+                    {activeRuntime.turnQueue.map((item, idx) => (
+                      <span
+                        key={`${item.agent_id}-${idx}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/80 px-2 py-0.5 text-[11px] text-foreground"
+                      >
+                        <span className="text-muted-foreground font-mono">{idx + 1}.</span>
+                        <span>{item.avatar_emoji || '🤖'}</span>
+                        <span className="font-medium">{item.agent_name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 <div ref={messagesEndRef} />
               </>
             )}
@@ -2247,47 +2484,35 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
             )}
 
             {(attachments.length > 0 || selectedContext.length > 0) && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {attachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="inline-flex items-center gap-1.5 rounded-lg border bg-muted/60 px-2 py-1 text-[11px]"
-                  >
-                    {att.kind === 'image' ? (
-                      <ImageIcon className="h-3.5 w-3.5 text-primary shrink-0" />
-                    ) : (
-                      <FileText className="h-3.5 w-3.5 text-primary shrink-0" />
-                    )}
-                    <span className="max-w-[160px] truncate">{att.filename}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAttachments((prev) => prev.filter((a) => a.id !== att.id))
-                      }
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+              <div className="space-y-1.5">
+                <ComposerAttachmentsBar
+                  attachments={attachments}
+                  onRemove={(id) =>
+                    setAttachments((prev) => prev.filter((a) => a.id !== id))
+                  }
+                />
+                {selectedContext.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedContext.map((ctx) => (
+                      <div
+                        key={`${ctx.doc_source}-${ctx.id}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] text-primary"
+                      >
+                        <FileText className="h-3 w-3 shrink-0" />
+                        <span className="max-w-[160px] truncate">{ctx.name || ctx.title}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedContext((prev) => prev.filter((c) => c.id !== ctx.id))
+                          }
+                          className="hover:opacity-70"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                ))}
-                {selectedContext.map((ctx) => (
-                  <div
-                    key={`${ctx.doc_source}-${ctx.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] text-primary"
-                  >
-                    <FileText className="h-3 w-3 shrink-0" />
-                    <span className="max-w-[160px] truncate">{ctx.name || ctx.title}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedContext((prev) => prev.filter((c) => c.id !== ctx.id))
-                      }
-                      className="hover:opacity-70"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
+                )}
               </div>
             )}
 
@@ -2707,7 +2932,11 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                       </Button>
                       {savedInfo ? (
                         <a
-                          href="/documents"
+                          href={
+                            savedInfo.document_id
+                              ? `/documents?open=${encodeURIComponent(savedInfo.document_id)}`
+                              : '/documents'
+                          }
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500 hover:underline px-2 py-1 rounded-md border border-emerald-500/30 bg-emerald-500/10"

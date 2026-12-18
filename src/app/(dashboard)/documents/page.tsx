@@ -1089,17 +1089,50 @@ export default function DocumentsPage() {
     }
   }, [openEditor]);
 
+  const lastAutoOpenedDocRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!hasMounted) return;
-    const openId = searchParams?.get('open');
-    if (openId && documents.length > 0) {
-      const doc = documents.find(d => d.id === openId);
-      if (doc) {
-        handleOpenItem(doc);
-        const newUrl = window.location.pathname;
-        router.replace(newUrl);
-      }
+    const openId = searchParams?.get('open') || searchParams?.get('doc');
+    if (!openId) {
+      lastAutoOpenedDocRef.current = null;
+      return;
     }
+    if (lastAutoOpenedDocRef.current === openId) return;
+
+    const localDoc = documents.find(d => d.id === openId);
+    if (localDoc) {
+      lastAutoOpenedDocRef.current = openId;
+      handleOpenItem(localDoc);
+      router.replace(window.location.pathname);
+      return;
+    }
+
+    // Si el documento está dentro de una subcarpeta (o la raíz aún no lo contiene),
+    // consultarlo directamente por ID para abrirlo de inmediato.
+    let cancelled = false;
+    lastAutoOpenedDocRef.current = openId;
+    (async () => {
+      try {
+        const res = await apiClient.get(`/api/onlyoffice/document/${openId}`);
+        if (cancelled) return;
+        const fetchedDoc = res.data;
+        if (fetchedDoc?.id) {
+          handleOpenItem(fetchedDoc);
+          router.replace(window.location.pathname);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('No se pudo abrir el documento solicitado por URL:', err);
+          toast.error('No se pudo abrir el documento solicitado.');
+          router.replace(window.location.pathname);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [searchParams, documents, hasMounted, handleOpenItem, router]);
 
   const closeEditor = () => {

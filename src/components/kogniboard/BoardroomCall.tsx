@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { KogniBoardCitedContent } from './KogniBoardCitations';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
@@ -21,6 +22,7 @@ import {
   VideoOff,
   PhoneOff,
   Send,
+  Square,
   Volume2,
   VolumeX,
   FileText,
@@ -34,7 +36,6 @@ import {
   ExternalLink,
   Paperclip,
   X,
-  Image as ImageIcon,
   AlertTriangle,
   ChevronRight,
   Copy,
@@ -42,6 +43,7 @@ import {
   ListTodo,
   Plus,
   Calendar,
+  Wrench,
   UserPlus,
   MessageSquare,
   PanelRightOpen,
@@ -56,12 +58,18 @@ import {
   BoardroomCompany,
   BoardroomMeeting,
   BoardroomTurn,
+  TurnQueueItem,
   ChatAttachmentItem,
   CompanyPendingTask,
 } from './types';
 import { AgentAvatarCard } from './AgentAvatarCard';
 import { AgentMessageContent } from './HtmlBubbleRenderer';
 import { SkillSlashMenu, useSkillSlashMenu } from './SkillSlashMenu';
+import {
+  ComposerAttachmentsBar,
+  MessageAttachments,
+  parseMessageAttachments,
+} from './AttachmentPreview';
 
 /** Renderiza contenido markdown (GFM) dentro de una burbuja de chat. */
 const ChatMarkdown: React.FC<{ content: string }> = ({ content }) => (
@@ -119,7 +127,11 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
   // Estados por agente para avatares reactivos
   const [thinkingAgentId, setThinkingAgentId] = useState<string | null>(null);
   const [thinkingToolName, setThinkingToolName] = useState<string | null>(null);
+  const [activeTools, setActiveTools] = useState<
+    { name: string; status: 'running' | 'done' | 'error' }[]
+  >([]);
   const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
+  const [turnQueue, setTurnQueue] = useState<TurnQueueItem[]>([]);
   const [audioLevel, setAudioLevel] = useState<number>(0);
 
   // Controles multimedia
@@ -138,7 +150,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
   const [selectedArtifactTurnId, setSelectedArtifactTurnId] = useState<string | null>(null);
   const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
-  const [savedArtifacts, setSavedArtifacts] = useState<Record<string, { filename: string; folder_path: string }>>({});
+  const [savedArtifacts, setSavedArtifacts] = useState<Record<string, { document_id?: string; filename: string; folder_path: string }>>({});
   const [attachments, setAttachments] = useState<ChatAttachmentItem[]>([]);
   const [uploadingFile, setUploadingFile] = useState<boolean>(false);
   const [selectedContext, setSelectedContext] = useState<SelectedContextItem[]>([]);
@@ -162,8 +174,67 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
   useEffect(() => {
     autoSpeakRef.current = autoSpeakFallback;
   }, [autoSpeakFallback]);
+
+  const hasSyncedContextRef = useRef(false);
+  useEffect(() => {
+    if (!hasSyncedContextRef.current) {
+      hasSyncedContextRef.current = true;
+      if (selectedContext.length === 0) return;
+    }
+    apiClient
+      .put(`/api/kogniboard/meetings/${meeting.id}/context`, {
+        selected_context: selectedContext,
+      })
+      .catch((err) => {
+        console.warn('No se pudo sincronizar el contexto seleccionado de la videollamada:', err);
+      });
+  }, [meeting.id, selectedContext]);
   const speechQueueRef = useRef<Promise<void>>(Promise.resolve());
   const interimSpeechRef = useRef<((msg: any) => Promise<void>) | null>(null);
+  const turnAbortRef = useRef<AbortController | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeAudioResolveRef = useRef<(() => void) | null>(null);
+  const stopEpochRef = useRef<number>(0);
+
+  const isAgentsBusy = sending || Boolean(thinkingAgentId) || Boolean(speakingAgentId);
+
+  const handleStopAgents = useCallback(() => {
+    stopEpochRef.current += 1;
+
+    if (turnAbortRef.current) {
+      turnAbortRef.current.abort();
+      turnAbortRef.current = null;
+    }
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+        activeAudioRef.current.currentTime = 0;
+        activeAudioRef.current.src = '';
+      } catch {
+        // ignorar errores al detener audio
+      }
+      activeAudioRef.current = null;
+    }
+    if (activeAudioResolveRef.current) {
+      const resolveAudio = activeAudioResolveRef.current;
+      activeAudioResolveRef.current = null;
+      resolveAudio();
+    }
+    speechQueueRef.current = Promise.resolve();
+
+    setSending(false);
+    setThinkingAgentId(null);
+    setThinkingToolName(null);
+    setTurnQueue([]);
+    setActiveTools([]);
+    setSpeakingAgentId(null);
+    setAudioLevel(0);
+  }, []);
 
   // Sincronizar el vídeo local después de montar/actualizar el recuadro.
   useEffect(() => {
@@ -239,17 +310,52 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
     : null;
 
   const getArtifactTitle = (turn: BoardroomTurn): string => {
-    const md = turn.artifact_markdown || '';
-    const lines = md.split('\n').map((l) => l.trim());
+    const raw = (turn.artifact_markdown || '').trim();
+    if (!raw) return `Propuesta de ${turn.speaker_name} - ${meeting.title}`;
+
+    // 1. Si el artefacto contiene HTML, extraer <h1>..<h3> o <title> (ignorando <style>/<script>)
+    const withoutStyleScript = raw
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    const htmlHeadingMatch =
+      withoutStyleScript.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i) ||
+      withoutStyleScript.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    if (htmlHeadingMatch?.[1]) {
+      const cleanedHtmlTitle = htmlHeadingMatch[1]
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanedHtmlTitle) {
+        return cleanedHtmlTitle.length > 80
+          ? `${cleanedHtmlTitle.slice(0, 77)}...`
+          : cleanedHtmlTitle;
+      }
+    }
+
+    // 2. Markdown heading (# .. ####)
+    const lines = withoutStyleScript.split('\n').map((l) => l.trim());
     const firstHeading = lines
-      .find((l) => l.startsWith('#'))
+      .find((l) => /^#{1,4}\s+/.test(l))
       ?.replace(/^#+\s*/, '')
       .replace(/\*\*/g, '')
       .trim();
     if (firstHeading) return firstHeading;
 
+    // 3. Primera línea de texto legible (sin etiquetas HTML ni fences)
     const firstTextLine = lines
-      .find((l) => l.length > 0 && !l.startsWith('```') && !l.startsWith('|') && !l.startsWith('---'))
+      .find(
+        (l) =>
+          l.length > 0 &&
+          !l.startsWith('```') &&
+          !l.startsWith('|') &&
+          !l.startsWith('---') &&
+          !l.startsWith('<')
+      )
       ?.replace(/^[-*>\s]+/, '')
       .replace(/\*\*/g, '')
       .trim();
@@ -257,7 +363,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       return firstTextLine.length > 80 ? `${firstTextLine.slice(0, 77)}...` : firstTextLine;
     }
 
-    return `Artefacto de ${turn.speaker_name}`;
+    return `Propuesta de ${turn.speaker_name} - ${meeting.title}`;
   };
 
   const handleCopyArtifact = async (turn: BoardroomTurn) => {
@@ -276,7 +382,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [turns]);
+  }, [turns, thinkingAgentId, activeTools]);
 
   // Analizador WebAudio para animar el avatar activo según amplitud real
   const attachAudioMeter = useCallback((stream: MediaStream) => {
@@ -322,14 +428,43 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
           if (msg.type === 'agent_thinking') {
             setThinkingAgentId(msg.agent_id);
             setThinkingToolName(null);
+            setActiveTools([]);
+          } else if (msg.type === 'turn_queue' && Array.isArray(msg.queue)) {
+            setTurnQueue(msg.queue);
+          } else if (msg.type === 'agent_mention') {
+            toast.info(
+              `🏷️ ${msg.from_agent_name || 'Un agente'} etiquetó a ${msg.to_agent_name || 'un colega'} en la cola de turnos`
+            );
           } else if (msg.type === 'agent_tool_start') {
             setThinkingAgentId(msg.agent_id);
             setThinkingToolName(msg.tool_name || null);
+            if (msg.tool_name) {
+              setActiveTools((prev) => [
+                ...prev,
+                { name: String(msg.tool_name), status: 'running' },
+              ]);
+            }
           } else if (msg.type === 'agent_tool_end') {
             setThinkingToolName(null);
+            if (msg.tool_name) {
+              setActiveTools((prev) => {
+                const revIdx = [...prev]
+                  .reverse()
+                  .findIndex((t) => t.name === msg.tool_name && t.status === 'running');
+                if (revIdx === -1) return prev;
+                const realIdx = prev.length - 1 - revIdx;
+                const copy = [...prev];
+                copy[realIdx] = {
+                  ...copy[realIdx],
+                  status: msg.error || msg.status === 'error' ? 'error' : 'done',
+                };
+                return copy;
+              });
+            }
           } else if (msg.type === 'agent_speaking_start') {
             setThinkingAgentId(null);
             setThinkingToolName(null);
+            setActiveTools([]);
             setSpeakingAgentId(msg.agent_id);
           } else if (msg.type === 'agent_speaking_end') {
             setSpeakingAgentId((prev) => (prev === msg.agent_id ? null : prev));
@@ -344,7 +479,18 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
             }
           } else if (msg.type === 'user_turn') {
             setTurns((prev) => {
-              if (prev.some((t) => t.id === msg.turn_id)) return prev;
+              const incomingAtts: ChatAttachmentItem[] = Array.isArray(msg.attachments)
+                ? msg.attachments
+                : [];
+              const existingIdx = prev.findIndex((t) => t.id === msg.turn_id);
+              if (existingIdx !== -1) {
+                if (incomingAtts.length > 0 && !(prev[existingIdx].attachments?.length)) {
+                  const copy = [...prev];
+                  copy[existingIdx] = { ...copy[existingIdx], attachments: incomingAtts };
+                  return copy;
+                }
+                return prev;
+              }
               return [
                 ...prev,
                 {
@@ -354,6 +500,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                   speaker_name: 'Tú',
                   speaker_role: 'Fundador / Director',
                   content: msg.content,
+                  attachments: incomingAtts,
                   created_at: new Date().toISOString(),
                 },
               ];
@@ -410,6 +557,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
           } else if (msg.type === 'agent_reply') {
             setThinkingAgentId(null);
             setThinkingToolName(null);
+            setActiveTools([]);
             setTurns((prev) => {
               if (prev.some((t) => t.id === msg.turn_id)) return prev;
               return [
@@ -423,6 +571,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                   speaker_role: msg.speaker_role,
                   content: msg.content,
                   artifact_markdown: msg.artifact_markdown,
+                  sources: Array.isArray(msg.sources) ? msg.sources : [],
                   voice_id: msg.voice_id,
                   created_at: new Date().toISOString(),
                 },
@@ -549,9 +698,10 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
 
   useEffect(() => {
     return () => {
+      handleStopAgents();
       disconnectWebRTC();
     };
-  }, [disconnectWebRTC]);
+  }, [disconnectWebRTC, handleStopAgents]);
 
   // Hilo común: refrescar el historial fusionado (chat + llamada) del backend
   useEffect(() => {
@@ -636,16 +786,21 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
     voice: string,
     speed: number,
     ttsEngine?: string,
-    elevenlabsVoiceId?: string | null
+    elevenlabsVoiceId?: string | null,
+    epoch: number = stopEpochRef.current
   ) => {
+    if (epoch !== stopEpochRef.current) return;
     setSpeakingAgentId(agentId);
     let animId: number | null = null;
+    const ttsController = new AbortController();
+    ttsAbortRef.current = ttsController;
     try {
       const resp = await apiClient.post(
         '/api/kogniboard/tts/preview',
         { text, voice, speed, tts_engine: ttsEngine || 'auto', elevenlabs_voice_id: elevenlabsVoiceId || null },
-        { responseType: 'blob' }
+        { responseType: 'blob', signal: ttsController.signal }
       );
+      if (epoch !== stopEpochRef.current || ttsController.signal.aborted) return;
       // X-TTS-Engine = motor real usado; si se esperaba ElevenLabs y el
       // backend cayó a Kokoro (cuota/cooldown/error), hacerlo visible.
       if (
@@ -658,6 +813,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       }
       const url = URL.createObjectURL(resp.data);
       const audio = new Audio(url);
+      activeAudioRef.current = audio;
       // Simular pulso suave si el navegador bloquea MediaElementSource por CORS
       const pulse = () => {
         setAudioLevel(0.35 + Math.random() * 0.45);
@@ -665,18 +821,39 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       };
       audio.onplay = () => pulse();
       await new Promise<void>((resolve) => {
-        audio.onended = () => resolve();
-        audio.onerror = () => resolve();
-        audio.play().catch(() => resolve());
+        const finish = () => {
+          if (activeAudioResolveRef.current === finish) {
+            activeAudioResolveRef.current = null;
+          }
+          if (activeAudioRef.current === audio) {
+            activeAudioRef.current = null;
+          }
+          resolve();
+        };
+        activeAudioResolveRef.current = finish;
+        audio.onended = finish;
+        audio.onerror = finish;
+        audio.play().catch(finish);
       });
       URL.revokeObjectURL(url);
-    } catch (err) {
+    } catch (err: any) {
+      if (
+        err?.name === 'AbortError' ||
+        err?.name === 'CanceledError' ||
+        err?.code === 'ERR_CANCELED' ||
+        epoch !== stopEpochRef.current
+      ) {
+        return;
+      }
       console.warn('TTS fallback error:', err);
       toast.error('No se pudo reproducir la voz del agente (TTS). Revisa Kokoro/ElevenLabs en el backend.');
     } finally {
+      if (ttsAbortRef.current === ttsController) {
+        ttsAbortRef.current = null;
+      }
       if (animId) cancelAnimationFrame(animId);
       setAudioLevel(0);
-      setSpeakingAgentId(null);
+      setSpeakingAgentId((prev) => (prev === agentId ? null : prev));
     }
   };
 
@@ -691,7 +868,8 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
     ttsEngine?: string,
     elevenlabsVoiceId?: string | null
   ): Promise<void> => {
-    const run = () => playReplyAudioNow(agentId, text, voice, speed, ttsEngine, elevenlabsVoiceId);
+    const epoch = stopEpochRef.current;
+    const run = () => playReplyAudioNow(agentId, text, voice, speed, ttsEngine, elevenlabsVoiceId, epoch);
     const p = speechQueueRef.current.then(run, run);
     speechQueueRef.current = p.catch(() => undefined);
     return p;
@@ -754,6 +932,9 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
     setAttachments([]);
     setVisionWarning(null);
     setSending(true);
+    const runEpoch = stopEpochRef.current;
+    const controller = new AbortController();
+    turnAbortRef.current = controller;
     try {
       const image_base64 = withVision ? captureVideoFrame() : undefined;
       const selectedEngine =
@@ -765,25 +946,35 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
           ? window.localStorage.getItem(`kognito_agent_engine_model_${selectedEngine}`) || undefined
           : undefined;
 
-      const MAX_STEPS = 4;
+      const MAX_STEPS = Math.min(12, Math.max(8, activeAgents.length + 2));
       let nextAgentId: string | null = targetAgentId;
+      let pendingQueue: TurnQueueItem[] = [];
       const spokenAgentIds: string[] = [];
 
       for (let step = 0; step < MAX_STEPS; step++) {
-        const resp = await apiClient.post(`/api/kogniboard/meetings/${meeting.id}/turn`, {
-          text: step === 0 ? text : '__continuation__',
-          target_agent_id: nextAgentId,
-          voice_mode: true,
-          image_base64: step === 0 ? image_base64 : undefined,
-          attachments: step === 0 ? currentAttachments : [],
-          selected_context: step === 0 ? currentContext : [],
-          engine: selectedEngine,
-          engine_model: selectedEngineModel,
-          single_step: true,
-          is_continuation: step > 0,
-          chain_step: step,
-          spoken_agent_ids: spokenAgentIds,
-        });
+        if (controller.signal.aborted || runEpoch !== stopEpochRef.current) break;
+
+        const resp = await apiClient.post(
+          `/api/kogniboard/meetings/${meeting.id}/turn`,
+          {
+            text: step === 0 ? text : '__continuation__',
+            target_agent_id: nextAgentId,
+            voice_mode: true,
+            image_base64: step === 0 ? image_base64 : undefined,
+            attachments: step === 0 ? currentAttachments : [],
+            selected_context: step === 0 ? currentContext : [],
+            engine: selectedEngine,
+            engine_model: selectedEngineModel,
+            single_step: true,
+            is_continuation: step > 0,
+            chain_step: step,
+            spoken_agent_ids: spokenAgentIds,
+            pending_agent_ids: pendingQueue.map((q) => q.agent_id),
+          },
+          { signal: controller.signal }
+        );
+
+        if (controller.signal.aborted || runEpoch !== stopEpochRef.current) break;
 
         if (resp.data?.warning) {
           setVisionWarning(resp.data.warning);
@@ -792,18 +983,34 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
 
         const replies = resp.data?.replies || [];
         const userTurnId = resp.data?.user_turn_id;
+        const resolvedUserAttachments: ChatAttachmentItem[] =
+          Array.isArray(resp.data?.user_attachments) && resp.data.user_attachments.length > 0
+            ? resp.data.user_attachments
+            : currentAttachments;
         setTurns((prev) => {
           const next = [...prev];
-          if (step === 0 && userTurnId && !next.some((t) => t.id === userTurnId)) {
-            next.push({
-              id: userTurnId,
-              meeting_id: meeting.id,
-              speaker_type: 'user',
-              speaker_name: 'Tú',
-              speaker_role: 'Fundador / Director',
-              content: text,
-              created_at: new Date().toISOString(),
-            });
+          if (step === 0 && userTurnId) {
+            const existingIdx = next.findIndex((t) => t.id === userTurnId);
+            if (existingIdx === -1) {
+              next.push({
+                id: userTurnId,
+                meeting_id: meeting.id,
+                speaker_type: 'user',
+                speaker_name: 'Tú',
+                speaker_role: 'Fundador / Director',
+                content: text,
+                attachments: resolvedUserAttachments,
+                created_at: new Date().toISOString(),
+              });
+            } else if (
+              resolvedUserAttachments.length > 0 &&
+              !(next[existingIdx].attachments?.length)
+            ) {
+              next[existingIdx] = {
+                ...next[existingIdx],
+                attachments: resolvedUserAttachments,
+              };
+            }
           }
           for (const r of replies) {
             if (!next.some((t) => t.id === r.turn_id)) {
@@ -835,6 +1042,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
         }
 
         for (const r of replies) {
+          if (controller.signal.aborted || runEpoch !== stopEpochRef.current) break;
           spokenAgentIds.push(r.agent_id);
           // Esperar a que termine completamente el audio de este agente antes de pasar al siguiente
           if (autoSpeakFallback) {
@@ -842,13 +1050,33 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
           }
         }
 
-        nextAgentId = resp.data?.next_agent_id || null;
+        if (controller.signal.aborted || runEpoch !== stopEpochRef.current) break;
+
+        const nextQueue: TurnQueueItem[] = Array.isArray(resp.data?.pending_queue)
+          ? resp.data.pending_queue
+          : [];
+        pendingQueue = nextQueue;
+        setTurnQueue(nextQueue);
+        nextAgentId =
+          nextQueue.length > 0
+            ? nextQueue[0].agent_id
+            : resp.data?.next_agent_id || null;
         if (!nextAgentId) break;
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
-    } catch (err) {
-      console.error('Error enviando turno:', err);
+    } catch (err: any) {
+      if (
+        err?.name !== 'AbortError' &&
+        err?.name !== 'CanceledError' &&
+        err?.code !== 'ERR_CANCELED'
+      ) {
+        console.error('Error enviando turno:', err);
+      }
     } finally {
+      if (turnAbortRef.current === controller) {
+        turnAbortRef.current = null;
+      }
+      setTurnQueue([]);
       setSending(false);
     }
   };
@@ -857,12 +1085,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
     if (!turn.artifact_markdown || savingArtifactId) return;
     setSavingArtifactId(turn.id);
     try {
-      const firstHeading = turn.artifact_markdown
-        .split('\n')
-        .map((l) => l.trim())
-        .find((l) => l.startsWith('#'))
-        ?.replace(/^#+\s*/, '');
-      const title = firstHeading || `Propuesta de ${turn.speaker_name} - ${meeting.title}`;
+      const title = getArtifactTitle(turn);
       const resp = await apiClient.post(`/api/kogniboard/companies/${company.id}/cloud-docs`, {
         title,
         content_markdown: turn.artifact_markdown,
@@ -873,6 +1096,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
       setSavedArtifacts((prev) => ({
         ...prev,
         [turn.id]: {
+          document_id: resp.data.document_id,
           filename: resp.data.filename,
           folder_path: resp.data.folder_path,
         },
@@ -1310,7 +1534,25 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                           {t.speaker_role && <span className="text-[10px] text-muted-foreground">{t.speaker_role}</span>}
                         </span>
                       </div>
-                      <ChatMarkdown content={t.content} />
+                      {t.speaker_type === 'user' ? (
+                        (() => {
+                          const parsedTurn = parseMessageAttachments(t.content, t.attachments);
+                          return (
+                            <div className="space-y-1.5">
+                              {parsedTurn.attachments.length > 0 && (
+                                <MessageAttachments attachments={parsedTurn.attachments} compact />
+                              )}
+                              {parsedTurn.cleanContent && (
+                                <ChatMarkdown content={parsedTurn.cleanContent} />
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : Array.isArray(t.sources) && t.sources.length > 0 ? (
+                        <KogniBoardCitedContent content={t.content} sources={t.sources} className="text-xs" />
+                      ) : (
+                        <ChatMarkdown content={t.content} />
+                      )}
                       {t.artifact_markdown && (
                         <Button
                           size="sm"
@@ -1323,6 +1565,77 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                       )}
                     </div>
                   )
+                )}
+                {(() => {
+                  const thinkingAgent = thinkingAgentId
+                    ? company.agents.find((a) => a.id === thinkingAgentId)
+                    : null;
+                  if (!thinkingAgent) return null;
+                  return (
+                    <div className="kb-enter kb-bubble-agent mr-6 p-3 text-xs space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="font-semibold text-foreground flex items-center gap-1.5">
+                          <span
+                            className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[11px] shrink-0"
+                            style={{ backgroundColor: thinkingAgent.avatar_color }}
+                          >
+                            {thinkingAgent.avatar_emoji || '🤖'}
+                          </span>
+                          <span>{thinkingAgent.name}</span>
+                        </span>
+                        <span className="flex items-center gap-1 text-primary">
+                          <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
+                          En vivo
+                        </span>
+                      </div>
+                      {activeTools.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {activeTools.map((tool, i) => (
+                            <span
+                              key={`${tool.name}-${i}`}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                                tool.status === 'running'
+                                  ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                                  : tool.status === 'error'
+                                  ? 'bg-destructive/10 text-destructive border-destructive/30'
+                                  : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                              }`}
+                            >
+                              {tool.status === 'running' ? (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              ) : (
+                                <Wrench className="h-2.5 w-2.5" />
+                              )}
+                              {tool.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                        <span>
+                          {activeTools.length > 0
+                            ? 'Consultando herramientas de KognitoAI...'
+                            : `${thinkingAgent.name} está analizando...`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+                {turnQueue.length > 0 && (
+                  <div className="rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-primary shrink-0">Cola de turnos:</span>
+                    {turnQueue.map((item, idx) => (
+                      <span
+                        key={`${item.agent_id}-${idx}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] text-foreground"
+                      >
+                        <span className="text-muted-foreground font-mono">{idx + 1}.</span>
+                        <span>{item.avatar_emoji || '🤖'}</span>
+                        <span className="font-medium">{item.agent_name}</span>
+                      </span>
+                    ))}
+                  </div>
                 )}
                 <div ref={transcriptEndRef} />
               </>
@@ -1505,41 +1818,33 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
               </div>
             )}
             {(attachments.length > 0 || selectedContext.length > 0) && (
-              <div className="flex flex-wrap items-center gap-1">
-                {attachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="inline-flex items-center gap-1 rounded-md border bg-muted/60 px-1.5 py-0.5 text-[10px]"
-                  >
-                    {att.kind === 'image' ? (
-                      <ImageIcon className="h-3 w-3 text-primary shrink-0" />
-                    ) : (
-                      <FileText className="h-3 w-3 text-primary shrink-0" />
-                    )}
-                    <span className="max-w-[120px] truncate">{att.filename}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
+              <div className="space-y-1.5">
+                <ComposerAttachmentsBar
+                  attachments={attachments}
+                  onRemove={(id) =>
+                    setAttachments((prev) => prev.filter((a) => a.id !== id))
+                  }
+                  compact
+                />
+                {selectedContext.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {selectedContext.map((ctx) => (
+                      <div
+                        key={`${ctx.doc_source}-${ctx.id}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary"
+                      >
+                        <FileText className="h-2.5 w-2.5 shrink-0" />
+                        <span className="max-w-[120px] truncate">{ctx.name || ctx.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedContext((prev) => prev.filter((c) => c.id !== ctx.id))}
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                ))}
-                {selectedContext.map((ctx) => (
-                  <div
-                    key={`${ctx.doc_source}-${ctx.id}`}
-                    className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary"
-                  >
-                    <FileText className="h-2.5 w-2.5 shrink-0" />
-                    <span className="max-w-[120px] truncate">{ctx.name || ctx.title}</span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedContext((prev) => prev.filter((c) => c.id !== ctx.id))}
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                ))}
+                )}
               </div>
             )}
             <input
@@ -1613,15 +1918,27 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                   <Camera className="h-4 w-4" />
                 </Button>
               )}
-              <Button
-                size="icon"
-                className="h-9 w-9 shrink-0 rounded-xl"
-                disabled={sending || (!inputText.trim() && attachments.length === 0 && selectedContext.length === 0)}
-                onClick={() => handleSendText(false)}
-                title="Enviar mensaje al equipo"
-              >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              </Button>
+              {isAgentsBusy ? (
+                <Button
+                  size="icon"
+                  variant="destructive"
+                  className="h-9 w-9 shrink-0 rounded-xl"
+                  onClick={handleStopAgents}
+                  title="Detener agentes y audio"
+                >
+                  <Square className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Button
+                  size="icon"
+                  className="h-9 w-9 shrink-0 rounded-xl"
+                  disabled={!inputText.trim() && attachments.length === 0 && selectedContext.length === 0}
+                  onClick={() => handleSendText(false)}
+                  title="Enviar mensaje al equipo"
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              )}
             </div>
           </div>
         </Card>
@@ -1691,7 +2008,11 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                       </Button>
                       {savedInfo ? (
                         <a
-                          href="/documents"
+                          href={
+                            savedInfo.document_id
+                              ? `/documents?open=${encodeURIComponent(savedInfo.document_id)}`
+                              : '/documents'
+                          }
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500 hover:underline px-2 py-1 rounded-md border border-emerald-500/30 bg-emerald-500/10"

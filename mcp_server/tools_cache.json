@@ -5431,5 +5431,42 @@
         "command"
       ]
     }
+  },
+  {
+    "name": "list_analyses",
+    "description": "Lista los títulos, IDs (UUID), tipos y fechas de los análisis e insights guardados en la cuenta del usuario (análisis de documentos, colecciones, semánticos, Deep Research, código y notas). Úsala primero para encontrar el `analysis_id` exacto antes de llamar a `get_analysis_detail` para leer y citar un análisis específico.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Texto opcional para filtrar análisis por título o nombre de archivo (búsqueda parcial)."
+        },
+        "analysis_type": {
+          "type": "string",
+          "description": "Tipo opcional de análisis para filtrar (ej: 'document', 'collection', 'semantic', 'deep_research', 'code', 'single_note', 'web_analysis')."
+        },
+        "limit": {
+          "default": 25,
+          "description": "Cantidad máxima de análisis a listar (por defecto 25, máximo 100).",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_analysis_detail",
+    "description": "Obtiene el contenido completo de un análisis guardado (`AnalysisTask`) por su `analysis_id` (o título parcial) y lo devuelve como fuente citable (`analysis://<id>`). Úsala después de `list_analyses` para leer resúmenes ejecutivos, hallazgos, brechas, informes de Deep Research o insights y citarlos con `[1]`, `[2]`, etc.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "analysis_id": {
+          "type": "string",
+          "description": "ID UUID exacto del análisis (obtenido con `list_analyses`)."
+        }
+      }
+    }
   }
 ]

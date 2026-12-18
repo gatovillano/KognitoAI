@@ -88,6 +88,8 @@ class Source(BaseModel):
             if "github.com" in url:
                 return SourceType.GITHUB
             return SourceType.WEB
+        if url.startswith("onlyoffice://") or metadata.get("onlyoffice_document_id"):
+            return SourceType.DOCUMENT
         if url.startswith("note://") or metadata.get("note_id"):
             return SourceType.NOTE
         if url.startswith("memory://") or metadata.get("memory_id"):
@@ -163,7 +165,16 @@ def format_context_with_sources(sources: List[Source]) -> str:
         elif source_type_val == "memory":
             type_label = "Memoria del Usuario"
         elif source_type_val == "graph":
-            type_label = "Grafo de Conocimiento"
+            if str(source.url or "").startswith("analysis://") or (source.metadata or {}).get("analysis_id"):
+                type_label = "Análisis / Insight"
+            else:
+                type_label = "Grafo de Conocimiento"
+        elif (
+            str(source.url or "").startswith("onlyoffice://")
+            or (source.metadata or {}).get("source_origin") == "onlyoffice"
+            or (source.metadata or {}).get("onlyoffice_document_id")
+        ):
+            type_label = "Documento OnlyOffice (Nube)"
         else:
             type_label = "Documento Local"
 
@@ -220,6 +231,34 @@ def create_document_source(source_id: int, title: str, file_path: str, snippet: 
     )
 
 
+def create_onlyoffice_source(
+    source_id: int,
+    title: str,
+    document_id: str,
+    snippet: str,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Source:
+    """
+    Función helper para crear una fuente de documento OnlyOffice en la nube de KognitoAI.
+    """
+    clean_title = str(title or "Documento OnlyOffice").strip()
+    if clean_title.startswith("[OnlyOffice]"):
+        clean_title = clean_title.replace("[OnlyOffice]", "", 1).strip() or "Documento OnlyOffice"
+    doc_id = str(document_id).strip()
+    merged_metadata = dict(metadata or {})
+    merged_metadata.setdefault("onlyoffice_document_id", doc_id)
+    merged_metadata.setdefault("source_origin", "onlyoffice")
+    merged_metadata.setdefault("file_name", clean_title)
+    return Source(
+        id=source_id,
+        title=clean_title,
+        url=f"onlyoffice://{doc_id}",
+        snippet=snippet,
+        type=SourceType.DOCUMENT,
+        metadata=merged_metadata,
+    )
+
+
 def create_memory_source(source_id: int, title: str, memory_id: str, snippet: str,
                           metadata: Optional[Dict[str, Any]] = None) -> Source:
     """
@@ -263,6 +302,30 @@ def create_note_source(source_id: int, title: str, note_id: str, snippet: str,
         snippet=snippet,
         type=SourceType.NOTE,
         metadata=metadata or {}
+    )
+
+
+def create_analysis_source(
+    source_id: int,
+    title: str,
+    analysis_id: str,
+    snippet: str,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Source:
+    """
+    Función helper para crear una fuente de análisis / insight guardado en AnalysisTask.
+    """
+    aid = str(analysis_id).strip()
+    merged_metadata = dict(metadata or {})
+    merged_metadata.setdefault("analysis_id", aid)
+    merged_metadata.setdefault("source_origin", "analysis")
+    return Source(
+        id=source_id,
+        title=str(title or f"Análisis {aid[:8]}").strip(),
+        url=f"analysis://{aid}",
+        snippet=snippet,
+        type=SourceType.GRAPH,
+        metadata=merged_metadata,
     )
 
 

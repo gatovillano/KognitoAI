@@ -48,6 +48,7 @@ import {
   ChevronDown,
   ChevronUp,
   KeyRound,
+  Share2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import apiClient from '@/lib/api';
@@ -70,6 +71,7 @@ import { ElevenLabsSettingsModal } from './ElevenLabsSettingsModal';
 import { BoardroomCall } from './BoardroomCall';
 import { AgentDirectChat } from './AgentDirectChat';
 import { GoogleMeetModal } from './GoogleMeetModal';
+import { ShareCompanyModal } from './ShareCompanyModal';
 
 const PROMPT_CLAMP_LINES = 3;
 const COMPANY_MISSION_CLAMP_LINES = 30;
@@ -142,21 +144,21 @@ const AgentPrompt: React.FC<{ text: string }> = ({ text }) => {
 };
 
 /**
- * Texto truncado a un número máximo de líneas renderizadas; permite
- * expandir para leerlo completo y volver a contraerlo. Detecta si hay
- * desbordamiento real según el ancho disponible.
+ * Contenido Markdown (GFM) truncado a una altura equivalente a un número
+ * máximo de líneas; permite expandir para leerlo completo y volver a contraerlo.
+ * Detecta si hay desbordamiento real según el ancho disponible.
  */
-const ClampedLines: React.FC<{ text: string; maxLines?: number; className?: string }> = ({
+const ClampedMarkdown: React.FC<{ text: string; maxLines?: number; className?: string }> = ({
   text,
   maxLines = COMPANY_MISSION_CLAMP_LINES,
   className,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
-  const textRef = useRef<HTMLParagraphElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const el = textRef.current;
+    const el = containerRef.current;
     if (!el) return;
 
     const measure = () => {
@@ -174,22 +176,38 @@ const ClampedLines: React.FC<{ text: string; maxLines?: number; className?: stri
 
   return (
     <div className="space-y-1">
-      <p
-        ref={textRef}
-        className={className || 'text-sm text-muted-foreground leading-relaxed whitespace-pre-wrap break-words'}
+      <div
+        ref={containerRef}
+        className={
+          className ||
+          'prose prose-sm dark:prose-invert max-w-none text-xs sm:text-sm text-muted-foreground leading-relaxed break-words ' +
+            '[&_p]:my-1.5 [&_p]:leading-relaxed ' +
+            '[&_ul]:my-1.5 [&_ul]:pl-4 [&_ol]:my-1.5 [&_ol]:pl-4 [&_li]:my-0.5 ' +
+            '[&_h1]:my-1.5 [&_h1]:text-base [&_h1]:font-semibold [&_h1]:text-foreground ' +
+            '[&_h2]:my-1.5 [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:text-foreground ' +
+            '[&_h3]:my-1.5 [&_h3]:text-xs [&_h3]:font-semibold [&_h3]:text-foreground ' +
+            '[&_h4]:my-1.5 [&_h4]:text-xs [&_h4]:font-semibold [&_h4]:text-foreground ' +
+            '[&_strong]:text-foreground ' +
+            '[&_blockquote]:my-1.5 [&_blockquote]:pl-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border ' +
+            '[&_pre]:my-1.5 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_pre]:bg-muted/60 [&_pre]:overflow-x-auto [&_pre]:text-[11px] ' +
+            '[&_code]:text-[11px] [&_code]:bg-muted/60 [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded ' +
+            '[&_pre_code]:bg-transparent [&_pre_code]:p-0 ' +
+            '[&_table]:my-1.5 [&_table]:w-full [&_table]:text-xs ' +
+            '[&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 ' +
+            '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2 ' +
+            '[&_p:first-child]:mt-0 [&_p:last-child]:mb-0'
+        }
         style={
           expanded
             ? undefined
             : {
-                display: '-webkit-box',
-                WebkitBoxOrient: 'vertical',
-                WebkitLineClamp: maxLines,
+                maxHeight: `${maxLines * 1.625}em`,
                 overflow: 'hidden',
               }
         }
       >
-        {text}
-      </p>
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      </div>
       {(overflowing || expanded) && (
         <button
           type="button"
@@ -269,8 +287,16 @@ export const BoardroomHub: React.FC = () => {
   const [agentModalOpen, setAgentModalOpen] = useState(false);
   const [editingAgent, setEditingAgent] = useState<BoardroomAgent | null>(null);
   const [meetModalOpen, setMeetModalOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
 
   const selectedCompany = companies.find((c) => c.id === selectedCompanyId) || null;
+  const canEditSelectedCompany =
+    !selectedCompany?.access_role ||
+    selectedCompany.access_role === 'owner' ||
+    selectedCompany.access_role === 'editor';
+  const sharedMembersCount =
+    (selectedCompany?.direct_shares_count || 0) +
+    (selectedCompany?.workspace_members_count || 0);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -433,7 +459,7 @@ export const BoardroomHub: React.FC = () => {
       await loadData();
       setSelectedCompanyId(resp.data.id);
     } catch (err) {
-      console.error('Error creando empresa:', err);
+      console.error('Error creando equipo:', err);
     }
   };
 
@@ -462,10 +488,10 @@ export const BoardroomHub: React.FC = () => {
         prev.map((c) => (c.id === selectedCompany.id ? resp.data : c))
       );
       setShowEditCompany(false);
-      toast.success('Empresa actualizada.');
+      toast.success('Equipo actualizado.');
     } catch (err) {
-      console.error('Error actualizando empresa:', err);
-      toast.error('No se pudo actualizar la empresa.');
+      console.error('Error actualizando equipo:', err);
+      toast.error('No se pudo actualizar el equipo.');
     } finally {
       setSavingCompany(false);
     }
@@ -478,16 +504,20 @@ export const BoardroomHub: React.FC = () => {
       const resp = await apiClient.patch(`/api/kogniboard/companies/${selectedCompany.id}`, {
         workspace_id: workspaceId || null,
       });
-      setCompanies((prev) => prev.map((c) => (c.id === selectedCompany.id ? resp.data : c)));
+      const updated: BoardroomCompany = resp.data;
+      setCompanies((prev) => prev.map((c) => (c.id === selectedCompany.id ? updated : c)));
       const wsName = workspaces.find((w) => w.id === workspaceId)?.name;
+      const wsMembers = updated.workspace_members_count || 0;
       toast.success(
         wsName
-          ? `Empresa vinculada al workspace "${wsName}". Documentos, notas y tareas sincronizados.`
-          : 'Empresa cambiada a modo Global (sin workspace).'
+          ? wsMembers > 0
+            ? `Equipo vinculado al workspace "${wsName}". Accesible automáticamente para ${wsMembers} miembro${wsMembers === 1 ? '' : 's'} del workspace.`
+            : `Equipo vinculado al workspace "${wsName}". Documentos, notas y tareas sincronizados.`
+          : 'Equipo cambiado a modo Global (sin workspace).'
       );
     } catch (err) {
-      console.error('Error actualizando workspace de la empresa:', err);
-      toast.error('No se pudo actualizar el workspace de la empresa.');
+      console.error('Error actualizando workspace del equipo:', err);
+      toast.error('No se pudo actualizar el workspace del equipo.');
     } finally {
       setUpdatingWorkspace(false);
     }
@@ -592,7 +622,7 @@ export const BoardroomHub: React.FC = () => {
   return (
     <div className="kb-root flex flex-col h-full gap-6 overflow-y-auto pb-8 px-1">
       {/* Header / Hero */}
-      <header className="kb-hero kb-enter px-6 py-6 sm:px-8 sm:py-7">
+      <header className="kb-hero kb-enter shrink-0 px-6 py-6 sm:px-8 sm:py-7">
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="max-w-2xl">
             <span className="kb-eyebrow">
@@ -609,7 +639,7 @@ export const BoardroomHub: React.FC = () => {
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-5 text-sm">
               <span className="text-muted-foreground">
                 <strong className="font-semibold text-foreground">{companies.length}</strong>{' '}
-                empresa{companies.length === 1 ? '' : 's'}
+                equipo{companies.length === 1 ? '' : 's'}
               </span>
               <span className="text-muted-foreground">
                 <strong className="font-semibold text-foreground">{totalAgents}</strong> agentes
@@ -652,15 +682,15 @@ export const BoardroomHub: React.FC = () => {
               </Button>
             </div>
             <Button onClick={() => setShowNewCompany(true)} className="kb-cta-primary gap-2 rounded-lg px-4">
-              <Plus className="h-4 w-4" /> Nueva Empresa
+              <Plus className="h-4 w-4" /> Nuevo Equipo
             </Button>
           </div>
         </div>
       </header>
 
-      {/* Selector de empresas */}
+      {/* Selector de equipos */}
       {companies.length > 0 && (
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-border/70 pb-1">
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 pb-1">
           {companies.map((c) => (
             <Button
               key={c.id}
@@ -675,6 +705,12 @@ export const BoardroomHub: React.FC = () => {
             >
               <Building2 className="h-3.5 w-3.5 opacity-70" />
               {c.name}
+              {c.is_shared && (
+                <Share2
+                  className="h-3 w-3 text-primary/80"
+                  aria-label="Equipo compartido"
+                />
+              )}
               <Badge variant="outline" className="ml-0.5 h-5 px-1.5 text-[10px] font-normal rounded-md">
                 {c.agents.length}
               </Badge>
@@ -691,13 +727,13 @@ export const BoardroomHub: React.FC = () => {
               <Sparkles className="h-6 w-6 text-muted-foreground" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold">Crea tu primera empresa de asistentes</h2>
+              <h2 className="text-lg font-semibold">Crea tu primer equipo de asistentes</h2>
               <p className="text-sm text-muted-foreground max-w-md mx-auto mt-1.5 leading-relaxed">
-                Puedes partir con una plantilla ejecutiva lista (COO, CTO, Producto, Finanzas) y personalizar sus voces y roles.
+                Puedes partir con una plantilla lista (COO, CTO, Producto, Finanzas) o armar tu equipo desde cero y personalizar sus voces y roles.
               </p>
             </div>
             <Button size="lg" onClick={() => setShowNewCompany(true)} className="gap-2 rounded-lg">
-              <Plus className="h-4 w-4" /> Crear Empresa ahora
+              <Plus className="h-4 w-4" /> Crear Equipo ahora
             </Button>
           </CardContent>
         </Card>
@@ -709,60 +745,63 @@ export const BoardroomHub: React.FC = () => {
           {/* Organigrama de Agentes */}
           <div className="lg:col-span-8 space-y-5">
             <Card className="kb-panel hover:translate-y-0 shadow-none">
-              <CardHeader className="pb-4">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1.5">
-                    <CardTitle className="text-xl flex items-center gap-2.5 font-semibold">
-                      <div className="h-9 w-9 rounded-lg bg-muted/40 border border-border flex items-center justify-center">
-                        <Building2 className="h-5 w-5 text-muted-foreground" />
-                      </div>
-                      <span>{selectedCompany.name}</span>
-                    </CardTitle>
-                    <CardDescription className="text-xs sm:text-sm">
-                      <ClampedLines
-                        text={selectedCompany.mission || 'Sin misión definida aún.'}
-                        maxLines={COMPANY_MISSION_CLAMP_LINES}
-                        className="whitespace-pre-wrap break-words"
-                      />
-                    </CardDescription>
-                    <div className="flex items-center gap-2 pt-1">
-                      <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
-                      <span className="text-xs text-muted-foreground">Workspace:</span>
-                      <select
-                        value={selectedCompany.workspace_id || ''}
-                        disabled={updatingWorkspace}
-                        onChange={(e) => handleChangeCompanyWorkspace(e.target.value)}
-                        className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs max-w-[230px]"
-                      >
-                        <option value="">Global (Sin workspace)</option>
-                        {workspaces.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                      </select>
+              <CardHeader className="pb-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <CardTitle className="text-xl flex items-center flex-wrap gap-2.5 font-semibold min-w-0">
+                    <div className="h-9 w-9 rounded-lg bg-muted/40 border border-border flex items-center justify-center shrink-0">
+                      <Building2 className="h-5 w-5 text-muted-foreground" />
                     </div>
-                  </div>
+                    <span>{selectedCompany.name}</span>
+                    {selectedCompany.access_role && selectedCompany.access_role !== 'owner' && (
+                      <Badge variant="secondary" className="text-[11px] font-normal gap-1">
+                        <Share2 className="h-3 w-3" />
+                        {selectedCompany.access_source === 'workspace'
+                          ? 'Vía Workspace'
+                          : 'Compartido'}
+                        {' · '}
+                        {selectedCompany.access_role === 'editor' ? 'Editor' : 'Lector'}
+                      </Badge>
+                    )}
+                  </CardTitle>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <Button
                       size="sm"
-                      variant="ghost"
-                      className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
-                      onClick={openEditCompany}
+                      variant="outline"
+                      className="h-8 gap-1.5 rounded-lg px-2.5"
+                      onClick={() => setShareModalOpen(true)}
+                      title="Compartir este equipo con otros usuarios o ver miembros con acceso"
                     >
-                      <Edit3 className="h-3.5 w-3.5" /> Editar
+                      <Share2 className="h-3.5 w-3.5" />
+                      Compartir
+                      {sharedMembersCount > 0 && (
+                        <Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">
+                          {sharedMembersCount}
+                        </Badge>
+                      )}
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
-                      onClick={() => {
-                        setEditingAgent(null);
-                        setAgentModalOpen(true);
-                      }}
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Rol
-                    </Button>
+                    {canEditSelectedCompany && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
+                          onClick={openEditCompany}
+                        >
+                          <Edit3 className="h-3.5 w-3.5" /> Editar
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
+                          onClick={() => {
+                            setEditingAgent(null);
+                            setAgentModalOpen(true);
+                          }}
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Rol
+                        </Button>
+                      </>
+                    )}
                     {selectedCompany.agents.length > 0 && (
                       <Button
                         size="sm"
@@ -794,6 +833,36 @@ export const BoardroomHub: React.FC = () => {
                       <Video className="h-3.5 w-3.5" /> Videollamada
                     </Button>
                   </div>
+                </div>
+                <div className="w-full text-xs sm:text-sm text-muted-foreground">
+                  <ClampedMarkdown
+                    text={selectedCompany.mission || 'Sin misión definida aún.'}
+                    maxLines={COMPANY_MISSION_CLAMP_LINES}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span className="text-xs text-muted-foreground">Workspace:</span>
+                  <select
+                    value={selectedCompany.workspace_id || ''}
+                    disabled={updatingWorkspace || !canEditSelectedCompany}
+                    onChange={(e) => handleChangeCompanyWorkspace(e.target.value)}
+                    className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs max-w-[230px] disabled:opacity-60"
+                  >
+                    <option value="">Global (Sin workspace)</option>
+                    {workspaces.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                  {(selectedCompany.workspace_members_count || 0) > 0 && (
+                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                      <Users className="h-3 w-3 text-primary" />
+                      Compartido con {selectedCompany.workspace_members_count} miembro
+                      {selectedCompany.workspace_members_count === 1 ? '' : 's'} del workspace
+                    </span>
+                  )}
                 </div>
               </CardHeader>
             </Card>
@@ -1262,7 +1331,7 @@ export const BoardroomHub: React.FC = () => {
             </CardContent>
           </Card>
 
-          {/* Documentos OnlyOffice en la Nube de la Empresa */}
+          {/* Documentos OnlyOffice en la Nube del Equipo */}
           <Card className="kb-panel hover:translate-y-0">
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between gap-2">
@@ -1286,14 +1355,16 @@ export const BoardroomHub: React.FC = () => {
             <CardContent className="space-y-2">
             {cloudDocs.length === 0 ? (
               <p className="text-xs text-muted-foreground py-3 text-center">
-                Aún no hay propuestas ni actas guardadas en OnlyOffice para esta empresa.
+                Aún no hay propuestas ni actas guardadas en OnlyOffice para este equipo.
               </p>
             ) : (
               <div className="space-y-1.5 max-h-60 overflow-y-auto">
                 {cloudDocs.map((doc) => (
                   <a
                     key={doc.id}
-                    href="/documents"
+                    href={`/documents?open=${encodeURIComponent(doc.id)}`}
+                    target="_blank"
+                    rel="noreferrer"
                     className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/40 p-2.5 text-xs hover:bg-muted/40 transition"
                   >
                     <div className="min-w-0 flex-1">
@@ -1314,28 +1385,28 @@ export const BoardroomHub: React.FC = () => {
         </div>
       )}
 
-      {/* Modal: Nueva Empresa */}
+      {/* Modal: Nuevo Equipo */}
       <Dialog open={showNewCompany} onOpenChange={setShowNewCompany}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Crear Empresa de Asistentes IA</DialogTitle>
+            <DialogTitle>Crear Equipo de Asistentes IA</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div>
-              <label className="text-xs font-medium">Nombre de la Empresa / Proyecto</label>
+              <label className="text-xs font-medium">Nombre del Equipo / Proyecto</label>
               <Input
                 value={newCompanyName}
                 onChange={(e) => setNewCompanyName(e.target.value)}
-                placeholder="Ej. Estudio Kognito Labs"
+                placeholder="Ej. Equipo de Investigación IA"
               />
             </div>
             <div>
-              <label className="text-xs font-medium">Misión u objetivo principal (opcional)</label>
+              <label className="text-xs font-medium">Descripción / Misión principal (opcional, soporta Markdown)</label>
               <Textarea
-                rows={2}
+                rows={3}
                 value={newCompanyMission}
                 onChange={(e) => setNewCompanyMission(e.target.value)}
-                placeholder="Qué construye o resuelve esta empresa..."
+                placeholder="Qué construye, investiga o resuelve este equipo..."
               />
             </div>
             <div>
@@ -1357,7 +1428,7 @@ export const BoardroomHub: React.FC = () => {
               </p>
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1.5">Equipo Inicial</label>
+              <label className="text-xs font-medium block mb-1.5">Conformación Inicial</label>
               <div className="space-y-2">
                 <button
                   type="button"
@@ -1373,7 +1444,7 @@ export const BoardroomHub: React.FC = () => {
                     </Badge>
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
-                    Crea la empresa vacía y agrega cada asistente manualmente con su cargo, prompt y voz.
+                    Crea el equipo vacío y agrega cada asistente manualmente con su rol, prompt y voz.
                   </p>
                 </button>
                 {presets.map((p) => (
@@ -1399,35 +1470,35 @@ export const BoardroomHub: React.FC = () => {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setShowNewCompany(false)}>Cancelar</Button>
-            <Button onClick={handleCreateCompany} disabled={!newCompanyName.trim()}>Crear Empresa</Button>
+            <Button onClick={handleCreateCompany} disabled={!newCompanyName.trim()}>Crear Equipo</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Modal: Editar Empresa */}
+      {/* Modal: Editar Equipo */}
       <Dialog open={showEditCompany} onOpenChange={setShowEditCompany}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Edit3 className="h-4 w-4 text-primary" /> Editar Empresa de Asistentes IA
+              <Edit3 className="h-4 w-4 text-primary" /> Editar Equipo de Asistentes IA
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div>
-              <label className="text-xs font-medium">Nombre de la Empresa / Proyecto</label>
+              <label className="text-xs font-medium">Nombre del Equipo / Proyecto</label>
               <Input
                 value={editCompanyName}
                 onChange={(e) => setEditCompanyName(e.target.value)}
-                placeholder="Ej. Estudio Kognito Labs"
+                placeholder="Ej. Equipo de Investigación IA"
               />
             </div>
             <div>
-              <label className="text-xs font-medium">Misión u objetivo principal (opcional)</label>
+              <label className="text-xs font-medium">Descripción / Misión principal (opcional, soporta Markdown)</label>
               <Textarea
-                rows={2}
+                rows={4}
                 value={editCompanyMission}
                 onChange={(e) => setEditCompanyMission(e.target.value)}
-                placeholder="Qué construye o resuelve esta empresa..."
+                placeholder="Qué construye, investiga o resuelve este equipo..."
               />
             </div>
             <div>
@@ -1753,6 +1824,14 @@ export const BoardroomHub: React.FC = () => {
         open={elevenlabsSettingsOpen}
         onClose={() => setElevenlabsSettingsOpen(false)}
         onSaved={loadData}
+      />
+
+      {/* Modal: Compartir Equipo */}
+      <ShareCompanyModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        company={selectedCompany}
+        onSharesChanged={loadData}
       />
 
       {/* Modal: Google Meet (Calendar API + Bot Self-Hosted) */}

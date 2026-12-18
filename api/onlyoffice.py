@@ -390,6 +390,57 @@ async def list_documents(
     
     return documents
 
+
+@router.get("/document/{document_id}")
+async def get_document_info(
+    document_id: str,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Obtiene los metadatos de un documento OnlyOffice por ID (incluyendo documentos dentro de carpetas o compartidos)."""
+    from core.database import Workspace
+
+    try:
+        doc_uuid = uuid.UUID(document_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ID de documento inválido")
+
+    account_uuid = uuid.UUID(current_account_id)
+    shared_doc_ids_stmt = select(OnlyOfficeDocumentShare.document_id).where(
+        OnlyOfficeDocumentShare.shared_with_account_id == account_uuid
+    )
+
+    stmt = (
+        select(Document, Workspace)
+        .outerjoin(Workspace, Document.workspace_id == Workspace.id)
+        .where(
+            Document.id == doc_uuid,
+            or_(
+                Document.account_id == account_uuid,
+                Document.id.in_(shared_doc_ids_stmt),
+            ),
+        )
+    )
+    result = await db.execute(stmt)
+    row = result.first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Documento no encontrado o sin permisos")
+
+    doc, workspace = row
+    return {
+        "id": str(doc.id),
+        "filename": doc.filename,
+        "extension": doc.extension,
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
+        "workspace_id": str(doc.workspace_id) if doc.workspace_id else None,
+        "workspace_name": workspace.name if workspace else None,
+        "workspace_color": workspace.color if workspace else None,
+        "folder_id": str(doc.folder_id) if doc.folder_id else None,
+        "is_owner": str(doc.account_id) == current_account_id,
+    }
+
+
 @router.get("/folders")
 async def list_folders(
     workspace_id: Optional[str] = Query(None),

@@ -28,6 +28,46 @@ export interface BoardroomCompany {
   created_at: string;
   updated_at: string;
   agents: BoardroomAgent[];
+  access_role?: 'owner' | 'editor' | 'viewer' | string;
+  access_source?: 'owner' | 'direct' | 'workspace' | 'direct+workspace' | string;
+  is_shared?: boolean;
+  owner_email?: string | null;
+  owner_name?: string | null;
+  direct_shares_count?: number;
+  workspace_members_count?: number;
+}
+
+export interface CompanyShareItem {
+  account_id: string;
+  email?: string | null;
+  name?: string | null;
+  username?: string | null;
+  role: 'editor' | 'viewer' | string;
+  created_at?: string | null;
+}
+
+export interface WorkspaceMemberItem {
+  account_id: string;
+  email?: string | null;
+  name?: string | null;
+  username?: string | null;
+  workspace_role: string;
+  effective_role: 'editor' | 'viewer' | string;
+}
+
+export interface CompanySharesOverview {
+  company_id: string;
+  company_name: string;
+  owner_account_id: string;
+  owner_email?: string | null;
+  owner_name?: string | null;
+  workspace_id?: string | null;
+  workspace_name?: string | null;
+  current_user_role: 'owner' | 'editor' | 'viewer' | string;
+  current_user_access_source: string;
+  can_manage_shares: boolean;
+  direct_shares: CompanyShareItem[];
+  workspace_members: WorkspaceMemberItem[];
 }
 
 export interface BoardroomTurn {
@@ -39,9 +79,19 @@ export interface BoardroomTurn {
   speaker_role?: string | null;
   content: string;
   artifact_markdown?: string | null;
+  attachments?: ChatAttachmentItem[];
+  sources?: any[];
   voice_id?: string | null;
   channel?: 'chat' | 'call' | string;
   created_at: string;
+}
+
+export interface TurnQueueItem {
+  agent_id: string;
+  agent_name: string;
+  agent_role?: string;
+  avatar_emoji?: string;
+  avatar_color?: string;
 }
 
 export interface BoardroomMeeting {
@@ -134,6 +184,8 @@ export interface DirectMessage {
   role: 'user' | 'agent';
   content: string;
   artifact_markdown?: string | null;
+  attachments?: ChatAttachmentItem[];
+  sources?: any[];
   channel?: 'chat' | 'call' | string;
   created_at: string;
 }
@@ -235,6 +287,7 @@ export interface ChatAttachmentItem {
   image_base64?: string;
   extracted_text?: string;
   chars?: number;
+  size_bytes?: number;
 }
 
 export interface WorkspaceOption {

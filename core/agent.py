@@ -55,6 +55,7 @@ from core.citation_models import (
     Source,
     SourceType,
     ToolOutputWithSources,
+    create_onlyoffice_source,
     format_context_with_sources,
 )
 from core.config import settings
@@ -830,6 +831,8 @@ class NativeAgentRunner:
         if not llm:
             raise ValueError(f"No hay ningún LLM configurado o disponible para account_id={account_id}.")
 
+        active_model_name = getattr(llm, "model_name", None) or getattr(llm, "model", None)
+
         # 4. Formatear fuentes RAG para System Prompt
         sources_list: List[Source] = []
         seen_source_ids = set()
@@ -906,7 +909,10 @@ class NativeAgentRunner:
 
         if rag_context:
             for item in rag_context:
-                if str(item.get("type") or "").lower() == "note":
+                item_type = str(item.get("type") or "").lower()
+                item_topic = str(item.get("topic") or "").lower()
+                item_name = str(item.get("name") or "")
+                if item_type == "note":
                     note_title = item.get("title") or item.get("name") or f"Nota #{item.get('id')}"
                     note_content = item.get("content") or ""
                     note_id = str(item.get("id") or "1")
@@ -918,6 +924,24 @@ class NativeAgentRunner:
                             snippet=note_content[:3000] if note_content else "Nota sin contenido",
                             type=SourceType.NOTE,
                             metadata={"note_id": note_id},
+                        )
+                    )
+                elif (
+                    item_type in ("onlyoffice", "onlyoffice_document")
+                    or item_topic == "onlyoffice"
+                    or item_name.startswith("[OnlyOffice]")
+                ) and item.get("id"):
+                    oo_id = str(item.get("id")).strip()
+                    oo_title = item.get("title") or item.get("file_name") or item_name or f"Documento OnlyOffice {oo_id[:8]}"
+                    oo_content = str(item.get("content") or "")
+                    oo_snippet = oo_content[:3000] if oo_content else f"Documento OnlyOffice en la nube: {oo_title}"
+                    _register_source(
+                        create_onlyoffice_source(
+                            source_id=len(sources_list) + 1,
+                            title=oo_title,
+                            document_id=oo_id,
+                            snippet=oo_snippet,
+                            metadata={"topic": "OnlyOffice"},
                         )
                     )
             if sources_list:
@@ -1057,6 +1081,7 @@ class NativeAgentRunner:
                                 "taskId": task_id,
                                 "chunk": reasoning_chunk,
                                 "full_reasoning": full_reasoning_content,
+                                "model_name": active_model_name,
                             }
                         )
 
@@ -1083,6 +1108,7 @@ class NativeAgentRunner:
                                 "taskId": task_id,
                                 "chunk": current_text,
                                 "full_text": full_ai_content,
+                                "model_name": active_model_name,
                             }
                         )
 
@@ -1122,6 +1148,11 @@ class NativeAgentRunner:
                     if fallback_llm and fallback_llm != llm:
                         fb_with_tools = fallback_llm.bind(tools=openai_tools) if openai_tools else fallback_llm
                         non_stream_res = await fb_with_tools.ainvoke(full_turn_messages)
+                        active_model_name = (
+                            getattr(fallback_llm, "model_name", None)
+                            or getattr(fallback_llm, "model", None)
+                            or active_model_name
+                        )
                     else:
                         raise invoke_err
 
@@ -1140,6 +1171,7 @@ class NativeAgentRunner:
                                 "taskId": task_id,
                                 "chunk": full_ai_content,
                                 "full_text": full_ai_content,
+                                "model_name": active_model_name,
                             }
                         )
 
@@ -1462,6 +1494,51 @@ class NativeAgentRunner:
                         else:
                             out_str = str(out)
 
+                        # Si la herramienta fue read_onlyoffice_document y devolvió contenido válido sin ToolOutputWithSources,
+                        # construir automáticamente una fuente OnlyOffice citable sin romper el formato multimodal ni tests.
+                        _is_oo_reader = (
+                            tool_name in ("read_onlyoffice_document", "read_onlyoffice_document_tool")
+                            or ("onlyoffice" in str(tool_name).lower() and "read" in str(tool_name).lower())
+                        )
+                        _auto_oo_source: Optional[Source] = None
+                        if _is_oo_reader and not tool_sources:
+                            _oo_doc_id = str(
+                                (tool_args or {}).get("document_id") or ""
+                            ).strip()
+                            _oo_text_preview = ""
+                            if isinstance(out_str, str):
+                                _oo_text_preview = out_str
+                            elif isinstance(out_str, list):
+                                _oo_text_preview = "\n".join(
+                                    b.get("text", "")
+                                    for b in out_str
+                                    if isinstance(b, dict) and b.get("type") == "text"
+                                )
+                            if _oo_doc_id and "--- CONTENIDO DE '" in _oo_text_preview:
+                                _m_title = re.search(
+                                    r"--- CONTENIDO DE '([^']+)' ---",
+                                    _oo_text_preview,
+                                )
+                                _oo_title = (
+                                    _m_title.group(1).strip()
+                                    if _m_title
+                                    else f"Documento OnlyOffice {_oo_doc_id[:8]}"
+                                )
+                                _clean_body = re.sub(
+                                    r"^--- CONTENIDO DE '[^']+' ---\s*",
+                                    "",
+                                    _oo_text_preview,
+                                    count=1,
+                                ).strip()
+                                _auto_oo_source = create_onlyoffice_source(
+                                    source_id=len(sources_list) + 1,
+                                    title=_oo_title,
+                                    document_id=_oo_doc_id,
+                                    snippet=_clean_body[:1500] or f"Documento OnlyOffice: {_oo_title}",
+                                    metadata={"topic": "OnlyOffice"},
+                                )
+                                tool_sources.append(_auto_oo_source)
+
                         # Registrar fuentes de la herramienta a la lista acumulada y sincronizar IDs globales
                         source_id_map: Dict[str, str] = {}
                         for s in tool_sources:
@@ -1490,7 +1567,19 @@ class NativeAgentRunner:
                                 source_id_map[old_id] = str(assigned_id)
 
                         # Sincronizar el contenido del ToolMessage (out_str) con los nuevos IDs asignados
-                        if tool_sources:
+                        if _auto_oo_source is not None:
+                            _oo_tag = (
+                                f"[Contexto [{_auto_oo_source.id}] (Documento OnlyOffice (Nube)) - "
+                                f"{_auto_oo_source.title} — cita esta fuente como [{_auto_oo_source.id}]]\n\n"
+                            )
+                            if isinstance(out_str, str):
+                                out_str = _oo_tag + out_str
+                            elif isinstance(out_str, list):
+                                for _blk in out_str:
+                                    if isinstance(_blk, dict) and _blk.get("type") == "text":
+                                        _blk["text"] = _oo_tag + str(_blk.get("text") or "")
+                                        break
+                        elif tool_sources:
                             if isinstance(out, ToolOutputWithSources) and "Contexto [" in getattr(out, "context_for_llm", ""):
                                 out_str = format_context_with_sources(tool_sources)
                             elif isinstance(out, dict) and "Contexto [" in str(out.get("context_for_llm", "")):
@@ -1507,6 +1596,7 @@ class NativeAgentRunner:
                                 "read_onlyoffice_document",
                                 "read_onlyoffice_document_tool",
                                 "get_document_content_tool",
+                                "get_analysis_detail",
                             )
                             or ("onlyoffice" in str(tool_name).lower() and "read" in str(tool_name).lower())
                         )
@@ -1761,6 +1851,8 @@ class NativeAgentRunner:
                     for s in sources_list
                 ]
                 additional_kwargs: Dict[str, Any] = {}
+                if active_model_name:
+                    additional_kwargs["model_name"] = active_model_name
                 if full_reasoning_content:
                     additional_kwargs["reasoning"] = full_reasoning_content
                 if sources_dump:
@@ -1787,6 +1879,8 @@ class NativeAgentRunner:
                         s.model_dump() if hasattr(s, "model_dump") else (s.dict() if hasattr(s, "dict") else s)
                         for s in sources_list
                     ]
+                    if active_model_name:
+                        synth_ai.additional_kwargs["model_name"] = active_model_name
                     if sources_dump:
                         synth_ai.additional_kwargs["sources"] = sources_dump
                     messages.append(synth_ai)
@@ -1804,6 +1898,7 @@ class NativeAgentRunner:
                                 "taskId": task_id,
                                 "chunk": final_text,
                                 "full_text": final_text,
+                                "model_name": active_model_name,
                             }
                         )
             except Exception as synth_err:

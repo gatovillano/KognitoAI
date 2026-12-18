@@ -502,7 +502,7 @@ export const GoogleMeetModal: React.FC<GoogleMeetModalProps> = ({
                     <Input
                       value={attendeesText}
                       onChange={(e) => setAttendeesText(e.target.value)}
-                      placeholder="socio@empresa.com, equipo@empresa.com"
+                      placeholder="persona@equipo.com, colega@equipo.com"
                       className="mt-1"
                     />
                   </div>

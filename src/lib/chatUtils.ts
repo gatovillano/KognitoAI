@@ -49,6 +49,7 @@ const detectSourceType = (url: string, rawType: string | undefined, metadata: Re
   if (!url) return (metadata.type as Source['type']) || 'document';
   if (isGithub) return 'github';
   if (isHttp) return 'web';
+  if (url.startsWith('onlyoffice://')) return 'document';
   if (url.startsWith('note://')) return 'note';
   if (url.startsWith('graph://') || url.startsWith('analysis://')) return 'graph';
   if (url.startsWith('memory://')) return 'memory';
@@ -56,7 +57,7 @@ const detectSourceType = (url: string, rawType: string | undefined, metadata: Re
   if (url.startsWith('code://') || metadata.language) return 'code';
 
   // Infer from metadata hints
-  if (metadata.file_id || metadata.document_id || metadata.page !== undefined || metadata.file_name) return 'document';
+  if (metadata.onlyoffice_document_id || metadata.file_id || metadata.document_id || metadata.page !== undefined || metadata.file_name) return 'document';
   if (metadata.node_id || metadata.graph_id) return 'graph';
   if (metadata.note_id) return 'note';
   if (metadata.memory_id) return 'memory';
