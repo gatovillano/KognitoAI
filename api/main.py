@@ -244,7 +244,14 @@ async def startup_event():
             cleanup_old_generated_files()
         except Exception as e:
             logger.error(f"Error en la limpieza inicial de archivos: {e}")
-            
+
+        # 🔄 Auto-actualizador de complementos e instaladores
+        try:
+            from core.extension_updater import start_extension_auto_updater
+            await start_extension_auto_updater()
+        except Exception as e:
+            logger.warning(f"No se pudo iniciar el auto-actualizador de complementos: {e}")
+
         logger.info("Servidor listo para aceptar peticiones.")
     except Exception as e:
         logger.error(f"ERROR FATAL DURANTE EL ARRANQUE: {e}", exc_info=True)
@@ -253,6 +260,11 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """Se ejecuta al apagar el servidor."""
+    try:
+        from core.extension_updater import stop_extension_auto_updater
+        await stop_extension_auto_updater()
+    except Exception as e:
+        logger.warning(f"Error deteniendo auto-actualizador de complementos en shutdown: {e}")
     try:
         from core.agent_engines import shutdown_acp_pool
         await shutdown_acp_pool()
@@ -449,6 +461,7 @@ from api.llm import router as llm_router # Importar el router de llm
 from api.admin_llm import router as admin_llm_router
 from api.admin_beta_gateway import router as admin_beta_gateway_router
 from api.invitations import router as invitations_router
+from api.admin_beta_requests import router as admin_beta_requests_router
 from api.admin_pipeline import router as admin_pipeline_router
 
 from api.galleries import router as galleries_router, MEDIA_ROOT
@@ -472,6 +485,7 @@ app.include_router(agent_engines_router, prefix="/api/agent-engines", tags=["age
 app.include_router(admin_llm_router, prefix="/api", tags=["admin-llm"])
 app.include_router(admin_beta_gateway_router, prefix="/api", tags=["admin-beta-gateway"])
 app.include_router(invitations_router, prefix="/api", tags=["admin-invitations"])
+app.include_router(admin_beta_requests_router, prefix="/api", tags=["admin-beta-requests"])
 app.include_router(admin_pipeline_router, prefix="/api", tags=["admin-pipeline"])
 app.include_router(knowledge_graph_router, prefix="/api/knowledge-graph", tags=["knowledge-graph"])
 app.include_router(graph_router, prefix="/api", tags=["graph"])
@@ -530,35 +544,15 @@ except ImportError:
 app.include_router(extensions_router)
 app.include_router(feedback_router)
 
-# Extensiones
-try:
-    from extensions.fediverso.backend.router import router as fediverso_router
-    if not is_mvp_module_disabled("extensions_runtime"):
-        app.include_router(fediverso_router)
-except Exception as e:
-    logger.warning(f"No se pudo cargar el router de fediverso: {e}")
+# Extensiones (registro declarativo)
+if not is_mvp_module_disabled("extensions_runtime"):
+    try:
+        from extensions.registry import iter_extension_routers
 
-try:
-    from extensions.kognito_chat.backend.router import router as kognito_chat_router
-    if not is_mvp_module_disabled("extensions_runtime"):
-        app.include_router(kognito_chat_router)
-except Exception as e:
-    logger.warning(f"No se pudo cargar el router de kognito_chat: {e}")
-
-try:
-    from extensions.growth.backend.router import router as growth_router
-    if not is_mvp_module_disabled("extensions_runtime"):
-        app.include_router(growth_router)
-except Exception as e:
-    logger.warning(f"No se pudo cargar el router de growth: {e}")
-
-# Extension KogniBoard
-try:
-    from extensions.kogniboard.backend.router import router as kogniboard_router
-    if not is_mvp_module_disabled("extensions_runtime"):
-        app.include_router(kogniboard_router)
-except Exception as e:
-    logger.warning(f"No se pudo cargar el router de kogniboard: {e}")
+        for _ext_manifest, _ext_router in iter_extension_routers():
+            app.include_router(_ext_router)
+    except Exception as e:
+        logger.warning(f"No se pudieron cargar los routers de extensiones: {e}")
 
 
 

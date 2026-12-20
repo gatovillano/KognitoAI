@@ -153,6 +153,109 @@ async def get_global_api_key(db: AsyncSession, provider: str) -> Optional[str]:
     return api_key
 
 
+_global_llm_fingerprint: Optional[str] = None
+
+# API Keys globales de herramientas que el administrador puede configurar desde
+# /admin/settings y que las tools leen desde os.environ / settings.
+GLOBAL_TOOL_SECRET_SETTINGS_MAP: Dict[str, Optional[str]] = {
+    "TAVILY_API_KEY": "tavily_api_key",
+    "SERPER_API_KEY": None,
+    "ELEVENLABS_API_KEY": None,
+    "GITHUB_TOKEN": "github_token",
+}
+_env_baseline_tool_secrets: Optional[Dict[str, Optional[str]]] = None
+
+
+async def sync_global_tool_secrets_to_runtime(db: AsyncSession) -> None:
+    """Sincroniza los secretos globales de herramientas (Brave, Tavily, etc.)
+    desde la cuenta del sistema en DB hacia os.environ y settings en memoria.
+
+    Si se elimina un secreto de DB, restaura el valor original de .env (o lo limpia).
+    """
+    global _env_baseline_tool_secrets
+    if _env_baseline_tool_secrets is None:
+        _env_baseline_tool_secrets = {
+            k: os.environ.get(k) for k in GLOBAL_TOOL_SECRET_SETTINGS_MAP
+        }
+
+    try:
+        await ensure_system_account(db)
+        secret_repo = SecretRepository(db)
+        synced_keys: List[str] = []
+        for key_name, settings_attr in GLOBAL_TOOL_SECRET_SETTINGS_MAP.items():
+            db_val = await secret_repo.get_decrypted_secret(SYSTEM_ACCOUNT_ID, key_name)
+            db_val = _sanitize_ascii(db_val).strip() if db_val else None
+            if db_val:
+                os.environ[key_name] = db_val
+                if settings_attr and hasattr(settings, settings_attr):
+                    setattr(settings, settings_attr, db_val)
+                synced_keys.append(key_name)
+            else:
+                baseline = _env_baseline_tool_secrets.get(key_name)
+                if baseline:
+                    os.environ[key_name] = baseline
+                else:
+                    os.environ.pop(key_name, None)
+                if settings_attr and hasattr(settings, settings_attr):
+                    setattr(settings, settings_attr, baseline)
+        if synced_keys:
+            logger.info(
+                f"🔑 Secretos globales de herramientas sincronizados en runtime: {', '.join(synced_keys)}"
+            )
+    except Exception as e:
+        logger.warning(f"No se pudieron sincronizar secretos globales de herramientas: {e}")
+
+
+async def _compute_global_llm_fingerprint(db: AsyncSession) -> str:
+    """Genera una firma liviana del estado global en DB (settings + secretos del sistema).
+
+    Permite sincronizar múltiples workers de uvicorn cuando un administrador
+    actualiza el modelo global o sus API keys desde el panel /admin/llm-settings.
+    """
+    import hashlib
+    from core.database import SystemSettings, UserSecret
+
+    raw_settings = ""
+    try:
+        res = await db.execute(
+            select(SystemSettings.value).where(SystemSettings.key == "global_llm_settings")
+        )
+        val = res.scalar_one_or_none()
+        raw_settings = val or ""
+    except Exception as e:
+        logger.warning(f"No se pudo leer global_llm_settings para fingerprint: {e}")
+
+    secret_parts: List[str] = []
+    try:
+        sres = await db.execute(
+            select(UserSecret.key_name, UserSecret.updated_at)
+            .where(UserSecret.account_id == SYSTEM_ACCOUNT_ID)
+            .order_by(UserSecret.key_name.asc())
+        )
+        for key_name, updated_at in sres.all():
+            secret_parts.append(f"{key_name}:{updated_at.isoformat() if updated_at else ''}")
+    except Exception as e:
+        logger.warning(f"No se pudo leer secretos globales para fingerprint: {e}")
+
+    payload = f"{raw_settings}||{'|'.join(secret_parts)}"
+    return hashlib.sha256(payload.encode("utf-8", errors="ignore")).hexdigest()
+
+
+async def ensure_global_llms_fresh(db: AsyncSession) -> None:
+    """Recarga los LLMs globales en este worker si la configuración en DB cambió."""
+    global _global_llm_fingerprint
+    try:
+        current_fp = await _compute_global_llm_fingerprint(db)
+        if current_fp != _global_llm_fingerprint:
+            logger.info(
+                "🔄 Detectado cambio en global_llm_settings o secretos globales en DB; "
+                "reinicializando LLMs globales en este worker."
+            )
+            await initialize_llms()
+    except Exception as e:
+        logger.warning(f"No se pudo verificar frescura de LLMs globales: {e}")
+
+
 # Asegúrate de que litellm elimine parámetros no soportados globalmente
 litellm.drop_params = True
 
@@ -766,6 +869,7 @@ async def get_llm_for_user(
                     account = res.scalars().first()
 
                 if not account:
+                    await ensure_global_llms_fresh(db)
                     return get_main_llm()
 
             # Determinar qué modelo y proveedor usar
@@ -825,6 +929,7 @@ async def get_llm_for_user(
 
             # Si el usuario no tiene proveedor o modelo configurado, usar global
             if not provider_target or not model_target:
+                await ensure_global_llms_fresh(db)
                 if purpose == "fast":
                     return get_fast_llm()
                 if purpose == "vision":
@@ -939,6 +1044,7 @@ async def get_llm_for_user(
                     f"⚠️ El modelo configurado por el usuario '{model_target}' (proveedor '{provider_target}') "
                     f"requiere API Key pero no se encontró ninguna disponible. Usando automáticamente el modelo configurado por el administrador."
                 )
+                await ensure_global_llms_fresh(db)
                 admin_llm = _get_global_llm_for_purpose(purpose)
                 if admin_llm:
                     wrapped_admin = wrap_llm_with_cache(admin_llm, account_id=cache_account_id)
@@ -1508,7 +1614,8 @@ async def initialize_llms():
     Initializes the global instances of the LLMs (main and fast task)
     with a compliant rate limiter.
     """
-    global _main_agent_llm_instance, _fast_task_llm_instance, _vision_llm_instance
+    global _main_agent_llm_instance, _fast_task_llm_instance, _vision_llm_instance, _global_llm_fingerprint
+    _llm_cache.clear()
 
     # Detectar si hay una GPU disponible
     use_gpu = torch.cuda.is_available() if torch is not None else False
@@ -1531,6 +1638,8 @@ async def initialize_llms():
     try:
         async with SessionLocal() as db:
             db_settings = await get_global_llm_settings(db)
+            _global_llm_fingerprint = await _compute_global_llm_fingerprint(db)
+            await sync_global_tool_secrets_to_runtime(db)
             global_llm_provider = db_settings.get("llm_provider")
             global_llm_model = db_settings.get("llm_model")
             global_llm_temperature = db_settings.get("llm_temperature")
@@ -1713,7 +1822,8 @@ async def initialize_llms():
                 llm_kwargs["api_key"] = main_api_key
 
             model_lower = eff_llm_model.lower()
-            if "openrouter" in model_lower:
+            eff_provider_str = (eff_llm_provider or "").lower()
+            if "openrouter" in model_lower or eff_provider_str == "openrouter":
                 logger.info("🔧 Applying OpenRouter specific config for main LLM.")
                 llm_kwargs.pop("api_base", None)
                 actual_id = normalize_openrouter_model_name(eff_llm_model)
@@ -1727,6 +1837,17 @@ async def initialize_llms():
                     llm_kwargs["extra_headers"] = {}
                 llm_kwargs["extra_headers"]["HTTP-Referer"] = "https://kognito.ai"
                 llm_kwargs["extra_headers"]["X-Title"] = "Kognito AI"
+            elif "kilocode" in model_lower or eff_provider_str == "kilocode":
+                logger.info("🔧 Applying Kilocode Gateway specific config for main LLM.")
+                kilocode_base = "https://api.kilo.ai/api/gateway"
+                llm_kwargs["api_base"] = kilocode_base
+                if main_api_key:
+                    llm_kwargs["api_key"] = main_api_key
+                actual_model = eff_llm_model
+                if actual_model.startswith("kilocode/"):
+                    actual_model = actual_model[len("kilocode/") :]
+                llm_kwargs["model_name"] = f"openai/{actual_model}"
+                llm_kwargs["custom_llm_provider"] = "openai"
             elif "anthropic" in model_lower:
                 logger.info("🔧 Applying Anthropic specific config.")
                 llm_kwargs["provider"] = "anthropic"
@@ -1763,25 +1884,13 @@ async def initialize_llms():
                 )
             elif "openai" in model_lower or "gpt" in model_lower:
                 logger.info("🔧 Applying OpenAI/GPT specific config.")
-            elif "kilocode" in model_lower:
-                logger.info("🔧 Applying Kilocode Gateway specific config for main LLM.")
-                kilocode_base = "https://api.kilo.ai/api/gateway"
-                llm_kwargs["api_base"] = kilocode_base
-                if main_api_key:
-                    llm_kwargs["api_key"] = main_api_key
-                actual_model = eff_llm_model
-                if actual_model.startswith("kilocode/"):
-                    actual_model = actual_model[len("kilocode/") :]
-                llm_kwargs["model_name"] = f"openai/{actual_model}"
-                llm_kwargs["custom_llm_provider"] = "openai"
 
-            eff_provider_str = (eff_llm_provider or "").lower()
             if "antigravity" in model_lower or "antigravity" in eff_provider_str:
                 logger.info("🔧 Applying Antigravity specific config for main LLM (Direct).")
                 from core.antigravity_direct import AntigravityChatModel
                 _main_agent_llm_instance = AntigravityChatModel(
                     model_name=eff_llm_model,
-                    temperature=eff_temperature,
+                    temperature=eff_llm_temperature,
                     timeout=settings.llm_request_timeout,
                 )
                 logger.info(f"Modelo LLM Principal (Antigravity Direct) listo: {eff_llm_model}")
@@ -1844,7 +1953,8 @@ async def initialize_llms():
                 fast_llm_kwargs["api_key"] = fast_api_key
 
             fast_model_lower = eff_fast_llm_model.lower()
-            if "openrouter" in fast_model_lower:
+            eff_fast_provider_str = (eff_fast_llm_provider or "").lower()
+            if "openrouter" in fast_model_lower or eff_fast_provider_str == "openrouter":
                 logger.info("🔧 Applying OpenRouter specific config for fast LLM.")
                 fast_llm_kwargs.pop("api_base", None)
                 actual_id = normalize_openrouter_model_name(eff_fast_llm_model)
@@ -1854,6 +1964,17 @@ async def initialize_llms():
                 if "provider" in fast_llm_kwargs:
                     del fast_llm_kwargs["provider"]
                 apply_openrouter_model_specific_logic(actual_id, fast_llm_kwargs)
+            elif "kilocode" in fast_model_lower or eff_fast_provider_str == "kilocode":
+                logger.info("🔧 Applying Kilocode Gateway specific config for fast LLM.")
+                kilocode_base = "https://api.kilo.ai/api/gateway"
+                fast_llm_kwargs["api_base"] = kilocode_base
+                if fast_api_key:
+                    fast_llm_kwargs["api_key"] = fast_api_key
+                actual_model = eff_fast_llm_model
+                if actual_model.startswith("kilocode/"):
+                    actual_model = actual_model[len("kilocode/") :]
+                fast_llm_kwargs["model_name"] = f"openai/{actual_model}"
+                fast_llm_kwargs["custom_llm_provider"] = "openai"
             elif "anthropic" in fast_model_lower:
                 logger.info("🔧 Applying Anthropic specific config for fast LLM.")
                 fast_llm_kwargs["provider"] = "anthropic"
@@ -1879,19 +2000,7 @@ async def initialize_llms():
                 )
             elif "openai" in fast_model_lower or "gpt" in fast_model_lower:
                 logger.info("🔧 Applying OpenAI/GPT specific config for fast LLM.")
-            elif "kilocode" in fast_model_lower:
-                logger.info("🔧 Applying Kilocode Gateway specific config for fast LLM.")
-                kilocode_base = "https://api.kilo.ai/api/gateway"
-                fast_llm_kwargs["api_base"] = kilocode_base
-                if fast_api_key:
-                    fast_llm_kwargs["api_key"] = fast_api_key
-                actual_model = eff_fast_llm_model
-                if actual_model.startswith("kilocode/"):
-                    actual_model = actual_model[len("kilocode/") :]
-                fast_llm_kwargs["model_name"] = f"openai/{actual_model}"
-                fast_llm_kwargs["custom_llm_provider"] = "openai"
 
-            eff_fast_provider_str = (eff_fast_llm_provider or "").lower()
             if "antigravity" in fast_model_lower or "antigravity" in eff_fast_provider_str:
                 logger.info("🔧 Applying Antigravity specific config for fast LLM (Direct).")
                 from core.antigravity_direct import AntigravityChatModel
@@ -1960,7 +2069,8 @@ async def initialize_llms():
                 vision_llm_kwargs["api_key"] = vision_api_key
 
             vision_model_lower = eff_vision_llm_model.lower()
-            if "openrouter" in vision_model_lower:
+            eff_vision_provider_str = (eff_vision_llm_provider or "").lower()
+            if "openrouter" in vision_model_lower or eff_vision_provider_str == "openrouter":
                 logger.info("🔧 Applying OpenRouter specific config for vision LLM.")
                 vision_llm_kwargs.pop("api_base", None)
                 actual_id = normalize_openrouter_model_name(eff_vision_llm_model)
@@ -1970,6 +2080,17 @@ async def initialize_llms():
                 if "provider" in vision_llm_kwargs:
                     del vision_llm_kwargs["provider"]
                 apply_openrouter_model_specific_logic(actual_id, vision_llm_kwargs)
+            elif "kilocode" in vision_model_lower or eff_vision_provider_str == "kilocode":
+                logger.info("🔧 Applying Kilocode Gateway specific config for vision LLM.")
+                kilocode_base = "https://api.kilo.ai/api/gateway"
+                vision_llm_kwargs["api_base"] = kilocode_base
+                if vision_api_key:
+                    vision_llm_kwargs["api_key"] = vision_api_key
+                actual_model = eff_vision_llm_model
+                if actual_model.startswith("kilocode/"):
+                    actual_model = actual_model[len("kilocode/") :]
+                vision_llm_kwargs["model_name"] = f"openai/{actual_model}"
+                vision_llm_kwargs["custom_llm_provider"] = "openai"
             elif "anthropic" in vision_model_lower:
                 logger.info("🔧 Applying Anthropic specific config for vision LLM.")
                 vision_llm_kwargs["provider"] = "anthropic"
@@ -1989,19 +2110,7 @@ async def initialize_llms():
                 )
             elif "openai" in vision_model_lower or "gpt" in vision_model_lower:
                 logger.info("🔧 Applying OpenAI/GPT specific config for vision LLM.")
-            elif "kilocode" in vision_model_lower:
-                logger.info("🔧 Applying Kilocode Gateway specific config for vision LLM.")
-                kilocode_base = "https://api.kilo.ai/api/gateway"
-                vision_llm_kwargs["api_base"] = kilocode_base
-                if vision_api_key:
-                    vision_llm_kwargs["api_key"] = vision_api_key
-                actual_model = eff_vision_llm_model
-                if actual_model.startswith("kilocode/"):
-                    actual_model = actual_model[len("kilocode/") :]
-                vision_llm_kwargs["model_name"] = f"openai/{actual_model}"
-                vision_llm_kwargs["custom_llm_provider"] = "openai"
 
-            eff_vision_provider_str = (eff_vision_llm_provider or "").lower()
             if "antigravity" in vision_model_lower or "antigravity" in eff_vision_provider_str:
                 logger.info("🔧 Applying Antigravity specific config for vision LLM (Direct).")
                 from core.antigravity_direct import AntigravityChatModel

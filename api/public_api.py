@@ -112,8 +112,10 @@ class ChatCompletionResponse(BaseModel):
 # --- Helper Functions ---
 
 def verify_api_key(plain_key: str, hashed_key: str) -> bool:
-    """Verifica una API key contra su hash"""
-    return hash_api_key(plain_key) == hashed_key
+    """Verifica una API key contra su hash en tiempo constante."""
+    if not plain_key or not hashed_key:
+        return False
+    return secrets.compare_digest(hash_api_key(plain_key), hashed_key)
 
 # --- Endpoints for API Key management ---
 
