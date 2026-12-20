@@ -27,7 +27,7 @@ call venv_build\Scripts\activate.bat
 REM 4. Instalar dependencias necesarias
 echo [*] Instalando y actualizando dependencias de compilacion...
 python -m pip install --upgrade pip
-pip install customtkinter pystray watchdog httpx pillow pyinstaller
+pip install customtkinter pystray watchdog httpx pillow websockets mcp pyinstaller
 
 REM 5. Generar iconos si no existen
 if not exist "icon.ico" (

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, eachDayOfInterval, startOfWeek, endOfWeek, isSameMonth, isToday } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Clock, CheckCircle2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { Checkbox } from '../../../components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { AgendaEvent, TaskResponse } from './types';
@@ -216,8 +216,11 @@ export function MonthlyScheduleView({
 }: MonthlyScheduleViewProps) {
   const { settings } = useUserSettings();
   const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
+  const [hideCompletedTasks, setHideCompletedTasks] = useState(false);
   const startOfCurrentMonth = startOfMonth(currentDate);
   const endOfCurrentMonth = endOfMonth(currentDate);
+
+  const visibleTasks = hideCompletedTasks ? tasks.filter((task) => !task.is_completed) : tasks;
 
   // Generar todos los días del mes, incluyendo los días de la semana anterior y siguiente para completar la cuadrícula
   const startDay = startOfWeek(startOfCurrentMonth, { weekStartsOn: 1 }); // Lunes como inicio de semana
@@ -305,15 +308,27 @@ export function MonthlyScheduleView({
   return (
     <div className="flex flex-col h-full space-y-6">
       {/* Navegación del mes */}
-      <div className="flex items-center justify-between shrink-0 bg-card/40 backdrop-blur-md p-2 rounded-2xl border border-border/40">
-        <Button variant="ghost" size="icon" onClick={handlePreviousMonth} className="h-10 w-10 rounded-xl hover:bg-primary/10 hover:text-primary transition-all">
-          <ChevronLeft className="h-6 w-6" />
-        </Button>
-        <h2 className="text-xl font-black tracking-tighter uppercase">
+      <div className="flex items-center justify-between shrink-0 bg-card/40 backdrop-blur-md p-2 rounded-2xl border border-border/40 gap-3">
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="icon" onClick={handlePreviousMonth} className="h-10 w-10 rounded-xl hover:bg-primary/10 hover:text-primary transition-all">
+            <ChevronLeft className="h-6 w-6" />
+          </Button>
+          <Button variant="ghost" size="icon" onClick={handleNextMonth} className="h-10 w-10 rounded-xl hover:bg-primary/10 hover:text-primary transition-all">
+            <ChevronRight className="h-6 w-6" />
+          </Button>
+        </div>
+        <h2 className="text-xl font-black tracking-tighter uppercase text-center">
           {format(currentDate, 'MMMM yyyy', { locale: es })}
         </h2>
-        <Button variant="ghost" size="icon" onClick={handleNextMonth} className="h-10 w-10 rounded-xl hover:bg-primary/10 hover:text-primary transition-all">
-          <ChevronRight className="h-6 w-6" />
+        <Button
+          variant={hideCompletedTasks ? 'default' : 'ghost'}
+          size="sm"
+          onClick={() => setHideCompletedTasks((v) => !v)}
+          className={`h-10 rounded-xl px-3 font-bold text-xs gap-2 transition-all ${hideCompletedTasks ? 'shadow-lg shadow-primary/20' : 'text-muted-foreground hover:text-foreground hover:bg-primary/10'}`}
+          title={hideCompletedTasks ? 'Mostrar tareas finalizadas' : 'Ocultar tareas finalizadas'}
+        >
+          {hideCompletedTasks ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          <span className="hidden sm:inline">{hideCompletedTasks ? 'Mostrar finalizadas' : 'Ocultar finalizadas'}</span>
         </Button>
       </div>
 
@@ -330,7 +345,7 @@ export function MonthlyScheduleView({
       <div className="flex-grow grid grid-cols-7 gap-3 overflow-auto custom-scrollbar pr-2">
         {daysInMonthView.map(day => {
           const dayEvents = filterItemsByDay(events, day);
-          const dayTasks = filterItemsByDay(tasks, day);
+          const dayTasks = filterItemsByDay(visibleTasks, day);
           const isCurrentMonth = isSameMonth(day, currentDate);
           const zonedToday = toZonedWallDate(new Date(), timeZone);
           const isTodayDay =

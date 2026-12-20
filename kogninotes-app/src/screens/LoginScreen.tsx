@@ -1,5 +1,5 @@
 // src/screens/LoginScreen.tsx
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
     View,
     Text,
@@ -17,14 +17,27 @@ import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { colors, lightColors, spacing, borderRadius } from '../theme/colors';
 import { LinearGradient } from 'expo-linear-gradient';
+import { DEFAULT_API_URL } from '../api/config';
 
 export const LoginScreen = ({ navigation }: any) => {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [serverUrlInput, setServerUrlInput] = useState(DEFAULT_API_URL);
+    const [showServerConfig, setShowServerConfig] = useState(true);
     const [loading, setLoading] = useState(false);
-    const { signIn, isDarkMode } = useAuth();
+    const { signIn, isDarkMode, serverUrl, updateServerUrl } = useAuth();
 
     const theme = isDarkMode ? colors : lightColors;
+
+    useEffect(() => {
+        if (serverUrl) setServerUrlInput(serverUrl);
+    }, [serverUrl]);
+
+    const persistServerUrl = async () => {
+        const normalized = await updateServerUrl(serverUrlInput);
+        setServerUrlInput(normalized);
+        return normalized;
+    };
 
     const handleLogin = async () => {
         if (!email || !password) {
@@ -34,11 +47,21 @@ export const LoginScreen = ({ navigation }: any) => {
 
         setLoading(true);
         try {
+            await persistServerUrl();
             await signIn(email, password);
         } catch (error) {
             Alert.alert('Error de acceso', 'Credenciales incorrectas o problema de conexión');
         } finally {
             setLoading(false);
+        }
+    };
+
+    const handleTelegramLogin = async () => {
+        try {
+            await persistServerUrl();
+            navigation.navigate('TelegramLogin');
+        } catch {
+            Alert.alert('Error', 'No se pudo guardar la URL de la instancia');
         }
     };
 
@@ -75,6 +98,34 @@ export const LoginScreen = ({ navigation }: any) => {
                     </View>
 
                     <View style={[styles.formCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                        <TouchableOpacity
+                            activeOpacity={0.8}
+                            onPress={() => setShowServerConfig((v) => !v)}
+                            style={[styles.serverToggle, { borderColor: theme.border, backgroundColor: theme.background }]}
+                        >
+                            <Text style={[styles.serverToggleLabel, { color: theme.textMuted }]}>Instancia</Text>
+                            <Text style={[styles.serverToggleValue, { color: theme.text }]} numberOfLines={1}>
+                                {showServerConfig ? 'Ocultar configuración' : serverUrlInput}
+                            </Text>
+                        </TouchableOpacity>
+
+                        {showServerConfig && (
+                            <View style={styles.serverConfigBox}>
+                                <Input
+                                    label="URL de instancia"
+                                    placeholder="https://tu-servidor.com"
+                                    value={serverUrlInput}
+                                    onChangeText={setServerUrlInput}
+                                    keyboardType="url"
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                />
+                                <Text style={[styles.serverHint, { color: theme.textMuted }]}>
+                                    Ejemplo: https://apibase.cuerpolibre.cl. Si omites "/api", se agrega automáticamente.
+                                </Text>
+                            </View>
+                        )}
+
                         <Input
                             label="Identidad"
                             placeholder="usuario@kognito.ai"
@@ -110,7 +161,7 @@ export const LoginScreen = ({ navigation }: any) => {
 
                         <Button
                             title="Telegram Secure Login"
-                            onPress={() => navigation.navigate('TelegramLogin')}
+                            onPress={handleTelegramLogin}
                             variant="outline"
                             style={{ ...styles.telegramButton, borderColor: theme.primary + '50' }}
                         />
@@ -203,6 +254,34 @@ const styles = StyleSheet.create({
            }
         })
     },
+    serverToggle: {
+        borderWidth: 1,
+        borderRadius: 14,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        marginBottom: spacing.md,
+    },
+    serverToggleLabel: {
+        fontSize: 11,
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        letterSpacing: 0.8,
+        marginBottom: 4,
+    },
+    serverToggleValue: {
+        fontSize: 13,
+        fontWeight: '600',
+    },
+    serverConfigBox: {
+        marginBottom: spacing.sm,
+    },
+    serverHint: {
+        fontSize: 12,
+        marginTop: -6,
+        marginBottom: spacing.sm,
+        lineHeight: 17,
+        opacity: 0.9,
+    },
     loginWrapper: {
        marginTop: spacing.md,
     },
@@ -248,4 +327,3 @@ const styles = StyleSheet.create({
        fontWeight: '500',
     }
 });
-

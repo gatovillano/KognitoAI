@@ -10,16 +10,23 @@ import { toast } from 'sonner';
 import { GanttChartSquare, Info } from 'lucide-react';
 import { toZonedWallDate } from '@/lib/timezone';
 
-export function GanttView({ timeZone = 'UTC' }: { timeZone?: string }) {
+export function GanttView({ timeZone = 'UTC', workspaceId }: { timeZone?: string; workspaceId?: string }) {
   const [items, setItems] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const fetchItems = useCallback(async () => {
     setIsLoading(true);
     try {
+      const eventsPayload: { include_past: boolean; workspace_id?: string } = { include_past: true };
+      const tasksParams: { workspace_id?: string } = {};
+      if (workspaceId) {
+        eventsPayload.workspace_id = workspaceId;
+        tasksParams.workspace_id = workspaceId;
+      }
+
       const [eventsResponse, tasksResponse] = await Promise.all([
-        apiClient.post('/api/list-events', { include_past: true }),
-        apiClient.get('/api/tasks')
+        apiClient.post('/api/list-events', eventsPayload),
+        apiClient.get('/api/tasks', { params: tasksParams })
       ]);
 
       const columns = [
@@ -74,7 +81,7 @@ export function GanttView({ timeZone = 'UTC' }: { timeZone?: string }) {
     } finally {
       setIsLoading(false);
     }
-  }, [timeZone]);
+  }, [timeZone, workspaceId]);
 
   useEffect(() => {
     fetchItems();

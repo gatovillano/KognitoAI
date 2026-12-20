@@ -3,7 +3,7 @@
 import React from 'react';
 import { format, addWeeks, subWeeks, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Trash2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AgendaEvent, TaskResponse } from './types';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -304,8 +304,11 @@ export function WeeklyScheduleView({
 }: WeeklyScheduleViewProps) {
   const { settings } = useUserSettings();
   const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
+  const [hideCompletedTasks, setHideCompletedTasks] = React.useState(false);
   const startOfCurrentWeek = startOfWeek(currentDate, { weekStartsOn: 1 });
   const endOfCurrentWeek = endOfWeek(currentDate, { weekStartsOn: 1 });
+
+  const visibleTasks = hideCompletedTasks ? tasks.filter((task) => !task.is_completed) : tasks;
 
   const daysOfWeek = eachDayOfInterval({ start: startOfCurrentWeek, end: endOfCurrentWeek });
   const hours = Array.from({ length: 24 }, (_, i) => i);
@@ -382,6 +385,16 @@ export function WeeklyScheduleView({
              <ChevronRight className="h-6 w-6" />
            </Button>
         </div>
+        <Button
+          variant={hideCompletedTasks ? 'default' : 'ghost'}
+          size="sm"
+          onClick={() => setHideCompletedTasks((v) => !v)}
+          className={`h-10 rounded-xl px-3 font-bold text-xs gap-2 transition-all ${hideCompletedTasks ? 'shadow-lg shadow-primary/20' : 'text-muted-foreground hover:text-foreground hover:bg-primary/10'}`}
+          title={hideCompletedTasks ? 'Mostrar tareas finalizadas' : 'Ocultar tareas finalizadas'}
+        >
+          {hideCompletedTasks ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          <span className="hidden sm:inline">{hideCompletedTasks ? 'Mostrar finalizadas' : 'Ocultar finalizadas'}</span>
+        </Button>
       </div>
 
       <div className="flex-grow overflow-auto custom-scrollbar relative bg-card/20">
@@ -425,7 +438,7 @@ export function WeeklyScheduleView({
           {/* Columnas de los días */}
           {daysOfWeek.map(day => {
             const dayEvents = filterItemsForDay(events, day);
-            const dayTasks = filterItemsForDay(tasks, day);
+            const dayTasks = filterItemsForDay(visibleTasks, day);
             const allItems = [...dayEvents, ...dayTasks];
 
             return (

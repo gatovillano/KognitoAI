@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { useDrag, useDrop } from 'react-dnd';
 import { useWebSocketContext } from '@/contexts/WebSocketContext';
+import { useChatThreads } from '@/contexts/ChatThreadsContext';
 import { WebSocketMessage } from '@/hooks/useWebSocket';
 import { ThemeToggle } from './ThemeToggle';
 import { UniversalSearchDialog } from './UniversalSearchDialog';
@@ -131,6 +132,7 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
   const { settings } = useUserSettings();
   const { searchTerm, setSearchTerm } = useSearch();
   const { isConnected, connectionError, reconnect, registerMessageHandler } = useWebSocketContext();
+  const { sessions: chatThreadSessions, deleteThreadSession } = useChatThreads();
 
   const pathname = usePathname();
   const router = useRouter();
@@ -314,9 +316,10 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
   const handleDeleteThread = async (thread: ChatThread) => {
     try {
       await apiClient.delete(`/api/threads/${thread.id}`);
+      deleteThreadSession(thread.id);
       setPinnedThreads((prevPinned) => prevPinned.filter(t => t.id !== thread.id));
       setThreads((prevThreads) => prevThreads.filter(t => t.id !== thread.id));
-      if (pathname === `/chat/${thread.id}`) {
+      if (pathname === `/chat/${thread.id}` || pathname?.endsWith(`/chat/${thread.id}`)) {
         router.push('/chat');
       }
     } catch (error) {
@@ -333,31 +336,82 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
       }),
     });
 
-    const isSelected = pathname === `/chat/${thread.id}`;
+    const isSelected = pathname === `/chat/${thread.id}` || pathname?.endsWith(`/chat/${thread.id}`);
+    const threadSession = chatThreadSessions[thread.id];
+    const isRunningInBackground = Boolean(
+      threadSession?.isResponding ||
+      threadSession?.isDeepResearchActive ||
+      (threadSession?.backgroundTasks?.length ?? 0) > 0
+    );
+    const hasUnreadCompletion = Boolean(threadSession?.hasUnreadCompletion && !isSelected);
     const timeString = getRelativeTimeString(thread.created_at);
+    const threadHref = thread.workspace_id
+      ? `/workspaces/${thread.workspace_id}/chat/${thread.id}`
+      : `/chat/${thread.id}`;
 
     return (
       <div ref={drag as any} className={cn('opacity-100 group/item relative w-full flex justify-center', isDragging && 'opacity-50')}>
-        <Link href={`/chat/${thread.id}`} passHref onClick={onLinkClick} title={thread.title || "Conversación"} className={cn("block", isCollapsed ? "w-auto" : "w-full")}>
+        <Link
+          href={threadHref}
+          passHref
+          onClick={onLinkClick}
+          title={
+            isRunningInBackground
+              ? `${thread.title || 'Conversación'} (respondiendo en segundo plano...)`
+              : hasUnreadCompletion
+              ? `${thread.title || 'Conversación'} (respuesta lista)`
+              : thread.title || 'Conversación'
+          }
+          className={cn("block", isCollapsed ? "w-auto" : "w-full")}
+        >
           <Button
             variant="ghost"
             className={cn(
               "font-normal transition-all duration-150 rounded-xl hover:bg-accent/60 whitespace-normal",
-              isCollapsed ? "h-8 w-8 p-0 flex items-center justify-center mx-auto" : "w-full justify-between items-start gap-1.5 text-left h-auto min-h-[2rem] px-2 py-1.5",
+              isCollapsed ? "h-8 w-8 p-0 flex items-center justify-center mx-auto relative" : "w-full justify-between items-start gap-1.5 text-left h-auto min-h-[2rem] px-2 py-1.5",
               isSelected && "bg-secondary/80 text-foreground font-medium"
             )}
           >
             {isCollapsed ? (
-              <MessageSquare className="h-4 w-4 text-muted-foreground shrink-0" />
+              <div className="relative flex items-center justify-center">
+                <MessageSquare className="h-4 w-4 text-muted-foreground shrink-0" />
+                {isRunningInBackground && (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
+                  </span>
+                )}
+                {!isRunningInBackground && hasUnreadCompletion && (
+                  <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500" />
+                )}
+              </div>
             ) : (
               <>
                 <div className="flex items-start gap-2 min-w-0 flex-1">
-                  {thread.platform === 'telegram' ? (
+                  {isRunningInBackground ? (
+                    <span
+                      className="relative flex h-2 w-2 shrink-0 mt-1.5"
+                      title="Respondiendo en segundo plano..."
+                    >
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
+                    </span>
+                  ) : hasUnreadCompletion ? (
+                    <span
+                      className="h-2 w-2 rounded-full bg-emerald-500 shrink-0 mt-1.5"
+                      title="Respuesta lista"
+                    />
+                  ) : thread.platform === 'telegram' ? (
                     <Smartphone className="h-3.5 w-3.5 text-blue-500 shrink-0 mt-0.5" />
                   ) : isSelected ? (
                     <div className="h-1.5 w-1.5 rounded-full bg-primary shrink-0 mt-1.5" />
                   ) : null}
-                  <span className="text-xs text-foreground/90 font-normal group-hover/item:text-foreground whitespace-normal break-words [overflow-wrap:anywhere] leading-snug">
+                  <span
+                    className={cn(
+                      "text-xs text-foreground/90 font-normal group-hover/item:text-foreground whitespace-normal break-words [overflow-wrap:anywhere] leading-snug",
+                      hasUnreadCompletion && "font-medium text-foreground"
+                    )}
+                  >
                     {thread.title || "Sin título"}
                   </span>
                 </div>
@@ -633,46 +687,25 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
                   </Button>
                 </Link>
               )}
-              {settings?.installed_extensions?.includes('fediverso') && (
-                <Link href="/fediverso" passHref onClick={onLinkClick} title="Fediverso" className="w-full block">
-                  <Button variant={pathname?.startsWith('/fediverso') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                    <Globe className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                    <span>Fediverso</span>
-                  </Button>
-                </Link>
-              )}
-              {settings?.installed_extensions?.includes('jitsi_meet') && (
-                <Link href="/meet" passHref onClick={onLinkClick} title="Meet" className="w-full block">
-                  <Button variant={pathname?.startsWith('/meet') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                    <Video className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                    <span>Meet</span>
-                  </Button>
-                </Link>
-              )}
-              {(settings?.installed_extensions?.includes('kognito_chat') || settings?.installed_extensions?.includes('kognichat')) && (
-                <Link href="/kognito-chat" passHref onClick={onLinkClick} title="KognitoChat" className="w-full block">
-                  <Button variant={pathname?.startsWith('/kognito-chat') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                    <MessageSquare className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                    <span>KognitoChat</span>
-                  </Button>
-                </Link>
-              )}
-              {settings?.installed_extensions?.includes('growth') && (
-                <Link href="/growth" passHref onClick={onLinkClick} title="KogniGrowth" className="w-full block">
-                  <Button variant={pathname?.startsWith('/growth') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                    <TrendingUp className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                    <span>KogniGrowth</span>
-                  </Button>
-                </Link>
-              )}
-              {settings?.installed_extensions?.includes('kogniboard') && (
-                <Link href="/boardroom" passHref onClick={onLinkClick} title="KogniBoard" className="w-full block">
-                  <Button variant={pathname?.startsWith('/boardroom') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                    <Building2 className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                    <span>KogniBoard</span>
-                  </Button>
-                </Link>
-              )}
+              {[
+                { id: 'fediverso', href: '/fediverso', label: 'Fediverso', Icon: Globe },
+                { id: 'jitsi_meet', href: '/meet', label: 'Meet', Icon: Video },
+                { id: 'kognito_chat', aliases: ['kognichat'], href: '/kognito-chat', label: 'KognitoChat', Icon: MessageSquare },
+                { id: 'growth', href: '/growth', label: 'KogniGrowth', Icon: TrendingUp },
+                { id: 'kogniboard', href: '/boardroom', label: 'KogniBoard', Icon: Building2 },
+              ]
+                .filter((ext) => {
+                  const installed = settings?.installed_extensions || [];
+                  return installed.includes(ext.id) || (ext.aliases || []).some((a) => installed.includes(a));
+                })
+                .map(({ id, href, label, Icon }) => (
+                  <Link key={id} href={href} passHref onClick={onLinkClick} title={label} className="w-full block">
+                    <Button variant={pathname?.startsWith(href) ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
+                      <Icon className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
+                      <span>{label}</span>
+                    </Button>
+                  </Link>
+                ))}
             </nav>
           )}
         </div>

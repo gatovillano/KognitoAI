@@ -25,9 +25,12 @@ app.add_middleware(
 client = TestClient(app)
 
 
+TEST_JWT_WRONG_SECRET = "test-only-wrong-secret-key-for-jwt-forgery-32bytes"
+
+
 def test_jwt_forgery_fails():
     """1. Falsificar JWT sin firma válida debe ser rechazado."""
-    forged_token = jwt.encode({"sub": "admin_id"}, "wrong_key", algorithm="HS256")
+    forged_token = jwt.encode({"sub": "admin_id"}, TEST_JWT_WRONG_SECRET, algorithm="HS256")
     result = decode_access_token(forged_token)
     assert result is None, "El token con clave/firma incorrecta no debe ser aceptado."
 

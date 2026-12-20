@@ -12,6 +12,7 @@ added_datas = [
     ('icon.ico', '.'),
     ('icon.png', '.'),
     ('sync_logic.py', '.'),
+    ('mcp_bridge_client.py', '.'),
 ] + ctk_datas
 
 hidden_imports = [
@@ -28,6 +29,10 @@ hidden_imports = [
     'customtkinter',
     'httpx',
     'sqlite3',
+    'websockets',
+    'mcp',
+    'mcp.client.stdio',
+    'anyio',
 ]
 
 a = Analysis(

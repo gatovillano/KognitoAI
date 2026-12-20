@@ -49,8 +49,11 @@ import {
   ChevronUp,
   KeyRound,
   Share2,
+  Smartphone,
+  Download,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { QRCodeSVG } from 'qrcode.react';
 import apiClient from '@/lib/api';
 import {
   BoardroomActaItem,
@@ -252,6 +255,8 @@ export const BoardroomHub: React.FC = () => {
   const [elevenlabsVoices, setElevenlabsVoices] = useState<VoiceOption[]>([]);
   const [elevenlabsStatus, setElevenlabsStatus] = useState<ElevenLabsStatus | null>(null);
   const [elevenlabsSettingsOpen, setElevenlabsSettingsOpen] = useState(false);
+  const [showAppDownload, setShowAppDownload] = useState(false);
+  const [appDownloadUrl, setAppDownloadUrl] = useState('/api/kogniboard/app-download');
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [updatingWorkspace, setUpdatingWorkspace] = useState<boolean>(false);
   const [mediaOnline, setMediaOnline] = useState(false);
@@ -679,6 +684,19 @@ export const BoardroomHub: React.FC = () => {
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 API ElevenLabs
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
+                onClick={() => {
+                  setAppDownloadUrl(`${window.location.origin}/api/kogniboard/app-download`);
+                  setShowAppDownload(true);
+                }}
+                title="Descargar la app Android de KogniBoard"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                App Android
               </Button>
             </div>
             <Button onClick={() => setShowNewCompany(true)} className="kb-cta-primary gap-2 rounded-lg px-4">
@@ -1818,6 +1836,77 @@ export const BoardroomHub: React.FC = () => {
           onSaved={loadData}
         />
       )}
+
+      {/* Modal: Descargar app Android */}
+      <Dialog open={showAppDownload} onOpenChange={setShowAppDownload}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Smartphone className="h-5 w-5" />
+              App Android de KogniBoard
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-5">
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Instala KogniBoard en tu teléfono Android para entrar a la sala de
+              dirección desde el móvil. Escanea el código QR o descarga el APK
+              directamente.
+            </p>
+
+            <div className="flex justify-center">
+              <div className="rounded-2xl border bg-white p-4 shadow-sm">
+                <QRCodeSVG
+                  value={appDownloadUrl}
+                  size={200}
+                  level="M"
+                  includeMargin={false}
+                  bgColor="#FFFFFF"
+                  fgColor="#111111"
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] text-center text-muted-foreground break-all px-2">
+              {appDownloadUrl}
+            </p>
+            {(appDownloadUrl.includes('localhost') || appDownloadUrl.includes('127.0.0.1')) && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400 text-center leading-relaxed px-2">
+                Estás en localhost: para instalar desde tu teléfono, abre esta página
+                usando la IP local de este equipo o el dominio público y vuelve a escanear el QR.
+              </p>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button asChild className="flex-1 gap-2">
+                <a href={appDownloadUrl} download="kogniboard.apk">
+                  <Download className="h-4 w-4" />
+                  Descargar APK
+                </a>
+              </Button>
+              <Button
+                variant="outline"
+                className="flex-1"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(appDownloadUrl);
+                    toast.success('Enlace copiado');
+                  } catch {
+                    toast.error('No se pudo copiar el enlace');
+                  }
+                }}
+              >
+                Copiar enlace
+              </Button>
+            </div>
+
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Nota: Android puede pedirte permitir la instalación desde esta fuente
+              (ajuste de &quot;Instalar apps desconocidas&quot;). La descarga sirve el
+              APK actual de KogniBoard.
+            </p>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Modal: API key de ElevenLabs (voz) */}
       <ElevenLabsSettingsModal

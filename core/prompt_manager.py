@@ -417,7 +417,7 @@ Estás ejecutando un ciclo de Heartbeat Personalizado en segundo plano para el u
 **Regla Crítica:** Si el usuario pide buscar, **DEBES usar `web_search`**. Nunca digas que no puedes buscar.
 
 Herramientas clave:
-- `web_search(query: str)`: Búsqueda web con Brave Search.
+- `web_search(query: str)`: Búsqueda web gratuita con SearXNG + scraping y reranking automático.
 - `web_scraper_tool(url: str)`: Extrae contenido de URLs.
 - `comprehensive_web_analyzer(query: str)`: Análisis web profundo.
 - `deep_research(query: str)`: Investigación profunda multi-agente.

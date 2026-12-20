@@ -42,9 +42,9 @@ import 'prismjs/components/prism-matlab';
 import 'prismjs/components/prism-dart';
 import 'prismjs/components/prism-elixir';
 import 'prismjs/components/prism-haskell';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { useAuth } from '@/contexts/AuthContext';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Popover, PopoverAnchor } from '@/components/ui/popover';
 import dynamic from 'next/dynamic';
 const MermaidViewer = dynamic(() => import('@/components/MermaidViewer'), {
   ssr: false,
@@ -52,7 +52,7 @@ const MermaidViewer = dynamic(() => import('@/components/MermaidViewer'), {
 const PtyTerminalDynamic = dynamic(() => import('@/components/terminal/PtyTerminalEmbedded'), {
   ssr: false,
 });
-import { SourceButton, Source, ContentPart } from './SourceButton'; // Importar SourceButton, Source, ContentPart
+import { Source, ContentPart, getSourceBadgeHtml, SourcePopoverContent } from './SourceButton'; // Importar helpers y tipos de SourceButton
 import { sanitizeMarkdownHtml } from '@/lib/sanitizeHtml';
 import { extractAndRenderMath } from '@/lib/latexUtils';
 import 'katex/dist/katex.min.css';
@@ -66,35 +66,32 @@ interface MarkdownRendererProps {
   isStreaming?: boolean;
   inline?: boolean;
   style?: React.CSSProperties;
+  onSourceClick?: (source: Source) => void;
 }
 
-const Citation: React.FC<{ source: Source }> = ({ source }) => {
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <button className="inline-block align-super text-xs bg-primary/10 text-primary font-bold rounded-full w-4 h-4 mx-0.5 focus:outline-none focus:ring-2 focus:ring-primary/50">
-          {source.id}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent className="w-80 text-sm">
-        <div className="font-bold mb-2">{source.title}</div>
-        <p className="text-muted-foreground">
-          {source.snippet}
-        </p>
-        {source.metadata?.similarity_score && (
-          <div className="text-xs text-primary/80 mt-2">
-            Relevancia: {Math.round(source.metadata.similarity_score * 100)}%
-          </div>
-        )}
-      </PopoverContent>
-    </Popover>
-  );
-};
+interface ActiveCitationState {
+  citationNumber: number;
+  source: Source;
+  rect: { top: number; left: number; width: number; height: number };
+}
 
-const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreaming = false, inline = false, style }: MarkdownRendererProps) => {
+const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreaming = false, inline = false, style, onSourceClick }: MarkdownRendererProps) => {
   const [copiedStates, setCopiedStates] = useState<Record<string, boolean>>({});
+  const [activeCitation, setActiveCitation] = useState<ActiveCitationState | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const hydratedRootsRef = useRef<Root[]>([]);
   const { user, token } = useAuth();
+
+  const citationByNumberMap = useMemo(() => {
+    const map = new Map<number, Source>();
+    if (!contentParts) return map;
+    for (const part of contentParts) {
+      if (part.type === 'citation' && part.source && part.citationNumber !== undefined) {
+        map.set(part.citationNumber, part.source);
+      }
+    }
+    return map;
+  }, [contentParts]);
 
   const handleCopy = useCallback((text: string, index: string) => {
     navigator.clipboard.writeText(text)
@@ -209,44 +206,36 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
         return `<pre data-language="${language}" style="white-space: pre-wrap; word-break: break-all;"><code class="language-${language}">${highlightedCode}</code></pre>`;
       };
 
-      // Use marked.use() and allow HTML
-      marked.use({
-        gfm: true,
-        breaks: true,
-        renderer: renderer,
-      });
-
-      // Configure marked to allow HTML
-      const parseOptions = {
-        async: false,
-      };
-
       // Preprocesar símbolos y expresiones LaTeX ($...$, $$...$$) antes de marked.parse
       const { processedText, restoreMathHtml } = extractAndRenderMath(textToProcess);
 
-      let html = restoreMathHtml(marked.parse(processedText) as string);
+      let html = restoreMathHtml(
+        marked.parse(processedText, {
+          async: false,
+          gfm: true,
+          breaks: true,
+          renderer,
+        }) as string
+      );
 
       if (inline) {
         const match = html.match(/^<p>(.*)<\/p>$/s);
         if (match) html = match[1];
       }
 
-      if (!contentParts) {
+      if (!contentParts || citationByNumberMap.size === 0) {
         return sanitizeMarkdownHtml(html);
       }
 
-      const citationMap = new Map(contentParts
-        .filter(p => p.type === 'citation' && p.source && p.citationNumber !== undefined)
-        .map(p => [`[${p.citationNumber}]`, p]));
+      const regex = /\[(\d+)\]/g;
 
-      const regex = /(\[\d+\])/g;
-
-      // Replace citation markers with placeholder spans
-      const finalHtml = html.replace(regex, (match) => {
-        const citationPart = citationMap.get(match);
-        if (citationPart && citationPart.source) {
-          // Render a placeholder span that we will hydrate on the client
-          return `<span class="source-button-placeholder" data-citation-number="${citationPart.citationNumber}"></span>`;
+      // Incrustar el badge de cita directamente en el HTML para evitar
+      // parpadeo y saltos de layout por hidratación diferida durante el streaming.
+      const finalHtml = html.replace(regex, (match, numStr) => {
+        const citationNumber = parseInt(numStr, 10);
+        const source = citationByNumberMap.get(citationNumber);
+        if (source) {
+          return getSourceBadgeHtml(source, citationNumber, { isStreaming });
         }
         return match;
       });
@@ -258,7 +247,7 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
       return sanitizeMarkdownHtml(`<p>Error rendering content: ${error.message || error}</p>`);
     }
 
-  }, [content, contentParts, inline]);
+  }, [content, contentParts, citationByNumberMap, inline, isStreaming]);
 
   // ... (useEffect hooks remain the same) ...
 
@@ -277,38 +266,67 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
     ? `${fontSize} text-foreground premium-html-content`
     : `${proseSizeClass} max-w-none text-foreground dark:prose-invert premium-html-content`; // Added dark:prose-invert
 
-  // Hidratación de placeholders (Citas y Mermaid) con componentes React
+  const handleContainerClick = useCallback((event: React.MouseEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement | null;
+    const button = target?.closest('.source-citation-trigger') as HTMLElement | null;
+    if (!button) return;
+
+    const citationNumberAttr = button.getAttribute('data-citation-number');
+    if (!citationNumberAttr) return;
+
+    const citationNumber = parseInt(citationNumberAttr, 10);
+    const source = citationByNumberMap.get(citationNumber);
+    if (!source) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rect = button.getBoundingClientRect();
+    setActiveCitation((prev) =>
+      prev &&
+      prev.citationNumber === citationNumber &&
+      Math.abs(prev.rect.top - rect.top) < 2 &&
+      Math.abs(prev.rect.left - rect.left) < 2
+        ? null
+        : {
+            citationNumber,
+            source,
+            rect: {
+              top: rect.top,
+              left: rect.left,
+              width: rect.width,
+              height: rect.height,
+            },
+          }
+    );
+  }, [citationByNumberMap]);
+
+  // Ocultar favicons rotos dentro de badges de citas (DOMPurify elimina handlers inline onerror)
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const handleImageError = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target && target.tagName === 'IMG' && target.hasAttribute('data-citation-favicon')) {
+        (target as HTMLImageElement).style.display = 'none';
+      }
+    };
+
+    container.addEventListener('error', handleImageError, true);
+    return () => {
+      container.removeEventListener('error', handleImageError, true);
+    };
+  }, []);
+
+  // Hidratación de placeholders (Mermaid y PTY) con componentes React
   useEffect(() => {
     if (!containerRef.current) return;
 
     const container = containerRef.current;
+    const createdRoots: Root[] = [];
 
-    // 1. Citas
-    if (contentParts) {
-      const citationPlaceholders = container.querySelectorAll('.source-button-placeholder');
-      citationPlaceholders.forEach((placeholder) => {
-        if (placeholder.getAttribute('data-hydrated') === 'true') return;
-
-        const citationNumber = placeholder.getAttribute('data-citation-number');
-        if (!citationNumber) return;
-
-        const citationPart = contentParts.find(part =>
-          part.type === 'citation' && part.citationNumber === parseInt(citationNumber)
-        );
-
-        if (citationPart && citationPart.source) {
-          placeholder.setAttribute('data-hydrated', 'true');
-          const sourceButton = React.createElement(SourceButton, {
-            source: citationPart.source,
-            citationNumber: citationPart.citationNumber || 0
-          });
-          const reactRoot = createRoot(placeholder);
-          reactRoot.render(sourceButton);
-        }
-      });
-    }
-
-    // 2. Mermaid
+    // 1. Mermaid
     const mermaidBlocks = container.querySelectorAll('.mermaid-code-block');
     mermaidBlocks.forEach((block) => {
       if (block.getAttribute('data-hydrated') === 'true') return;
@@ -325,13 +343,14 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
         });
 
         const reactRoot = createRoot(block);
+        createdRoots.push(reactRoot);
         reactRoot.render(mermaidViewer);
       } catch (e) {
         console.error("Error hydrating mermaid block:", e);
       }
     });
 
-    // 3. PTY placeholders
+    // 2. PTY placeholders
     const ptyPlaceholders = container.querySelectorAll('.pty-session-placeholder');
     ptyPlaceholders.forEach((placeholder) => {
       if (placeholder.getAttribute('data-hydrated') === 'true') return;
@@ -349,23 +368,70 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
           className: 'h-[260px]'
         });
         const reactRoot = createRoot(placeholder);
+        createdRoots.push(reactRoot);
         reactRoot.render(ptyElement);
       } catch (e) {
         console.error('Error hydrating PTY placeholder:', e);
       }
     });
-  }, [contentParts, renderedContent, user?.id, user?.account_id, token]);
+
+    hydratedRootsRef.current = createdRoots;
+
+    return () => {
+      const rootsToUnmount = createdRoots;
+      if (rootsToUnmount.length > 0) {
+        queueMicrotask(() => {
+          rootsToUnmount.forEach((root) => {
+            try {
+              root.unmount();
+            } catch {
+              // Ignorar si ya fue desmontado
+            }
+          });
+        });
+      }
+    };
+  }, [renderedContent, user?.id, user?.account_id, token]);
 
 
   const MotionContainer = inline ? (motion.span as any) : (motion.div as any);
 
   return (
-    <MotionContainer
-      className={containerClass}
-      style={{ overflowWrap: 'break-word', margin: 0, padding: 0, ...style }}
-      ref={containerRef}
-      dangerouslySetInnerHTML={{ __html: renderedContent }}
-    />
+    <>
+      <MotionContainer
+        className={containerClass}
+        style={{ overflowWrap: 'break-word', margin: 0, padding: 0, ...style }}
+        ref={containerRef}
+        onClick={handleContainerClick}
+        dangerouslySetInnerHTML={{ __html: renderedContent }}
+      />
+      {activeCitation && (
+        <Popover
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setActiveCitation(null);
+          }}
+        >
+          <PopoverAnchor asChild>
+            <span
+              aria-hidden="true"
+              style={{
+                position: 'fixed',
+                top: activeCitation.rect.top,
+                left: activeCitation.rect.left,
+                width: activeCitation.rect.width,
+                height: activeCitation.rect.height,
+                pointerEvents: 'none',
+              }}
+            />
+          </PopoverAnchor>
+          <SourcePopoverContent
+            source={activeCitation.source}
+            onSourceClick={onSourceClick}
+          />
+        </Popover>
+      )}
+    </>
   );
 };
 

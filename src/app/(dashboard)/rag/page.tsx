@@ -824,6 +824,13 @@ export default function RagCollectionsPage() {
             </section>
 
             <section className="space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-primary">¿En qué se diferencia de Documentos?</h3>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                <strong>Documentos</strong> es tu gestor de archivos: allí guardas, organizas y editas tus archivos (Word, Excel, PPT, etc.) en su formato original. <strong>Conocimientos</strong>, en cambio, es la memoria de largo plazo del agente: aquí subes contenido para que se indexe y procese (RAG), de modo que el agente pueda buscarlo semánticamente y usarlo para responder tus preguntas con base en él. Un mismo archivo puede vivir en Documentos para su edición y, además, indexarse en Conocimientos para que el agente lo &quot;conozca&quot;.
+              </p>
+            </section>
+
+            <section className="space-y-3">
               <h3 className="text-sm font-bold uppercase tracking-wider text-primary">Interacción con el Agente</h3>
               <div className="bg-primary/5 rounded-2xl p-4 border border-primary/10 space-y-3">
                 <p className="text-xs font-medium text-primary flex items-center gap-2">

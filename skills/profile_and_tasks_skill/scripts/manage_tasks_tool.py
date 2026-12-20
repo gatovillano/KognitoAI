@@ -10,7 +10,14 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from core.tasks_manager import TasksManager
-from core.database import SessionLocal, Account
+from core.database import SessionLocal, Account, Task
+from core.schedule_guard import (
+    build_conflict_message,
+    find_conflicts,
+    find_free_slots,
+    normalize_interval,
+    schedule_guard_lock,
+)
 from utils.db_session import DBSession
 
 logger = logging.getLogger(__name__)
@@ -24,13 +31,20 @@ class ManageTasksInput(BaseModel):
     end_time: Optional[str] = Field(None, description="Fecha/hora de vencimiento en lenguaje natural (ej: 'viernes a las 6pm').")
     status: Optional[str] = Field(None, description="Estado de la tarea ('Pendiente', 'En Progreso', 'Hecho').")
     workspace_id: Optional[str] = Field(None, description="ID del workspace (opcional).")
+    all_workspaces: Optional[bool] = Field(
+        False,
+        description="Solo para 'list': si es True, lista las tareas de TODOS los workspaces accesibles, no solo del workspace actual. Úsalo antes de agendar para evitar superposiciones.",
+    )
 
 class ManageTasksTool(BaseTool):
     name: str = "manage_tasks"
     description: str = (
         "🛠️ GESTOR DE TAREAS - Usa esta herramienta para crear, listar, actualizar, completar o eliminar tareas de la agenda. "
         "Las tareas son diferentes de los eventos; son elementos de acción con estado (pendiente/hecho). "
-        "Puedes listar las tareas para obtener sus IDs y fechas, o fijar tanto el día como la hora de inicio y vencimiento."
+        "Puedes listar las tareas para obtener sus IDs y fechas (usa all_workspaces=true para ver TODOS los workspaces), "
+        "o fijar tanto el día como la hora de inicio y vencimiento. "
+        "OBLIGATORIO: antes de agendar una tarea consulta la agenda de todos los workspaces; el sistema rechaza "
+        "cualquier tarea o actualización que se solape con otra tarea o evento existente, incluso de otro workspace."
     )
     args_schema: Type[BaseModel] = ManageTasksInput
     account_id: str = Field(..., description="Inyectado automáticamente.")
@@ -44,6 +58,7 @@ class ManageTasksTool(BaseTool):
         end_time: Optional[str] = None,
         status: Optional[str] = None,
         workspace_id: Optional[str] = None,
+        all_workspaces: Optional[bool] = False,
         **kwargs: Any
     ) -> str:
         import uuid
@@ -76,15 +91,54 @@ class ManageTasksTool(BaseTool):
                     
                     s_date = parse_time(start_time)
                     e_date = parse_time(end_time)
-                    
-                    new_task = await tasks_manager.create_task(
-                        account_id=self.account_id,
-                        description=description,
-                        start_date=s_date,
-                        end_date=e_date,
-                        workspace_id=workspace_id,
-                        status=status or 'Pendiente'
-                    )
+
+                    async with schedule_guard_lock(self.account_id):
+                        if s_date is not None or e_date is not None:
+                            interval = normalize_interval(s_date, e_date)
+                            if interval is None:
+                                return "❌ Error: no se pudo interpretar la fecha/hora de la tarea."
+                            guard_start, guard_end = interval
+                            conflicts = await find_conflicts(
+                                db,
+                                self.account_id,
+                                guard_start,
+                                guard_end,
+                                include_all_workspaces=True,
+                            )
+                            if conflicts:
+                                duration = max(
+                                    1,
+                                    int((guard_end - guard_start).total_seconds() // 60),
+                                )
+                                try:
+                                    suggested = await find_free_slots(
+                                        db,
+                                        self.account_id,
+                                        guard_start.astimezone(user_tz).date(),
+                                        days=7,
+                                        duration_minutes=duration,
+                                        tz_name=str(getattr(user_tz, "zone", None) or "UTC"),
+                                        include_all_workspaces=True,
+                                        max_slots=5,
+                                        not_before=datetime.now(pytz.utc),
+                                    )
+                                except Exception:
+                                    suggested = []
+                                return build_conflict_message(
+                                    conflicts=conflicts,
+                                    tz_name=str(getattr(user_tz, "zone", None) or "UTC"),
+                                    free_slots=suggested,
+                                    prefix="❌ SUPERPOSICIÓN DETECTADA: la tarea no se creó.",
+                                )
+
+                        new_task = await tasks_manager.create_task(
+                            account_id=self.account_id,
+                            description=description,
+                            start_date=s_date,
+                            end_date=e_date,
+                            workspace_id=workspace_id,
+                            status=status or 'Pendiente'
+                        )
                     
                     res = f"✅ Tarea creada con éxito (ID: {new_task.id})."
                     if s_date:
@@ -96,7 +150,7 @@ class ManageTasksTool(BaseTool):
                 elif action == 'list':
                     tasks = await tasks_manager.list_tasks(
                         account_id=self.account_id,
-                        workspace_id=workspace_id,
+                        workspace_id=None if all_workspaces else workspace_id,
                         status=status
                     )
                     if not tasks:
@@ -127,7 +181,9 @@ class ManageTasksTool(BaseTool):
                                 dates_str.append(f"Vencimiento: {venc_val}")
 
                         date_info = f" ({', '.join(dates_str)})" if dates_str else ""
-                        lines.append(f"- ID: {t_id} | [{comp}] {desc_str}{date_info}")
+                        ws_name = t.get("workspace_name")
+                        ws_info = f" | Workspace: {ws_name}" if ws_name else ""
+                        lines.append(f"- ID: {t_id} | [{comp}] {desc_str}{date_info}{ws_info}")
 
                     return "\n".join(lines)
 
@@ -135,18 +191,73 @@ class ManageTasksTool(BaseTool):
                     if not task_id:
                         return "❌ Error: El task_id es requerido para actualizar una tarea."
                     
+                    task_uuid = uuid.UUID(task_id)
                     updates = {}
                     if description: updates['description'] = description
                     if start_time: updates['start_date'] = parse_time(start_time)
                     if end_time: updates['end_date'] = parse_time(end_time)
                     if status: updates['status'] = status
                     if workspace_id: updates['workspace_id'] = workspace_id
-                    
-                    updated_task = await tasks_manager.update_task(
-                        account_id=self.account_id,
-                        task_id=uuid.UUID(task_id) if task_id else None,
-                        **updates
-                    )
+
+                    async with schedule_guard_lock(self.account_id):
+                        if start_time or end_time:
+                            existing = await db.get(Task, task_uuid)
+                            new_start = updates.get('start_date')
+                            new_end = updates.get('end_date')
+                            if existing is not None:
+                                eff_start = new_start if new_start is not None else (
+                                    existing.start_date or existing.due_date
+                                )
+                                eff_end = new_end if new_end is not None else (
+                                    existing.end_date or existing.due_date
+                                )
+                            else:
+                                eff_start = new_start
+                                eff_end = new_end
+                            interval = normalize_interval(eff_start, eff_end)
+                            if interval is not None:
+                                guard_start, guard_end = interval
+                                conflicts = await find_conflicts(
+                                    db,
+                                    self.account_id,
+                                    guard_start,
+                                    guard_end,
+                                    exclude_task_id=task_id,
+                                    include_all_workspaces=True,
+                                )
+                                if conflicts:
+                                    duration = max(
+                                        1,
+                                        int((guard_end - guard_start).total_seconds() // 60),
+                                    )
+                                    try:
+                                        suggested = await find_free_slots(
+                                            db,
+                                            self.account_id,
+                                            guard_start.astimezone(user_tz).date(),
+                                            days=7,
+                                            duration_minutes=duration,
+                                            tz_name=str(getattr(user_tz, "zone", None) or "UTC"),
+                                            include_all_workspaces=True,
+                                            max_slots=5,
+                                            not_before=datetime.now(pytz.utc),
+                                        )
+                                    except Exception:
+                                        suggested = []
+                                    return build_conflict_message(
+                                        conflicts=conflicts,
+                                        tz_name=str(getattr(user_tz, "zone", None) or "UTC"),
+                                        free_slots=suggested,
+                                        prefix="❌ SUPERPOSICIÓN DETECTADA: la tarea no se actualizó.",
+                                    )
+
+                        updated_task = await tasks_manager.update_task(
+                            account_id=self.account_id,
+                            task_id=task_uuid,
+                            **updates
+                        )
+                        if updated_task is None:
+                            return f"❌ No se pudo actualizar la tarea {task_id} (no existe o no tienes permisos)."
                     return f"✅ Tarea {task_id} actualizada correctamente."
 
                 elif action == 'complete':

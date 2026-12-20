@@ -621,6 +621,9 @@ class ACPAgentRunner:
         }
         if self.model_id:
             additional_kwargs["agent_engine_model"] = self.model_id
+            additional_kwargs["model_name"] = self.model_id
+        elif self.spec.label:
+            additional_kwargs["model_name"] = self.spec.label
         if full_reasoning:
             additional_kwargs["reasoning"] = full_reasoning
         if tool_traces:
@@ -645,9 +648,24 @@ def get_agent_runner(
     engine: Optional[str] = None,
     model: Optional[str] = None,
 ) -> Any:
-    """Factory unificada: devuelve NativeAgentRunner o ACPAgentRunner según `engine`."""
+    """Factory unificada: devuelve NativeAgentRunner o ACPAgentRunner según `engine`.
+
+    Si el motor ACP solicitado no está disponible en el servidor (ej. falta el binario
+    'agy' o 'opencode' o viene un valor obsoleto en localStorage), cae automáticamente
+    al motor nativo de KognitoAI para usar el modelo LLM configurado (usuario o global).
+    """
     spec = get_engine_spec(engine)
     if spec.protocol == "native":
+        from core.agent import get_langgraph_agent
+
+        return get_langgraph_agent()
+
+    if not _resolve_engine_command(spec):
+        logger.warning(
+            f"Motor ACP '{spec.id}' ('{spec.name}') solicitado pero el ejecutable "
+            f"'{spec.binary}' no está disponible. Usando motor nativo ('native') "
+            f"con el modelo LLM configurado."
+        )
         from core.agent import get_langgraph_agent
 
         return get_langgraph_agent()

@@ -841,6 +841,13 @@ class Neo4jAdapter:
         formatted = []
         for m in memory_nodes:
             node_type = m.get("node_type", "USER_MEMORY")
+            raw_ws = m.get("workspace_id")
+            ws_val = str(raw_ws).strip() if raw_ws and str(raw_ws).strip() else None
+            raw_ws_name = m.get("workspace")
+            ws_name_val = str(raw_ws_name).strip() if raw_ws_name and str(raw_ws_name).strip() else None
+            entity_names = m.get("entity_names")
+            if not isinstance(entity_names, list):
+                entity_names = []
             formatted.append({
                 "id": m["id"],
                 "name": m.get("name", ""),
@@ -849,13 +856,14 @@ class Neo4jAdapter:
                 "category": m.get("category") or "",
                 "memory_type": m.get("memory_type", ""),
                 "node_type": node_type,
-                "workspace_id": m.get("workspace_id") or "",
-                "workspace": m.get("workspace") or "",
+                "workspace_id": ws_val,
+                "workspace": ws_name_val,
                 "thread_id": m.get("thread_id") or "",
                 "account_id": m.get("account_id", ""),
                 "original_uuid": m.get("original_uuid", ""),
                 "created_at": m.get("created_at", datetime.now().isoformat()),
                 "embedding": m.get("embedding"),
+                "entities": entity_names,
             })
 
         query = """
@@ -875,7 +883,8 @@ class Neo4jAdapter:
             m.original_uuid = mem.original_uuid,
             m.created_at  = mem.created_at,
             m.updated_at  = toString(datetime()),
-            m.embedding   = mem.embedding
+            m.embedding   = mem.embedding,
+            m.entities    = mem.entities
 
         REMOVE m:USER_MEMORY
         REMOVE m:USER_MEMORY_PROACTIVE_LLM
@@ -943,39 +952,47 @@ class Neo4jAdapter:
         limit: int = 500,
         workspace_id: Optional[str] = None,
         restrict_workspace: bool = False,
+        require_embedding: bool = True,
     ) -> List[Dict[str, Any]]:
         """
-        Devuelve id + embedding de entidades existentes del usuario para enlazar con memorias.
-        Excluye nodos que ya sean memorias (label MEMORY o id con prefijo 'memory_').
+        Devuelve metadatos (+ embedding opcional) de entidades existentes del usuario
+        para enlazar con memorias.
+        Excluye nodos que ya sean memorias (label MEMORY o id con prefijo 'memory_'),
+        nodos DOCUMENT/SourceNode y Chunks.
 
         Si ``restrict_workspace=True``, sólo devuelve entidades del mismo
-        workspace. ``workspace_id=None`` selecciona entidades sin workspace;
-        ``workspace_id=""`` también se normaliza a entidades sin workspace.
-        ``restrict_workspace=False`` conserva el comportamiento histórico.
+        workspace. ``workspace_id=None`` o ``""`` selecciona entidades sin workspace.
+        Si ``require_embedding=False``, incluye entidades aunque no tengan ``e.embedding``
+        almacenado en Neo4j (caso habitual en entidades de documentos y conceptos).
         """
-        query = """
-        MATCH (e {account_id: $account_id})
-        WHERE NOT e:MEMORY
-          AND NOT e.id STARTS WITH 'memory_'
-          AND e.embedding IS NOT NULL
-          AND e.id IS NOT NULL
-        RETURN e.id AS id, e.embedding AS embedding, e.name AS name
-        LIMIT $limit
-        """
+        embedding_clause = "AND e.embedding IS NOT NULL" if require_embedding else ""
+        workspace_clause = ""
         params: Dict[str, Any] = {"account_id": account_id, "limit": limit}
 
         if restrict_workspace:
             if workspace_id:
-                query = query.replace(
-                    "RETURN e.id AS id",
-                    "AND e.workspace_id = $workspace_id\n        RETURN e.id AS id",
-                )
+                workspace_clause = "AND e.workspace_id = $workspace_id"
                 params["workspace_id"] = str(workspace_id)
             else:
-                query = query.replace(
-                    "RETURN e.id AS id",
-                    "AND (e.workspace_id IS NULL OR e.workspace_id = '')\n        RETURN e.id AS id",
-                )
+                workspace_clause = "AND (e.workspace_id IS NULL OR e.workspace_id = '')"
+
+        query = f"""
+        MATCH (e {{account_id: $account_id}})
+        WHERE NOT e:MEMORY
+          AND NOT e:DOCUMENT
+          AND NOT e:SourceNode
+          AND NOT 'Chunk' IN labels(e)
+          AND NOT e.id STARTS WITH 'memory_'
+          AND e.id IS NOT NULL
+          {embedding_clause}
+          {workspace_clause}
+        RETURN e.id AS id,
+               e.embedding AS embedding,
+               COALESCE(e.name, e.central_concept, e.concept, e.code_name, e.category_name, '') AS name,
+               COALESCE(e.type, head(labels(e)), 'Entity') AS type,
+               COALESCE(e.description, e.summary, e.full_text, '') AS description
+        LIMIT $limit
+        """
 
         try:
             result = await self.graph_db.execute_query(query, params)

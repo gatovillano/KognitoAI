@@ -880,6 +880,7 @@ ul[data-type="taskList"] li[data-checked="true"] > div {
 
 /* Desactivar cualquier regla de margin y block de .prose para imágenes de favicons dentro de las fuentes */
 .prose .source-button-placeholder img,
+.prose .source-citation-trigger img,
 .prose button img,
 .prose [role="button"] img {
   margin: 0 !important;
@@ -892,7 +893,8 @@ ul[data-type="taskList"] li[data-checked="true"] > div {
 
 /* Asegurar que el botón de fuente conserve un footprint compacto en todos lados */
 .source-button-placeholder button,
-.source-button-placeholder [role="button"] {
+.source-button-placeholder [role="button"],
+.source-citation-trigger {
   height: 20px !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;

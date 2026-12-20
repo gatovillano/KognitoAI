@@ -442,11 +442,12 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   const isThinkingOnly = !!(hasReasoning && !msg.text && msg.chunks !== undefined);
 
   const displayModelName = useMemo(() => {
-    const rawModelName = msg.model_name || settings?.llm_model;
+    const rawModelName =
+      msg.model_name || settings?.llm_model || settings?.effective_llm_model;
     return rawModelName
       ? rawModelName.split('/').pop()?.split(':')[0]
       : 'Assistant';
-  }, [msg.model_name, settings?.llm_model]);
+  }, [msg.model_name, settings?.llm_model, settings?.effective_llm_model]);
 
   const citationText = useMemo(() => {
     if (msg.content_parts && msg.content_parts.length > 0) {
@@ -463,7 +464,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
     return collectSourcesFromMessage(msg.sources, msg.ragContext, citationText);
   }, [msg.sources, msg.ragContext, citationText]);
 
-  const { citedSources: parsedCitedSources, resolvedSources } = useMemo(() => {
+  const { contentParts: parsedContentParts, citedSources: parsedCitedSources, resolvedSources } = useMemo(() => {
     return processMessageWithCitations(citationText, citationSources);
   }, [citationText, citationSources]);
 
@@ -695,14 +696,14 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       return <ToolCallBlock key={idx} part={part} />;
                     }
                     if (part.type === 'text') {
-                      const { contentParts: parts } = processMessageWithCitations(part.content, citationSources);
                       return (
                         <div key={idx} className="mb-4">
-                          <MarkdownRenderer
-                            contentParts={parts}
+                          <CitedMarkdownPart
                             content={part.content}
+                            citationSources={citationSources}
                             fontSize="text-sm sm:text-base"
                             isStreaming={idx === msg.content_parts!.length - 1 && msg.chunks !== undefined}
+                            onSourceClick={onSourceClick}
                           />
                         </div>
                       );
@@ -718,17 +719,13 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       />
                     )}
                     <div className="mb-4">
-                      {(() => {
-                        const { contentParts: parts } = processMessageWithCitations(msg.text, citationSources);
-                        return (
-                          <MarkdownRenderer
-                            contentParts={parts}
-                            content={msg.text}
-                            fontSize="text-sm sm:text-base"
-                            isStreaming={msg.chunks !== undefined}
-                          />
-                        );
-                      })()}
+                      <MarkdownRenderer
+                        contentParts={parsedContentParts}
+                        content={msg.text}
+                        fontSize="text-sm sm:text-base"
+                        isStreaming={msg.chunks !== undefined}
+                        onSourceClick={onSourceClick}
+                      />
                     </div>
                   </>
                 )}
@@ -859,6 +856,31 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
     </motion.div>
   );
 };
+
+// ─── Memoized text part with citations (avoids re-rendering completed parts during streaming) ─
+const CitedMarkdownPart = React.memo<{
+  content: string;
+  citationSources: Source[];
+  fontSize?: string;
+  isStreaming?: boolean;
+  onSourceClick?: (source: Source) => void;
+}>(({ content, citationSources, fontSize, isStreaming, onSourceClick }) => {
+  const { contentParts } = useMemo(
+    () => processMessageWithCitations(content, citationSources),
+    [content, citationSources]
+  );
+
+  return (
+    <MarkdownRenderer
+      contentParts={contentParts}
+      content={content}
+      fontSize={fontSize}
+      isStreaming={isStreaming}
+      onSourceClick={onSourceClick}
+    />
+  );
+});
+CitedMarkdownPart.displayName = 'CitedMarkdownPart';
 
 // ─── Sources toggle (OpenWebUI-inspired grouping, separated Local vs Web) ─
 const SourcesList: React.FC<{

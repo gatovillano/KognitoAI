@@ -317,7 +317,7 @@ def test_9_admin_uninstall_global_removes_global_record(monkeypatch):
 
 def test_list_available_extensions_includes_provisioning_and_can_activate_personal():
     account = _make_account(is_admin=False, installed=[])
-    db = FakeAsyncSession(account, global_exts=["growth"])
+    db = FakeAsyncSession(account, global_exts=[])
 
     with patch.object(ext_mod, "is_mvp_module_disabled", return_value=False):
         res = _run(
@@ -328,9 +328,22 @@ def test_list_available_extensions_includes_provisioning_and_can_activate_person
         )
 
     by_id = {e["id"]: e for e in res["extensions"]}
-    assert by_id["growth"]["provisioning"] == "global"
-    assert by_id["growth"]["can_activate_personal"] is True
+    assert by_id["growth"]["provisioning"] == "not_provisioned"
+    assert by_id["growth"]["can_activate_personal"] is False
     assert by_id["anthropological_research"]["provisioning"] == "core_integrated"
     assert by_id["anthropological_research"]["can_activate_personal"] is True
-    assert by_id["kogniboard"]["provisioning"] == "not_provisioned"
-    assert by_id["kogniboard"]["can_activate_personal"] is False
+    assert by_id["kogniboard"]["provisioning"] == "core_integrated"
+    assert by_id["kogniboard"]["can_activate_personal"] is True
+
+    db_global = FakeAsyncSession(account, global_exts=["growth"])
+    with patch.object(ext_mod, "is_mvp_module_disabled", return_value=False):
+        res_global = _run(
+            ext_mod.list_available_extensions(
+                account_id=str(account.id),
+                db=db_global,
+            )
+        )
+
+    by_id_global = {e["id"]: e for e in res_global["extensions"]}
+    assert by_id_global["growth"]["provisioning"] == "global"
+    assert by_id_global["growth"]["can_activate_personal"] is True

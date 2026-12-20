@@ -19,6 +19,7 @@ interface UserSettings {
   // Campos de LLM
   llm_provider: string;
   llm_model: string;
+  effective_llm_model?: string | null;
   llm_temperature: number;
   llm_api_base: string;
   fast_llm_model: string;

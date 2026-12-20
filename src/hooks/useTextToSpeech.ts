@@ -76,12 +76,22 @@ export const useTextToSpeech = () => {
         if (settings.tts_region) {
           ttsPayload.region = settings.tts_region;
         }
+        if (settings.tts_api_base) {
+          ttsPayload.api_base = settings.tts_api_base;
+        }
+        if (settings.tts_model) {
+          ttsPayload.model = settings.tts_model;
+        }
       }
 
       const response = await apiClient.post('/api/text-to-speech', ttsPayload, {
         responseType: 'blob',
       });
-      const audioBlob = new Blob([response.data], { type: 'audio/wav' });
+      const responseContentType = (response.headers?.['content-type'] as string | undefined)?.split(';')[0]?.trim();
+      const provider = String(ttsPayload.provider || settings?.tts_provider || '').toLowerCase();
+      const isWavProvider = provider === 'coquitts' || provider === 'coqui' || provider === 'kokoro';
+      const mimeType = responseContentType || (isWavProvider ? 'audio/wav' : 'audio/mpeg');
+      const audioBlob = new Blob([response.data], { type: mimeType });
       const audioUrl = URL.createObjectURL(audioBlob);
 
       audioRef.current = new Audio(audioUrl);

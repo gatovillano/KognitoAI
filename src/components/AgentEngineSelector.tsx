@@ -56,7 +56,7 @@ export const DEFAULT_ENGINES: AgentEngineInfo[] = [
     short_name: 'Antigravity',
     description: 'Agente completo Antigravity vía JSON-RPC ACP + MCP de KognitoAI.',
     protocol: 'acp',
-    available: true,
+    available: false,
     icon: 'orbit',
     binary: 'agy',
   },
@@ -66,7 +66,7 @@ export const DEFAULT_ENGINES: AgentEngineInfo[] = [
     short_name: 'OpenCode',
     description: 'Agente completo OpenCode vía JSON-RPC ACP + MCP de KognitoAI.',
     protocol: 'acp',
-    available: true,
+    available: false,
     icon: 'terminal',
     binary: 'opencode',
   },
@@ -130,12 +130,25 @@ export const AgentEngineSelector: React.FC = () => {
     try {
       const res = await apiClient.get('/api/agent-engines');
       if (Array.isArray(res?.data?.engines) && res.data.engines.length > 0) {
-        setEngines(res.data.engines);
+        const fetched: AgentEngineInfo[] = res.data.engines;
+        setEngines(fetched);
+        const current = getSelectedAgentEngine();
+        if (current.engine && current.engine !== 'native') {
+          const match = fetched.find((e) => e.id === current.engine);
+          if (!match || !match.available) {
+            setSelectedEngine('native');
+            setStoredAgentEngine('native');
+          }
+        }
       }
     } catch (err) {
       console.error('Error cargando motores de agente:', err);
     }
   }, []);
+
+  useEffect(() => {
+    void fetchEngines();
+  }, [fetchEngines]);
 
   useEffect(() => {
     if (isOpen) {

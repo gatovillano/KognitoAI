@@ -35,7 +35,12 @@ class ScheduleEventTool(BaseTool):
     Herramienta que se conecta a la función `schedule_event` del core.
     """
     name: str = "schedule_event_tool"
-    description: str = "Útil para programar una actividad, evento o recordatorio en la agenda."
+    description: str = (
+        "Útil para programar una actividad, evento o recordatorio en la agenda. "
+        "Antes de agendar, consulta la agenda de TODOS los workspaces (get_agenda_tool con "
+        "include_all_workspaces=true) para no superponer eventos. El sistema rechaza automáticamente "
+        "cualquier evento que se solape con tareas o eventos existentes."
+    )
     args_schema: Type[BaseModel] = ScheduleEventInput
     return_direct: bool = False
     account_id: str = Field(..., description="ID de la cuenta a la que pertenece el evento.")

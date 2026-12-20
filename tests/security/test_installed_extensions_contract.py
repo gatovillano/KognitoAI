@@ -30,8 +30,9 @@ def test_available_beta_sin_extensions_runtime_devuelve_vacio():
 
 
 def test_main_no_monta_routers_extension_en_beta():
-    # gallery + jitsi + fediverso + kognito_chat + growth + kogniboard
-    assert MAIN.count('is_mvp_module_disabled("extensions_runtime")') >= 6
+    # gallery + jitsi + registro declarativo (iter_extension_routers) deben estar protegidos
+    assert MAIN.count('is_mvp_module_disabled("extensions_runtime")') >= 3
+    assert "iter_extension_routers" in MAIN
 
 
 def test_kognito_chat_page_tiene_guard():

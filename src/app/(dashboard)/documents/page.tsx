@@ -48,7 +48,7 @@ import {
   FileVideo,
   FileCode,
   File,
-  Brain
+  Brain,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -278,14 +278,16 @@ export default function DocumentsPage() {
     }
   }, [currentFolderId, currentWorkspaceId]);
 
-  const fetchAllFolders = async () => {
+  // Memoizado: su identidad cambia en cada render y arrastra a initEditor/openEditor/
+  // handleOpenItem, lo que dispara el efecto de apertura por URL en cada render.
+  const fetchAllFolders = useCallback(async () => {
     try {
       const response = await apiClient.get('/api/onlyoffice/folders');
       setAllFolders(response.data);
     } catch (error) {
       console.error('Error fetching all folders:', error);
     }
-  };
+  }, []);
 
   const fetchDocuments = useCallback(async () => {
     setIsLoading(true);
@@ -824,6 +826,61 @@ export default function DocumentsPage() {
     }
   };
 
+  const handleAnalyzeDocument = async (doc: OnlyOfficeDoc) => {
+    try {
+      const response = await apiClient.post('/api/start-document-analysis', {
+        file_name: doc.filename,
+        workspace_id: doc.workspace_id || undefined,
+      });
+      toast.success(`Análisis iniciado para "${doc.filename}"`, {
+        description: `Tarea: ${response.data?.task_id || 'en cola'}`,
+      });
+    } catch (error: any) {
+      console.error('Error starting document analysis:', error);
+      toast.error(error?.response?.data?.detail || 'No se pudo iniciar el análisis del documento');
+    }
+  };
+
+  const handleSummarizeDocument = async (doc: OnlyOfficeDoc) => {
+    try {
+      const response = await apiClient.post('/api/start-document-summary', {
+        file_name: doc.filename,
+        workspace_id: doc.workspace_id || undefined,
+      });
+      toast.success(`Resumen iniciado para "${doc.filename}"`, {
+        description: `Tarea: ${response.data?.task_id || 'en cola'}`,
+      });
+    } catch (error: any) {
+      console.error('Error starting document summary:', error);
+      toast.error(error?.response?.data?.detail || 'No se pudo iniciar el resumen del documento');
+    }
+  };
+
+  const handleAnalyzeFolderScope = async (folder: OnlyOfficeFolder | null) => {
+    try {
+      const params: any = {};
+      if (folder?.id) params.folder_id = folder.id;
+      if (!folder?.id && currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      const topicRes = await apiClient.get('/api/onlyoffice/rag-topic', { params });
+      const topic = topicRes.data?.topic;
+      const label = topicRes.data?.label || folder?.name || 'General (sin carpeta)';
+      if (!topic) {
+        toast.error('No se pudo resolver el topic RAG de la carpeta');
+        return;
+      }
+      const response = await apiClient.post('/api/start-collection-analysis', {
+        topic,
+        workspace_id: (folder?.workspace_id ?? currentWorkspaceId) || undefined,
+      });
+      toast.success(`Análisis de carpeta iniciado: "${label}"`, {
+        description: `Tarea: ${response.data?.task_id || 'en cola'}`,
+      });
+    } catch (error: any) {
+      console.error('Error starting folder analysis:', error);
+      toast.error(error?.response?.data?.detail || 'No se pudo iniciar el análisis de la carpeta');
+    }
+  };
+
   const handleOpenDocumentChat = async (doc: OnlyOfficeDoc) => {
     if (isChatSidebarOpen && currentChatThreadId) {
       setIsChatSidebarOpen(false);
@@ -1079,11 +1136,13 @@ export default function DocumentsPage() {
     }
   }, [initEditor]);
 
-  const handleOpenItem = useCallback((doc: OnlyOfficeDoc) => {
+  const handleOpenItem = useCallback((doc: OnlyOfficeDoc): Promise<void> | void => {
     const ext = doc.extension.toLowerCase();
     const ONLYOFFICE_EXTENSIONS = ['docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'txt', 'csv', 'md', 'pdf'];
     if (ONLYOFFICE_EXTENSIONS.includes(ext)) {
-      openEditor(doc);
+      // Devolvemos la promesa para que quien lo llame pueda saber cuándo el editor
+      // terminó de iniciar (por ejemplo, al limpiar el parámetro ?open= de la URL).
+      return openEditor(doc);
     } else {
       setPreviewDoc(doc);
     }
@@ -1091,49 +1150,63 @@ export default function DocumentsPage() {
 
   const lastAutoOpenedDocRef = useRef<string | null>(null);
 
+  // Refs con los valores más recientes. Se usan para que el efecto de apertura por URL
+  // solo dependa del parámetro `open`: si dependiera de `documents`/`handleOpenItem`
+  // (que cambian en cada render), React ejecutaría su cleanup y cancelaría la petición
+  // asíncrona en curso, dejando el parámetro sin abrir nunca.
+  const documentsRef = useRef<OnlyOfficeDoc[]>(documents);
+  const handleOpenItemRef = useRef(handleOpenItem);
   useEffect(() => {
-    if (!hasMounted) return;
-    const openId = searchParams?.get('open') || searchParams?.get('doc');
-    if (!openId) {
+    documentsRef.current = documents;
+    handleOpenItemRef.current = handleOpenItem;
+  }, [documents, handleOpenItem]);
+
+  const autoOpenId = searchParams?.get('open') || searchParams?.get('doc');
+
+  useEffect(() => {
+    if (!hasMounted || !autoOpenId) {
       lastAutoOpenedDocRef.current = null;
       return;
     }
-    if (lastAutoOpenedDocRef.current === openId) return;
+    // Evita reintentos duplicados mientras la apertura está en curso o ya se intentó.
+    if (lastAutoOpenedDocRef.current === autoOpenId) return;
+    lastAutoOpenedDocRef.current = autoOpenId;
 
-    const localDoc = documents.find(d => d.id === openId);
-    if (localDoc) {
-      lastAutoOpenedDocRef.current = openId;
-      handleOpenItem(localDoc);
-      router.replace(window.location.pathname);
-      return;
-    }
-
-    // Si el documento está dentro de una subcarpeta (o la raíz aún no lo contiene),
-    // consultarlo directamente por ID para abrirlo de inmediato.
     let cancelled = false;
-    lastAutoOpenedDocRef.current = openId;
+    const clearOpenParam = () => router.replace(window.location.pathname);
+
     (async () => {
       try {
-        const res = await apiClient.get(`/api/onlyoffice/document/${openId}`);
+        // 1) Si ya está en la lista actual (carpeta raíz), abrirlo directamente.
+        let doc = documentsRef.current.find(d => d.id === autoOpenId);
+
+        // 2) Si no, consultarlo por ID (funciona también para documentos dentro de
+        //    subcarpetas, de otros espacios de trabajo o compartidos).
+        if (!doc) {
+          const res = await apiClient.get(`/api/onlyoffice/document/${autoOpenId}`);
+          if (cancelled) return;
+          doc = res.data;
+        }
+
+        if (!doc?.id) throw new Error('Documento no encontrado');
+
+        // 3) Iniciar el editor y solo después limpiar la URL.
+        await handleOpenItemRef.current(doc);
         if (cancelled) return;
-        const fetchedDoc = res.data;
-        if (fetchedDoc?.id) {
-          handleOpenItem(fetchedDoc);
-          router.replace(window.location.pathname);
-        }
+        clearOpenParam();
       } catch (err) {
-        if (!cancelled) {
-          console.error('No se pudo abrir el documento solicitado por URL:', err);
-          toast.error('No se pudo abrir el documento solicitado.');
-          router.replace(window.location.pathname);
-        }
+        if (cancelled) return;
+        console.error('No se pudo abrir el documento solicitado por URL:', err);
+        toast.error('No se pudo abrir el documento solicitado.');
+        clearOpenParam();
       }
     })();
 
+    // Solo se cancela al desmontar o si cambia el parámetro, nunca por re-renders.
     return () => {
       cancelled = true;
     };
-  }, [searchParams, documents, hasMounted, handleOpenItem, router]);
+  }, [hasMounted, autoOpenId, router]);
 
   const closeEditor = () => {
     if (editorRef.current && typeof editorRef.current.destroyEditor === 'function') {
@@ -1405,6 +1478,13 @@ export default function DocumentsPage() {
                   </section>
 
                   <section className="space-y-3">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-primary">¿En qué se diferencia de Conocimientos?</h3>
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                      <strong>Conocimientos</strong> es la memoria inteligente del agente: allí el contenido se indexa (RAG) para que el agente pueda consultarlo semánticamente y responder preguntas basadas en él. <strong>Documentos</strong>, en cambio, es tu gestor de archivos y ofimática en la nube: aquí guardas, organizas y editas tus archivos en su formato original. Un mismo archivo puede estar en Documentos para editarse y, además, añadirse a Conocimientos para que el agente lo aprenda.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
                     <h3 className="text-sm font-bold uppercase tracking-wider text-primary">Interacción con el Agente</h3>
                     <div className="bg-primary/5 rounded-2xl p-4 border border-primary/10 space-y-3">
                       <p className="text-xs font-medium text-primary flex items-center gap-2">
@@ -1451,7 +1531,7 @@ export default function DocumentsPage() {
                 <span className="hidden md:inline">Acciones</span> <MoreHorizontal className="md:ml-2 h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[180px]">
+            <DropdownMenuContent align="end" className="w-[220px]">
               <DropdownMenuItem onClick={() => setIsCreateFolderOpen(true)}>
                 <Folder className="mr-2 h-4 w-4" />
                 Nueva Carpeta
@@ -1467,6 +1547,18 @@ export default function DocumentsPage() {
               <DropdownMenuItem onClick={() => setIsCreateDocOpen(true)}>
                 <FileText className="mr-2 h-4 w-4" />
                 Nuevo Documento
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => {
+                  const currentFolder = currentFolderId
+                    ? ({ id: currentFolderId, name: folderPath[folderPath.length - 1]?.name || 'Carpeta', workspace_id: currentWorkspaceId, parent_id: null, created_at: '' } as OnlyOfficeFolder)
+                    : null;
+                  handleAnalyzeFolderScope(currentFolder);
+                }}
+              >
+                <Brain className="mr-2 h-4 w-4 text-primary" />
+                {currentFolderId ? 'Analizar carpeta actual (RAG)' : 'Analizar raíz (RAG)'}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -1703,6 +1795,10 @@ export default function DocumentsPage() {
                                 <ExternalLink className="h-4 w-4" />
                                 <span>Abrir</span>
                               </DropdownMenuItem>
+                              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleAnalyzeFolderScope(folder); }} className="gap-2 cursor-pointer focus:bg-muted">
+                                <Brain className="h-4 w-4 text-primary" />
+                                <span>Analizar carpeta (RAG)</span>
+                              </DropdownMenuItem>
                               <DropdownMenuItem 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
@@ -1900,6 +1996,22 @@ export default function DocumentsPage() {
                                   <span className="font-medium">Previsualizar</span>
                                 </DropdownMenuItem>
                               )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onClick={(e) => { e.stopPropagation(); handleAnalyzeDocument(doc); }}
+                                className="gap-2 cursor-pointer py-2 px-3"
+                              >
+                                <Brain className="h-4 w-4 text-primary" />
+                                <span className="font-medium">Analizar documento (RAG)</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={(e) => { e.stopPropagation(); handleSummarizeDocument(doc); }}
+                                className="gap-2 cursor-pointer py-2 px-3"
+                              >
+                                <FileText className="h-4 w-4 text-primary" />
+                                <span className="font-medium">Resumir documento</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
                               <DropdownMenuItem 
                                 onClick={() => {
                                   setItemToRename({id: doc.id, name: doc.filename, type: 'doc'});

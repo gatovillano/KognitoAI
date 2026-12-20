@@ -486,6 +486,11 @@ const getAnalysisTypeLabel = (type: AnalysisType) => {
   }
 };
 
+// Los insights proactivos muestran su mensaje completo dentro del contenido,
+// por lo que no se repite como descripción bajo el título del diálogo.
+const isProactiveInsightType = (type?: string | null) =>
+  type === 'insight' || type === 'proactive_insight' || type === 'proactive_insight_manual';
+
 
 interface AnalysisCommonFieldsProps {
   analysis: Analysis;
@@ -1256,17 +1261,66 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
 
       case 'insight':
       case 'proactive_insight_manual':
-      case 'proactive_insight':
-        let insightData = currentAnalysis.full_data || currentAnalysis.result;
-        let actualInsightResult: ProactiveInsightResult;
+      case 'proactive_insight': {
+        let insightData: any = currentAnalysis.full_data || currentAnalysis.result || {};
 
-        // Si insightData es un objeto y tiene una propiedad 'insight', la usamos.
-        // Esto maneja el caso en que el backend lo envuelve.
-        if (typeof insightData === 'object' && insightData !== null && 'insight' in insightData) {
-          actualInsightResult = insightData.insight as ProactiveInsightResult;
-        } else {
-          actualInsightResult = insightData as ProactiveInsightResult;
+        // Algunos backends devuelven full_data como JSON serializado o envuelto en { insight: ... }
+        if (typeof insightData === 'string') {
+          try {
+            insightData = JSON.parse(insightData);
+          } catch {
+            insightData = {};
+          }
         }
+        if (insightData && typeof insightData === 'object' && 'insight' in insightData) {
+          insightData = insightData.insight || {};
+        }
+
+        const insightObj: Record<string, any> =
+          insightData && typeof insightData === 'object' ? insightData : {};
+
+        const normalizeRelatedItems = (value: any): any[] => {
+          if (Array.isArray(value)) return value;
+          if (value && typeof value === 'object' && Array.isArray(value.items)) return value.items;
+          return [];
+        };
+
+        const fromInsight = normalizeRelatedItems(insightObj.related_items);
+        const fromAnalysis = normalizeRelatedItems((currentAnalysis as any).related_items);
+        const relatedItems = fromInsight.length > 0 ? fromInsight : fromAnalysis;
+
+        const topConfidence = (currentAnalysis as any).confidence_score;
+        const rawConfidence =
+          insightObj.confidence_score ??
+          topConfidence;
+        let confidenceScore = rawConfidence === null || rawConfidence === undefined
+          ? Number.NaN
+          : Number(rawConfidence);
+        // Si el resultado embebido trae un 0 de relleno pero el análisis trae
+        // la confianza real, priorizar el dato real.
+        if ((!Number.isFinite(confidenceScore) || confidenceScore === 0) &&
+            typeof topConfidence === 'number' && topConfidence > 0) {
+          confidenceScore = topConfidence;
+        }
+
+        const actualInsightResult: ProactiveInsightResult = {
+          ...insightObj,
+          type: insightObj.type || insightObj.insight_type || currentAnalysis.type || 'insight',
+          insight_message:
+            insightObj.insight_message ||
+            insightObj.summary ||
+            currentAnalysis.summary ||
+            '',
+          confidence_score: confidenceScore,
+          action_suggestion:
+            insightObj.action_suggestion ||
+            (currentAnalysis as any).action_suggestion ||
+            '',
+          innovation_potential:
+            insightObj.innovation_potential ||
+            (currentAnalysis as any).innovation_potential,
+          related_items: relatedItems,
+        };
 
         return (
           <ProactiveInsightAnalysis
@@ -1277,6 +1331,7 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
             activeText={activeText}
           />
         );
+      }
 
       case 'comprehensive_web_analysis':
         const analysisData = currentAnalysis.full_data;
@@ -1402,19 +1457,25 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
                   )}
                 </Button>
               </div>
-              <DialogDescription className="mt-2 text-md text-muted-foreground" asChild>
-                <div className="break-words max-h-[100px] overflow-y-auto">
-                  {currentAnalysis.type === 'gap_development' ? (
-                    <span>{currentAnalysis.title}</span>
-                  ) : currentAnalysis.type === 'code' || currentAnalysis.type.startsWith('code_') ? (
-                    <span>Análisis técnico detallado de la estructura, dependencias y calidad del repositorio.</span>
-                  ) : (
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {currentAnalysis.summary || "Detalles del análisis."}
-                    </ReactMarkdown>
-                  )}
-                </div>
-              </DialogDescription>
+              {isProactiveInsightType(currentAnalysis.type) ? (
+                <DialogDescription className="sr-only">
+                  {currentAnalysis.title}
+                </DialogDescription>
+              ) : (
+                <DialogDescription className="mt-2 text-md text-muted-foreground" asChild>
+                  <div className="break-words max-h-[100px] overflow-y-auto">
+                    {currentAnalysis.type === 'gap_development' ? (
+                      <span>{currentAnalysis.title}</span>
+                    ) : currentAnalysis.type === 'code' || currentAnalysis.type.startsWith('code_') ? (
+                      <span>Análisis técnico detallado de la estructura, dependencias y calidad del repositorio.</span>
+                    ) : (
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {currentAnalysis.summary || "Detalles del análisis."}
+                      </ReactMarkdown>
+                    )}
+                  </div>
+                </DialogDescription>
+              )}
             </div>
             <div className="flex-shrink-0 flex items-center gap-1">
 

@@ -1,0 +1,41 @@
+services:
+  kogniboard-media:
+    build:
+      context: ./media_worker
+      dockerfile: Dockerfile
+    container_name: kogniboard-media
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - KOGNITO_API_URL=${KOGNITO_API_URL:-http://127.0.0.1:8889}
+      - KOKORO_TTS_URL=${KOKORO_TTS_URL:-http://127.0.0.1:8011}
+      - KOGNIBOARD_WORKER_SECRET=${KOGNIBOARD_WORKER_SECRET:-kogniboard-local-dev-secret}
+      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - WHISPER_LANGUAGE=${WHISPER_LANGUAGE:-auto}
+      - WHISPER_CPU_THREADS=${WHISPER_CPU_THREADS:-6}
+    volumes:
+      - whisper_cache:/root/.cache/huggingface
+
+  kogniboard-meet-bot:
+    build:
+      context: ./meet_bot
+      dockerfile: Dockerfile
+    container_name: kogniboard-meet-bot
+    restart: unless-stopped
+    network_mode: host
+    shm_size: "1gb"
+    environment:
+      - KOGNITO_API_URL=${KOGNITO_API_URL:-http://127.0.0.1:8889}
+      - KOKORO_TTS_URL=${KOKORO_TTS_URL:-http://127.0.0.1:8011}
+      - KOGNIBOARD_WORKER_SECRET=${KOGNIBOARD_WORKER_SECRET:-kogniboard-local-dev-secret}
+      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - WHISPER_LANGUAGE=${WHISPER_LANGUAGE:-auto}
+      - WHISPER_CPU_THREADS=${WHISPER_CPU_THREADS:-6}
+      - CHROME_PROFILE_DIR=/data/chrome_profile
+    volumes:
+      - whisper_cache:/root/.cache/huggingface
+      - meet_bot_profile:/data/chrome_profile
+
+volumes:
+  whisper_cache:
+  meet_bot_profile:

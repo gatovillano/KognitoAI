@@ -12,11 +12,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
-import { Users, Settings, Clock, ArrowRight, Plus, Edit, Trash2, Network, BarChart2, FlaskConical, RefreshCw, CheckCircle, AlertTriangle, Zap, Bug, KeyRound } from 'lucide-react';
+import { Users, Settings, Clock, ArrowRight, Plus, Edit, Trash2, Network, BarChart2, FlaskConical, RefreshCw, CheckCircle, AlertTriangle, Zap, Bug, KeyRound, Inbox } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { BetaFeedbackAdminPanel } from '@/components/admin/BetaFeedbackAdminPanel';
 import { InvitationsAdminPanel } from '@/components/admin/InvitationsAdminPanel';
+import { BetaRequestsAdminPanel } from '@/components/admin/BetaRequestsAdminPanel';
 
 interface User {
   id: string;
@@ -337,7 +338,7 @@ export default function AdminPage({ params }: PageProps) {
       </div>
 
       <Tabs defaultValue="users" className="space-y-6">
-        <TabsList className="grid w-full grid-cols-6">
+        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 lg:grid-cols-7">
           <TabsTrigger value="users">Gestión de Usuarios</TabsTrigger>
           <TabsTrigger value="tools">Herramientas del Sistema</TabsTrigger>
           <TabsTrigger value="metrics">Métricas del Sistema</TabsTrigger>
@@ -352,6 +353,10 @@ export default function AdminPage({ params }: PageProps) {
           <TabsTrigger value="invitations" className="flex items-center gap-1.5">
             <KeyRound className="h-3.5 w-3.5" />
             Invitaciones
+          </TabsTrigger>
+          <TabsTrigger value="beta-requests" className="flex items-center gap-1.5">
+            <Inbox className="h-3.5 w-3.5" />
+            Solicitudes Beta
           </TabsTrigger>
         </TabsList>
 
@@ -913,6 +918,10 @@ export default function AdminPage({ params }: PageProps) {
 
         <TabsContent value="invitations" className="space-y-4">
           <InvitationsAdminPanel />
+        </TabsContent>
+
+        <TabsContent value="beta-requests" className="space-y-4">
+          <BetaRequestsAdminPanel />
         </TabsContent>
       </Tabs>
     </div>

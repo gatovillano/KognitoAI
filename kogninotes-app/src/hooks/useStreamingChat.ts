@@ -1,7 +1,7 @@
 // src/hooks/useStreamingChat.ts
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { storage } from '../utils/storage';
-import { API_URL } from '../api/config';
+import { getApiUrl } from '../api/config';
 
 interface StreamingChatOptions {
   onChunk?: (chunk: string) => void;
@@ -47,9 +47,8 @@ export const useStreamingChat = (options: StreamingChatOptions = {}) => {
       return wsRef.current;
     }
 
-    const httpBase = API_URL.endsWith('/api')
-      ? API_URL.slice(0, -4)
-      : API_URL;
+    const apiUrl = getApiUrl();
+    const httpBase = apiUrl.endsWith('/api') ? apiUrl.slice(0, -4) : apiUrl;
     const wsBase = httpBase.replace(/^http/, 'ws');
     const wsUrl = `${wsBase}/ws/${accountId}?token=${token}`;
     
@@ -170,7 +169,7 @@ export const useStreamingChat = (options: StreamingChatOptions = {}) => {
 
       await connectWebSocket(request.account_id, token);
 
-      const response = await fetch(`${API_URL}/chat`, {
+      const response = await fetch(`${getApiUrl()}/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

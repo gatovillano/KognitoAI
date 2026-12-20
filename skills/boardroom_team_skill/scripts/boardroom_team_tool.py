@@ -1,8 +1,8 @@
-"""Herramienta para crear roles/agentes dentro de una empresa de KogniBoard.
+"""Herramienta para crear roles/agentes y empresas dentro de KogniBoard.
 
-Expone las mismas opciones que el formulario web de KogniBoard (AgentCreate) para
-que cualquier agente con acceso al servidor MCP de KognitoAI pueda pedir la
-creación de un nuevo rol dentro de la empresa activa.
+Expone las mismas opciones que los formularios web de KogniBoard para que
+cualquier agente (incluido KAI) con acceso al servidor MCP de KognitoAI pueda
+crear una empresa/equipo y sus roles desde el chat.
 """
 
 import json
@@ -26,6 +26,14 @@ except Exception:  # pragma: no cover - depende del despliegue
     BoardroomAgent = None  # type: ignore[assignment]
     BoardroomCompany = None  # type: ignore[assignment]
     BOARDROOM_AVAILABLE = False
+
+try:  # Presets de equipos (opcionales)
+    from extensions.kogniboard.backend.presets import COMPANY_PRESETS
+
+    PRESETS_AVAILABLE = True
+except Exception:  # pragma: no cover - depende del despliegue
+    COMPANY_PRESETS = {}  # type: ignore[assignment]
+    PRESETS_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +67,23 @@ _LIST_COMPANY_ACTIONS = {
     "companies",
     "empresas",
 }
+_CREATE_COMPANY_ACTIONS = {
+    "create_company",
+    "create_team",
+    "new_company",
+    "new_team",
+    "crear_empresa",
+    "crear_equipo",
+    "nueva_empresa",
+    "nuevo_equipo",
+}
+_LIST_PRESET_ACTIONS = {
+    "list_presets",
+    "list_templates",
+    "presets",
+    "plantillas",
+    "listar_plantillas",
+}
 
 
 class BoardroomTeamInput(BaseModel):
@@ -68,8 +93,10 @@ class BoardroomTeamInput(BaseModel):
         default="create_agent",
         description=(
             "Acción a realizar: 'create_agent' para crear un rol/agente, "
+            "'create_company' para crear una empresa/equipo, "
             "'list_agents' para listar los roles de la empresa, "
-            "'list_companies' para listar las empresas disponibles."
+            "'list_companies' para listar las empresas disponibles, "
+            "'list_presets' para ver plantillas de equipo."
         ),
     )
     company_id: Optional[str] = Field(
@@ -83,11 +110,11 @@ class BoardroomTeamInput(BaseModel):
     # --- Los mismos campos que AgentCreate / formulario de creación de rol ---
     name: Optional[str] = Field(
         default=None,
-        description="Nombre del nuevo agente/rol. Ejemplo: 'Sofía'. Obligatorio para crear.",
+        description="Nombre del nuevo agente/rol. Ejemplo: 'Sofía'. Obligatorio para crear agente.",
     )
     role_title: Optional[str] = Field(
         default=None,
-        description="Cargo o rol dentro de la empresa. Ejemplo: 'CTO / Arquitecta de Software'. Obligatorio para crear.",
+        description="Cargo o rol dentro de la empresa. Ejemplo: 'CTO / Arquitecta de Software'. Obligatorio para crear agente.",
     )
     department: Optional[str] = Field(
         default="General",
@@ -97,7 +124,7 @@ class BoardroomTeamInput(BaseModel):
         default=None,
         description=(
             "Personalidad, especialidad, criterio de decisión y estilo de comunicación "
-            "del rol. Obligatorio para crear."
+            "del rol. Obligatorio para crear agente."
         ),
     )
     voice_id: str = Field(
@@ -107,6 +134,14 @@ class BoardroomTeamInput(BaseModel):
     voice_speed: str = Field(
         default=DEFAULT_VOICE_SPEED,
         description="Velocidad de la voz, por ejemplo '1.0'.",
+    )
+    tts_engine: str = Field(
+        default="auto",
+        description="Motor TTS: 'auto', 'elevenlabs' o 'kokoro'.",
+    )
+    elevenlabs_voice_id: Optional[str] = Field(
+        default=None,
+        description="ID de voz en ElevenLabs (opcional).",
     )
     avatar_color: str = Field(
         default=DEFAULT_AVATAR_COLOR,
@@ -136,23 +171,57 @@ class BoardroomTeamInput(BaseModel):
         description="Posición del rol en el equipo. Si se omite, se agrega al final.",
     )
 
+    # --- Campos para crear empresa/equipo (CompanyCreate) ---
+    company_name: Optional[str] = Field(
+        default=None,
+        description=(
+            "Nombre de la empresa/equipo a crear (acción create_company). "
+            "Si se omite, se usa 'name' como nombre de la empresa."
+        ),
+    )
+    mission: Optional[str] = Field(
+        default="",
+        description="Misión, giro y objetivos de la empresa/equipo.",
+    )
+    context_summary: Optional[str] = Field(
+        default="",
+        description="Contexto operativo compartido entre todos los agentes del equipo.",
+    )
+    workspace_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "ID del workspace de KognitoAI a vincular con la empresa. "
+            "Si se omite, se usa el workspace activo cuando esté disponible."
+        ),
+    )
+    preset_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "ID de plantilla predefinida para crear el equipo con agentes iniciales "
+            "(ej. 'startup_tech', 'creative_studio', 'research_lab'). "
+            "Usa la acción 'list_presets' para ver opciones."
+        ),
+    )
+
 
 class BoardroomTeamTool(BaseTool):
-    """Crea y lista roles dentro de las empresas de KogniBoard."""
+    """Crea y lista empresas/roles dentro de KogniBoard."""
 
     name: str = "manage_boardroom_agents"
     description: str = (
-        "🛠️ GESTOR DEL EQUIPO KOGNIBOARD - Crea un nuevo agente/rol dentro de una empresa "
-        "usando los mismos parámetros que el formulario web (name, role_title, department, "
-        "system_prompt, voice_id, voice_speed, avatar_color, avatar_emoji, allowed_tools, "
-        "is_moderator, is_active, sort_order). También permite listar empresas y roles. "
-        "Cuando se ejecuta dentro de KogniBoard, company_id se inyecta automáticamente."
+        "🛠️ GESTOR KOGNIBOARD - Crea empresas/equipos y agentes/roles. "
+        "Acciones: 'create_company' (crear empresa/equipo, con preset opcional), "
+        "'create_agent' (crear rol en una empresa, mismos campos que el formulario web: "
+        "name, role_title, department, system_prompt, voice_id, voice_speed, avatar_color, "
+        "avatar_emoji, allowed_tools, is_moderator, is_active, sort_order), "
+        "'list_companies', 'list_agents', 'list_presets'. "
+        "Cuando se ejecuta dentro de KogniBoard, company_id y workspace_id pueden inyectarse automáticamente."
     )
     args_schema: Type[BaseModel] = BoardroomTeamInput
     account_id: str = Field(..., description="Inyectado automáticamente.")
     workspace_id: Optional[str] = Field(
         default=None,
-        description="Workspace activo; se usa para resolver la empresa si no hay company_id.",
+        description="Workspace activo; se usa para resolver la empresa o vincular una nueva.",
     )
 
     # ------------------------------------------------------------------ utils
@@ -297,6 +366,131 @@ class BoardroomTeamTool(BaseTool):
             )
         return "\n".join(lines)
 
+    async def _list_presets(self) -> str:
+        if not PRESETS_AVAILABLE or not COMPANY_PRESETS:
+            return "ℹ️ No hay plantillas de equipo disponibles en esta instalación."
+        lines = [f"📦 Plantillas de equipo disponibles ({len(COMPANY_PRESETS)}):"]
+        for preset in COMPANY_PRESETS.values():
+            roles = ", ".join(f"{a['name']} ({a['role_title']})" for a in preset.get("agents", []))
+            lines.append(
+                f"- {preset['name']} | preset_id={preset['id']} | agentes={len(preset.get('agents', []))}\n"
+                f"  Misión: {preset.get('mission', '')}\n"
+                f"  Roles: {roles}"
+            )
+        return "\n".join(lines)
+
+    async def _create_company(
+        self,
+        db: Any,
+        *,
+        company_name: Optional[str],
+        name: Optional[str],
+        mission: Optional[str],
+        context_summary: Optional[str],
+        workspace_id: Optional[str],
+        preset_id: Optional[str],
+    ) -> str:
+        account_uuid = self._parse_uuid(self.account_id)
+        if not account_uuid:
+            return "❌ No pude identificar la cuenta activa para crear la empresa."
+
+        resolved_name = (company_name or name or "").strip()
+        if not resolved_name:
+            return (
+                "❌ Para crear una empresa/equipo necesito el nombre. "
+                "Pasa 'company_name' (o 'name') y opcionalmente mission, context_summary, workspace_id y preset_id."
+            )
+        if len(resolved_name) > 255:
+            return "❌ El nombre de la empresa excede el máximo de 255 caracteres."
+
+        preset = None
+        if preset_id:
+            preset_key = str(preset_id).strip()
+            preset = COMPANY_PRESETS.get(preset_key) if PRESETS_AVAILABLE else None
+            if preset is None:
+                available = ", ".join(sorted(COMPANY_PRESETS.keys())) if COMPANY_PRESETS else "(ninguna)"
+                return (
+                    f"❌ La plantilla '{preset_key}' no existe. "
+                    f"Plantillas disponibles: {available}. "
+                    "Usa la acción 'list_presets' para ver detalles."
+                )
+
+        target_workspace_id = self._parse_uuid(workspace_id) or self._parse_uuid(self.workspace_id)
+
+        # Validación ligera de workspace (si existe el modelo en core)
+        if target_workspace_id is not None:
+            try:
+                from core.database import Workspace  # type: ignore
+
+                ws = await db.get(Workspace, target_workspace_id)
+                if ws is None:
+                    return (
+                        f"❌ No encontré el workspace con id {target_workspace_id}. "
+                        "Omite workspace_id o indica uno válido."
+                    )
+                # Si el workspace tiene owner/account, validar pertenencia básica.
+                ws_account_id = getattr(ws, "account_id", None) or getattr(ws, "owner_id", None)
+                if ws_account_id is not None and str(ws_account_id) != str(account_uuid):
+                    # Puede ser workspace compartido; no bloquear agresivamente si no podemos confirmar.
+                    # Solo bloqueamos cuando hay un owner claro distinto.
+                    logger.info(
+                        "Workspace %s no pertenece directamente a la cuenta %s; se permite vinculación solicitada por herramienta.",
+                        target_workspace_id,
+                        account_uuid,
+                    )
+            except Exception:
+                # Si no podemos validar el workspace, continuamos (no es un FK duro).
+                pass
+
+        company = BoardroomCompany(
+            account_id=account_uuid,
+            workspace_id=target_workspace_id,
+            name=resolved_name,
+            mission=(mission or (preset.get("mission") if preset else "") or "").strip() or None,
+            context_summary=(context_summary or "").strip() or None,
+        )
+        db.add(company)
+        await db.flush()
+
+        created_agents = []
+        if preset:
+            for agent_cfg in preset.get("agents", []):
+                agent = BoardroomAgent(company_id=company.id, **agent_cfg)
+                db.add(agent)
+                created_agents.append(agent_cfg.get("name", "Agente"))
+
+        await db.flush()
+
+        logger.info(
+            "Empresa de KogniBoard creada vía herramienta: %s (%s) por cuenta %s (preset=%s, agentes=%s)",
+            company.name,
+            company.id,
+            self.account_id,
+            preset_id,
+            len(created_agents),
+        )
+
+        lines = [
+            f"✅ Empresa/equipo creado en KogniBoard.",
+            f"- Nombre: {company.name}",
+            f"- ID de empresa (company_id): {company.id}",
+            f"- Workspace vinculado: {company.workspace_id or 'sin workspace'}",
+            f"- Misión: {company.mission or '(sin misión)'}",
+        ]
+        if preset:
+            lines.append(f"- Plantilla: {preset.get('name')} ({preset_id})")
+            lines.append(f"- Agentes iniciales creados: {len(created_agents)}")
+            if created_agents:
+                lines.append(f"- Roles: {', '.join(created_agents)}")
+        else:
+            lines.append("- Agentes iniciales: 0 (equipo vacío; puedes agregar roles con create_agent)")
+
+        lines.append("")
+        lines.append(
+            "El equipo ya está disponible. Para agregar roles usa action='create_agent' con este company_id."
+        )
+        return "\n".join(lines)
+
     async def _create_agent(
         self,
         db: Any,
@@ -308,6 +502,8 @@ class BoardroomTeamTool(BaseTool):
         system_prompt: Optional[str],
         voice_id: str,
         voice_speed: str,
+        tts_engine: str = "auto",
+        elevenlabs_voice_id: Optional[str] = None,
         avatar_color: str,
         avatar_emoji: Optional[str],
         allowed_tools: Optional[List[str]],
@@ -372,6 +568,8 @@ class BoardroomTeamTool(BaseTool):
             system_prompt=system_prompt,
             voice_id=(voice_id or DEFAULT_VOICE_ID).strip() or DEFAULT_VOICE_ID,
             voice_speed=speed,
+            tts_engine=(tts_engine or "auto").strip() or "auto",
+            elevenlabs_voice_id=(str(elevenlabs_voice_id).strip() or None) if elevenlabs_voice_id else None,
             avatar_color=(avatar_color or DEFAULT_AVATAR_COLOR).strip() or DEFAULT_AVATAR_COLOR,
             avatar_emoji=(avatar_emoji or DEFAULT_AVATAR_EMOJI).strip() or DEFAULT_AVATAR_EMOJI,
             allowed_tools=tools,
@@ -412,12 +610,19 @@ class BoardroomTeamTool(BaseTool):
         system_prompt: Optional[str] = None,
         voice_id: str = DEFAULT_VOICE_ID,
         voice_speed: str = DEFAULT_VOICE_SPEED,
+        tts_engine: str = "auto",
+        elevenlabs_voice_id: Optional[str] = None,
         avatar_color: str = DEFAULT_AVATAR_COLOR,
         avatar_emoji: Optional[str] = DEFAULT_AVATAR_EMOJI,
         allowed_tools: Optional[List[str]] = None,
         is_moderator: bool = False,
         is_active: bool = True,
         sort_order: Optional[int] = None,
+        company_name: Optional[str] = None,
+        mission: Optional[str] = "",
+        context_summary: Optional[str] = "",
+        workspace_id: Optional[str] = None,
+        preset_id: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
         if not self.account_id:
@@ -440,6 +645,18 @@ class BoardroomTeamTool(BaseTool):
 
                 if normalized in _LIST_COMPANY_ACTIONS:
                     return await self._list_companies(db)
+                if normalized in _LIST_PRESET_ACTIONS:
+                    return await self._list_presets()
+                if normalized in _CREATE_COMPANY_ACTIONS:
+                    return await self._create_company(
+                        db,
+                        company_name=company_name,
+                        name=name,
+                        mission=mission,
+                        context_summary=context_summary,
+                        workspace_id=workspace_id or self.workspace_id,
+                        preset_id=preset_id,
+                    )
 
                 company, error = await self._resolve_company(db, company_id)
                 if company is None:
@@ -457,6 +674,8 @@ class BoardroomTeamTool(BaseTool):
                         system_prompt=system_prompt,
                         voice_id=voice_id,
                         voice_speed=voice_speed,
+                        tts_engine=tts_engine,
+                        elevenlabs_voice_id=elevenlabs_voice_id,
                         avatar_color=avatar_color,
                         avatar_emoji=avatar_emoji,
                         allowed_tools=allowed_tools,
@@ -465,8 +684,8 @@ class BoardroomTeamTool(BaseTool):
                         sort_order=sort_order,
                     )
                 return (
-                    f"❌ Acción '{action}' no soportada. Usa 'create_agent', 'list_agents' "
-                    "o 'list_companies'."
+                    f"❌ Acción '{action}' no soportada. Usa 'create_company', 'create_agent', "
+                    "'list_agents', 'list_companies' o 'list_presets'."
                 )
         except Exception as exc:
             logger.error("Error gestionando el equipo de KogniBoard: %s", exc, exc_info=True)

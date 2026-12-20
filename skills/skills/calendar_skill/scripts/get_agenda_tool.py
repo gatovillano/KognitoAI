@@ -37,6 +37,10 @@ class GetAgendaInput(BaseModel):
         "day",
         description="El tipo de período a consultar: 'day', 'week', o 'month'. Por defecto es 'day' si no se especifica."
     )
+    include_all_workspaces: Optional[bool] = Field(
+        False,
+        description="Si es True, muestra tareas y eventos de TODOS los workspaces accesibles de la cuenta (no solo el actual). Úsalo antes de agendar para evitar superposiciones."
+    )
     # Cambiamos telegram_id por account_id para que sea universal.
 
 
@@ -57,7 +61,13 @@ class GetAgendaTool(BaseTool):
     workspace_id: Optional[str] = None
     telegram_id: Optional[int] = None
 
-    async def _arun(self, target_date: str = "hoy", period_type: str = "day", **kwargs: Any) -> str:
+    async def _arun(
+        self,
+        target_date: str = "hoy",
+        period_type: str = "day",
+        include_all_workspaces: Optional[bool] = False,
+        **kwargs: Any,
+    ) -> str:
         """
         Ejecuta la lógica de la herramienta de forma asíncrona.
 
@@ -70,7 +80,13 @@ class GetAgendaTool(BaseTool):
         """
         logger.info(f"Ejecutando GetAgendaTool para la cuenta '{self.account_id}' para el período '{period_type}' en la fecha: '{target_date}'.")
         try:
-            agenda_string = await get_agenda_for_period(account_id=self.account_id, period_type=period_type, target_date=target_date, workspace_id=self.workspace_id)
+            agenda_string = await get_agenda_for_period(
+                account_id=self.account_id,
+                period_type=period_type,
+                target_date=target_date,
+                workspace_id=self.workspace_id,
+                include_all_workspaces=bool(include_all_workspaces),
+            )
             logger.info(f"Herramienta de consulta de agenda completada para la cuenta '{self.account_id}'.")
             return agenda_string
         except Exception as e:

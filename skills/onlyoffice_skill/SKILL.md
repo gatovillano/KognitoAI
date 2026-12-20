@@ -54,10 +54,12 @@ OnlyOffice es el **editor de documentos integrado** en la plataforma KAI. Los ar
 
 ## Herramientas disponibles
 
-1. `search_onlyoffice_documents_tool` — Listar o buscar archivos en el módulo OnlyOffice por nombre
-2. `read_onlyoffice_document_tool` — Leer el contenido de un archivo (.docx, .xlsx, .txt, .csv, .pptx)
-3. `create_onlyoffice_document_tool` — **Crear un nuevo documento** en el módulo OnlyOffice (Word, Excel, PowerPoint, Texto)
-4. `edit_onlyoffice_document_tool` — **Editar directamente** un documento existente en el módulo OnlyOffice
+1. `search_onlyoffice_documents` — Buscar archivos en el módulo OnlyOffice por nombre
+2. `list_onlyoffice_documents` — Listar contenido de carpetas/documentos por nivel (por `folder_id`)
+3. `read_onlyoffice_document` — Leer el contenido de un archivo (.docx, .xlsx, .txt, .csv, .pptx)
+4. `create_onlyoffice_folder` — **Crear carpetas o rutas de carpetas** (ej. `Proyectos/2026/Reportes`), creando automáticamente las carpetas faltantes
+5. `create_onlyoffice_document` — **Crear un nuevo documento** en el módulo OnlyOffice (Word, Excel, PowerPoint, Texto). Acepta `folder_path` para guardar en una ruta (crea carpetas automáticamente) y también admite rutas en `name` (ej. `Reportes/2026/informe.docx`)
+6. `edit_onlyoffice_document` — **Editar directamente** un documento existente en el módulo OnlyOffice
 
 ---
 

@@ -242,10 +242,12 @@ export function KanbanView({
   onCreateEvent, 
   onCreateTask,
   timeZone = 'UTC',
+  workspaceId,
 }: { 
   onCreateEvent?: (status: KanbanStatus) => void;
   onCreateTask?: (status: KanbanStatus) => void;
   timeZone?: string;
+  workspaceId?: string;
 }) {
   const [items, setItems] = useState<KanbanItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -262,9 +264,16 @@ export function KanbanView({
   const fetchItems = useCallback(async () => {
     setIsLoading(true);
     try {
+      const eventsPayload: { include_past: boolean; workspace_id?: string } = { include_past: true };
+      const tasksParams: { workspace_id?: string } = {};
+      if (workspaceId) {
+        eventsPayload.workspace_id = workspaceId;
+        tasksParams.workspace_id = workspaceId;
+      }
+
       const [eventsResponse, tasksResponse] = await Promise.all([
-        apiClient.post('/api/list-events', { include_past: true }),
-        apiClient.get('/api/tasks')
+        apiClient.post('/api/list-events', eventsPayload),
+        apiClient.get('/api/tasks', { params: tasksParams })
       ]);
 
       const mappedEvents: KanbanItem[] = eventsResponse.data.map((event: AgendaEvent) => {
@@ -306,7 +315,7 @@ export function KanbanView({
     } finally {
       setIsLoading(false);
     }
-  }, [timeZone]);
+  }, [timeZone, workspaceId]);
 
   useEffect(() => {
     fetchItems();

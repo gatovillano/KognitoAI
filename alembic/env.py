@@ -12,6 +12,14 @@ sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(__file__), '..'
 from core.database import Base
 from core.config import settings
 
+# Registrar modelos de extensiones first-party en Base.metadata para Alembic
+try:
+    from extensions.registry import load_all_extension_models
+
+    load_all_extension_models()
+except Exception:
+    pass
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config

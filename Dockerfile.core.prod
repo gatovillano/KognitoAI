@@ -43,6 +43,9 @@ RUN pip install --no-cache-dir --timeout 300 --retries 3 --upgrade pip setuptool
       'spacy>=3.8.0' 'numpy>=2.0.0' 'transformers>=4.30.0' && \
     python -m spacy download es_core_news_sm
 
+# Cache de HuggingFace dentro de /app para que el usuario no-root `kognito` lo herede
+ENV HF_HOME=/app/.cache/huggingface
+
 # Verificar LangGraph y pre-cargar modelo de embeddings en CPU
 RUN python -c "import langgraph; from langgraph.prebuilt import ToolNode; print('LangGraph OK')" && \
     python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-mpnet-base-v2', device='cpu')"
@@ -52,11 +55,11 @@ COPY . .
 
 # Usuario no-root y directorios persistentes
 RUN useradd --create-home --shell /bin/bash kognito && \
-    mkdir -p /app/media /app/storage && \
+    mkdir -p /app/media /app/storage /app/.cache/huggingface && \
     chown -R kognito:kognito /app
 
 USER kognito
 
 EXPOSE 8000
 
-CMD ["uvicorn", "run_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers"]
+CMD ["uvicorn", "run_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]

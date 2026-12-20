@@ -49,7 +49,7 @@ show_help() {
     echo -e "  ${YELLOW}kognitoai upgrade${NC}    - Descarga la última versión y reinicia"
     echo -e "  ${BLUE}kognitoai setup${NC}      - Reconfigura el entorno de usuario (~/.kognito)"
     echo -e "  ${BLUE}kognitoai status${NC}     - Muestra el estado de los servicios"
-    echo -e "  ${BLUE}kognitoai logs${NC}       - Muestra y monitorea los registros (logs) del sistema"
+    echo -e "  ${BLUE}kognitoai logs${NC}       - Muestra logs del backend en tiempo real (usa 'all' para todos)"
     echo -e "  ${RED}kognitoai stop${NC}       - Detiene todos los servicios"
     echo -e "  ${RED}kognitoai uninstall${NC}  - Desinstala Kognito AI"
     echo ""
@@ -334,19 +334,6 @@ cmd_logs() {
             rm -f logs/*.log logs/*.out 2>/dev/null || true
             echo -e "${GREEN}✅ Logs limpiados.${NC}"
             ;;
-        backend|api)
-            local log_file="logs/backend.log"
-            if [ ! -f "${log_file}" ]; then
-                echo -e "${YELLOW}⚠️  El archivo ${log_file} no existe aún.${NC}"
-                exit 1
-            fi
-            echo -e "${GREEN}📄 Mostrando registros de Backend (${log_file})...${NC}"
-            if [ "${FOLLOW}" = true ]; then
-                tail -n "${LINES}" -f "${log_file}"
-            else
-                tail -n "${LINES}" "${log_file}"
-            fi
-            ;;
         frontend|web|next)
             local log_file="logs/frontend.log"
             if [ ! -f "${log_file}" ]; then
@@ -399,7 +386,20 @@ cmd_logs() {
                 echo -e "${YELLOW}⚠️  No se encontró docker-compose.yml en ${REPO_DIR}${NC}"
             fi
             ;;
-        all|follow|live|stream|"")
+        backend|api|"")
+            local log_file="logs/backend.log"
+            if [ ! -f "${log_file}" ]; then
+                echo -e "${YELLOW}⚠️  El archivo ${log_file} no existe aún.${NC}"
+                exit 1
+            fi
+            echo -e "${GREEN}📄 Mostrando registros de Backend (${log_file})...${NC}"
+            if [ "${FOLLOW}" = true ]; then
+                tail -n "${LINES}" -f "${log_file}"
+            else
+                tail -n "${LINES}" "${log_file}"
+            fi
+            ;;
+        all|follow|live|stream)
             local active_logs=()
             [ -f "logs/backend.log" ] && active_logs+=("logs/backend.log")
             [ -f "logs/frontend.log" ] && active_logs+=("logs/frontend.log")

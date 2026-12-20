@@ -2906,7 +2906,7 @@ const SettingsPage: React.FC = () => {
           </div>
         </TabsContent>
         <TabsContent value="mcp">
-          <MCPSettings />
+          <MCPSettings onOpenSyncTab={() => setActiveTab('sync')} />
         </TabsContent>
         <TabsContent value="cli">
           <CliInstallerSettings />
@@ -3484,15 +3484,30 @@ const SettingsPage: React.FC = () => {
 
           <Card className="mt-6 border border-primary/20 bg-primary/5">
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
+              <CardTitle className="flex items-center gap-2 flex-wrap">
                 <Badge variant="outline" className="bg-primary/10 text-primary border-primary/20">Windows &amp; Linux</Badge>
-                Sincronizador de Documentos (Kognito Sync)
+                Kognito Sync — Sincronización y Puente MCP Local
               </CardTitle>
               <CardDescription>
-                Sincroniza tus documentos de OnlyOffice y base de conocimiento localmente en tu computadora con nuestro cliente de escritorio oficial en segundo plano.
+                Cliente oficial de escritorio en segundo plano. En una sola aplicación incluye la <strong className="text-foreground">sincronización automática de documentos</strong> entre tu PC y la nube de Kognito AI, más el <strong className="text-foreground">puente MCP local</strong> para ejecutar herramientas en tu computadora de forma segura.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-lg border border-border/40 bg-background/60 p-3 space-y-1">
+                  <h4 className="font-semibold text-foreground">1. Sincronización de archivos</h4>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Mantiene sincronizados tus documentos de OnlyOffice y tu base de conocimiento entre una carpeta local de tu computadora y tu cuenta de Kognito AI.
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border/40 bg-background/60 p-3 space-y-1">
+                  <h4 className="font-semibold text-foreground">2. Puente MCP local integrado (stdio)</h4>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Conecta tu PC mediante WebSocket autenticado para que los servidores MCP que actúan sobre tu computadora (navegador, terminal, programas o archivos locales) se ejecuten en tu equipo bajo tu propia lista de comandos permitidos (<code className="bg-muted px-1 py-0.5 rounded">mcp-allowlist.json</code>).
+                  </p>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Windows Card */}
                 <div className="flex flex-col justify-between p-4 rounded-xl bg-card border border-border/40 gap-4">
@@ -3502,7 +3517,7 @@ const SettingsPage: React.FC = () => {
                       <h4 className="font-bold text-sm">Instalador Oficial (.exe)</h4>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Instalador guiado con asistente, iconos en Menú Inicio y Escritorio, y arranque automático con Windows.
+                      Instalador guiado con asistente, iconos en Menú Inicio y Escritorio, arranque automático con Windows y puente MCP integrado.
                     </p>
                   </div>
                   <Button asChild className="font-bold w-full">
@@ -3520,7 +3535,7 @@ const SettingsPage: React.FC = () => {
                       <h4 className="font-bold text-sm">Paquete Cliente (.zip)</h4>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Incluye bandeja del sistema (System Tray), base de datos SQLite y script de instalación automatizada.
+                      Incluye bandeja del sistema (System Tray), sincronización SQLite, puente MCP local con allowlist y script de instalación automatizada.
                     </p>
                   </div>
                   <Button asChild variant="outline" className="font-bold w-full">
@@ -3551,7 +3566,7 @@ const SettingsPage: React.FC = () => {
                         (Opcional) Marca la casilla para iniciar Kognito Sync automáticamente al encender tu PC.
                       </li>
                       <li>
-                        Abre <strong className="text-foreground">Kognito Sync</strong> desde tu Menú Inicio o Escritorio, conecta con tus credenciales y comienza a sincronizar.
+                        Abre <strong className="text-foreground">Kognito Sync</strong>, inicia sesión y deja marcada la opción <strong className="text-foreground">Activar puente MCP local</strong>. Usa el botón <strong className="text-foreground">Allowlist MCP</strong> para autorizar los comandos de tus servidores <code className="bg-muted px-1 py-0.5 rounded">stdio</code>.
                       </li>
                     </ol>
                   </div>
@@ -3575,7 +3590,7 @@ const SettingsPage: React.FC = () => {
                         Inicia <strong className="text-foreground">Kognito Sync</strong> desde tu lanzador de aplicaciones de escritorio.
                       </li>
                       <li>
-                        Configura la URL de esta plataforma (<code className="bg-muted px-1 py-0.5 rounded text-[10px]">{typeof window !== "undefined" ? window.location.origin : "http://localhost:8000"}</code>) e inicia sesión.
+                        Configura la URL de esta plataforma (<code className="bg-muted px-1 py-0.5 rounded text-[10px]">{typeof window !== "undefined" ? window.location.origin : "http://localhost:8000"}</code>), inicia sesión y deja activo el <strong className="text-foreground">puente MCP local</strong> (puedes editar tus comandos permitidos con el botón <strong className="text-foreground">Allowlist MCP</strong>).
                       </li>
                     </ol>
                   </div>

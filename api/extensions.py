@@ -13,13 +13,19 @@ from core.dependencies import get_db_session
 from utils.security import get_current_account_id
 from core.database import Base, Account, SystemSettings, engine
 from core.mvp_modules import require_mvp_module_enabled, is_mvp_module_disabled
+from extensions.registry import (
+    get_available_extensions,
+    get_core_integrated_extension_ids,
+    get_manifest,
+    load_extension_models,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/extensions", tags=["extensions"])
 
 GLOBAL_EXTENSIONS_KEY = "global_installed_extensions"
-CORE_INTEGRATED_EXTENSIONS = {"anthropological_research"}
+CORE_INTEGRATED_EXTENSIONS = get_core_integrated_extension_ids()
 
 
 async def get_global_installed_extensions(db: AsyncSession) -> List[str]:
@@ -90,66 +96,8 @@ def require_admin_for_extensions(
     return account
 
 
-# Lista estática de extensiones disponibles con sus metadatos
-AVAILABLE_EXTENSIONS = [
-    {
-        "id": "gallery_selection_panel",
-        "name": "KogniPhotos",
-        "category": "UI / Media",
-        "description": "Panel de selección colaborativa de fotos al estilo Google Photos.",
-        "icon": "ImageIcon",
-        "requires_db": True,
-    },
-    {
-        "id": "jitsi_meet",
-        "name": "Jitsi Meet",
-        "category": "Integration",
-        "description": "Videoconferencias integradas, gestión de salas y enlaces de reunión.",
-        "icon": "Video",
-        "requires_db": True,
-    },
-    {
-        "id": "fediverso",
-        "name": "Fediverso",
-        "category": "Social / AI",
-        "description": "Cliente Mastodon y Fediverse con asistente de IA para redacción y lectura de feeds.",
-        "icon": "Globe",
-        "requires_db": True,
-    },
-    {
-        "id": "kognito_chat",
-        "name": "KognitoChat",
-        "category": "Communication / AI",
-        "description": "Chat multiusuario en tiempo real entre miembros de la instancia con asistencia del agente @KAI.",
-        "icon": "MessageSquare",
-        "requires_db": True,
-    },
-    {
-        "id": "anthropological_research",
-        "name": "Investigación Antropológica",
-        "category": "Research / AI",
-        "description": "Deep Researcher etnográfico con marco teórico, codificación cualitativa exhaustiva 1:N y grafo antropológico de conocimiento. Reemplaza KAI-Ethno.",
-        "icon": "FlaskConical",
-        "requires_db": False,
-        "requires_pip": False,
-    },
-    {
-        "id": "growth",
-        "name": "KogniGrowth",
-        "category": "Growth / AI",
-        "description": "Suite de 6 agentes IA para Investigación de Mercado, Copywriting, Outreach, Lanzamiento, Finanzas y Customer Success.",
-        "icon": "TrendingUp",
-        "requires_db": True,
-    },
-    {
-        "id": "kogniboard",
-        "name": "KogniBoard",
-        "category": "AI / Communication",
-        "description": "Empresa de asistentes IA con roles ejecutivos, videollamada WebRTC full-duplex y actas/tareas automáticas.",
-        "icon": "Building2",
-        "requires_db": True,
-    },
-]
+# Lista declarativa de extensiones descubierta desde extensions/registry.py
+AVAILABLE_EXTENSIONS = get_available_extensions()
 
 
 class ExtensionInstallRequest(BaseModel):
@@ -161,53 +109,34 @@ async def _provision_global_extension(ext_id: str, ext_meta: Dict[str, Any]) -> 
 
     Solo puede invocarse desde la rama de administrador con ALLOW_RUNTIME_EXTENSION_INSTALL activo.
     """
-    if ext_id == "gallery_selection_panel":
-        try:
-            import extensions.gallery_selection_panel.backend.models  # noqa: F401
-        except ImportError:
-            try:
-                import api.gallery_selection_panel.models  # noqa: F401
-            except ImportError:
-                logger.warning("No se pudo importar el modelo de gallery_selection_panel")
+    manifest = get_manifest(ext_id)
+    if manifest is None:
+        logger.warning(f"No se encontró manifiesto para la extensión '{ext_id}'")
+        return
 
-        async with engine.begin() as conn:
+    if not manifest.requires_db:
+        logger.info(f"Activando extensión {manifest.name} (sin tablas adicionales)")
+        return
+
+    load_extension_models(manifest)
+
+    async with engine.begin() as conn:
+        for sql in manifest.pre_create_sql:
             try:
-                await conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS workspace_id UUID;"))
+                await conn.execute(text(sql))
             except Exception as db_err:
-                logger.warning(f"Error al alterar tabla albums: {db_err}")
-            await conn.run_sync(Base.metadata.create_all)
-
-    elif ext_id == "jitsi_meet":
-        try:
-            import extensions.jitsi_meet.backend.models  # noqa: F401
-        except ImportError:
-            logger.warning("No se pudo importar el modelo de jitsi_meet")
-
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+                logger.warning(f"Error en pre_create_sql de {ext_id}: {db_err}")
+        await conn.run_sync(Base.metadata.create_all)
+        for sql in manifest.post_create_sql:
             try:
-                await conn.execute(text("ALTER TABLE jitsi_rooms ALTER COLUMN album_id DROP NOT NULL;"))
+                await conn.execute(text(sql))
             except Exception as db_err:
-                logger.warning(f"Error al alterar tabla jitsi_rooms: {db_err}")
+                logger.warning(f"Error en post_create_sql de {ext_id}: {db_err}")
 
-    elif ext_id == "fediverso":
-        try:
-            import extensions.fediverso.backend.models  # noqa: F401
-        except ImportError:
-            logger.warning("No se pudo importar el modelo de fediverso")
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    elif ext_id == "kognito_chat":
-        try:
-            import extensions.kognito_chat.backend.models  # noqa: F401
-        except ImportError:
-            logger.warning("No se pudo importar el modelo de kognito_chat")
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+    if not manifest.core_integrated:
         api_dir = os.path.dirname(os.path.abspath(__file__))
         project_root = os.path.dirname(api_dir)
-        install_script = os.path.join(project_root, "extensions", "kognito_chat", "install.py")
+        install_script = os.path.join(project_root, "extensions", ext_id, "install.py")
         python_bin = (
             sys.executable
             if (sys.executable and os.path.exists(sys.executable))
@@ -218,53 +147,13 @@ async def _provision_global_extension(ext_id: str, ext_meta: Dict[str, Any]) -> 
                 subprocess.Popen(
                     [python_bin, install_script],
                     cwd=project_root,
-                    stdout=open(os.path.join(project_root, "logs", "kognito_chat_install.log"), "a"),
+                    stdout=open(os.path.join(project_root, "logs", f"{ext_id}_install.log"), "a"),
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
-                logger.info("KognitoChat install.py lanzado en segundo plano")
+                logger.info(f"{manifest.name} install.py lanzado en segundo plano")
             except Exception as install_err:
-                logger.warning(f"No se pudo ejecutar install.py de KognitoChat: {install_err}")
-
-    elif ext_id == "anthropological_research":
-        logger.info("Activando extensión Investigación Antropológica (ya integrada en el core)")
-
-    elif ext_id == "growth":
-        try:
-            import extensions.growth.backend.models  # noqa: F401
-        except ImportError:
-            logger.warning("No se pudo importar el modelo de growth")
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-        api_dir = os.path.dirname(os.path.abspath(__file__))
-        project_root = os.path.dirname(api_dir)
-        install_script = os.path.join(project_root, "extensions", "growth", "install.py")
-        python_bin = (
-            sys.executable
-            if (sys.executable and os.path.exists(sys.executable))
-            else os.path.join(project_root, "venv_host", "bin", "python")
-        )
-        if os.path.exists(install_script):
-            try:
-                subprocess.Popen(
-                    [python_bin, install_script],
-                    cwd=project_root,
-                    stdout=open(os.path.join(project_root, "logs", "growth_install.log"), "a"),
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-                logger.info("KogniGrowth install.py lanzado en segundo plano")
-            except Exception as install_err:
-                logger.warning(f"No se pudo ejecutar install.py de KogniGrowth: {install_err}")
-
-    elif ext_id == "kogniboard":
-        try:
-            import extensions.kogniboard.backend.models  # noqa: F401
-        except ImportError:
-            logger.warning("No se pudo importar el modelo de kogniboard")
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+                logger.warning(f"No se pudo ejecutar install.py de {manifest.name}: {install_err}")
 
 
 @router.get("/available", summary="Listar extensiones disponibles y su estado")
@@ -475,3 +364,29 @@ async def uninstall_extension(
         logger.error(f"Error desinstalando extensión {ext_id}: {e}", exc_info=True)
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/updates/status", summary="Estado y notificaciones de actualizaciones automáticas de complementos")
+async def extension_updates_status(
+    account: Account = Depends(require_authenticated_account),
+    db: AsyncSession = Depends(get_db_session),
+):
+    from core.extension_updater import get_extension_update_status
+
+    personal_installed = list(account.installed_extensions or [])
+    global_installed = await get_global_installed_extensions(db)
+    effective_installed = list(dict.fromkeys(global_installed + personal_installed))
+    is_admin = bool(getattr(account, "is_admin", False))
+    return get_extension_update_status(
+        installed_extension_ids=effective_installed,
+        is_admin=is_admin,
+    )
+
+
+@router.post("/updates/check", summary="Forzar comprobación y actualización automática de complementos")
+async def trigger_extension_updates_check(
+    account: Account = Depends(require_authenticated_account),
+):
+    from core.extension_updater import run_extension_update_check
+
+    return await run_extension_update_check(silent_initial=True)

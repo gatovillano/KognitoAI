@@ -42,7 +42,7 @@ class UserProfileResponse(BaseModel):
     id: str
     account_id: str # Añadido account_id
     name: Optional[str]
-    email: Optional[EmailStr]
+    email: Optional[str] = None
     username: Optional[str]
     telegram_id: Optional[int] = None  # Añadimos para el frontend
     is_admin: bool = False  # Añadimos el campo is_admin
@@ -169,6 +169,31 @@ async def update_user_ai_profile(
 
 
 # --- Endpoints de Configuración de Usuario ---
+
+async def _resolve_effective_llm_model(account: Account, db: AsyncSession) -> Optional[str]:
+    """Resuelve el modelo LLM efectivo que usa la cuenta (propio o global/admin)."""
+    try:
+        from core.llm_manager import get_llm_for_user, get_global_llm_settings, get_main_llm
+
+        llm = await get_llm_for_user(str(account.id), purpose="main")
+        resolved = getattr(llm, "model_name", None) or getattr(llm, "model", None) if llm else None
+        if resolved:
+            return str(resolved)
+        if account.llm_model:
+            return account.llm_model
+        main_llm = get_main_llm()
+        if main_llm:
+            main_model = getattr(main_llm, "model_name", None) or getattr(main_llm, "model", None)
+            if main_model:
+                return str(main_model)
+        global_cfg = await get_global_llm_settings(db)
+        if isinstance(global_cfg, dict) and global_cfg.get("llm_model"):
+            return str(global_cfg["llm_model"])
+    except Exception as e:
+        logger.warning(f"No se pudo resolver effective_llm_model para account {account.id}: {e}")
+    return account.llm_model
+
+
 @router.get("/users/me/settings", response_model=UserSettingsResponse, summary="Obtener configuración del usuario actual")
 async def get_user_settings(current_account_id: str = Depends(get_current_account_id), db: AsyncSession = Depends(get_db_session)):
     """
@@ -209,6 +234,8 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
         global_exts = await get_global_installed_extensions(db)
         installed_exts = list(dict.fromkeys(global_exts + installed_exts))
 
+    effective_llm_model = await _resolve_effective_llm_model(account, db)
+
     return UserSettingsResponse(
         name=account.name,
         email=account.email,
@@ -227,6 +254,7 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
         privacy_data_sharing=account.privacy_data_sharing,
         llm_provider=account.llm_provider,
         llm_model=account.llm_model,
+        effective_llm_model=effective_llm_model,
         llm_temperature=account.llm_temperature,
         llm_api_base=account.llm_api_base,
         fast_llm_model=account.fast_llm_model,
@@ -431,6 +459,8 @@ async def update_user_settings(
         global_exts = await get_global_installed_extensions(db)
         installed_exts = list(dict.fromkeys(global_exts + installed_exts))
 
+    effective_llm_model = await _resolve_effective_llm_model(account, db)
+
     return UserSettingsResponse(
         name=account.name,
         email=account.email,
@@ -449,6 +479,7 @@ async def update_user_settings(
         privacy_data_sharing=account.privacy_data_sharing,
         llm_provider=account.llm_provider,
         llm_model=account.llm_model,
+        effective_llm_model=effective_llm_model,
         llm_temperature=account.llm_temperature,
         llm_api_base=account.llm_api_base,
         fast_llm_model=account.fast_llm_model,

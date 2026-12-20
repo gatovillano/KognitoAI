@@ -788,8 +788,8 @@ export default function AnalysisPage() {
                           </p>
                           <div className="flex flex-wrap gap-1.5">
                             {analysis.related_items.slice(0, 3).map((item, idx) => (
-                              <Badge key={idx} variant="secondary" className="text-[10px] font-medium">
-                                {item.title || item.name || `Item ${idx + 1}`}
+                              <Badge key={idx} variant="secondary" className="text-[10px] font-medium max-w-[160px] truncate">
+                                {item.title || item.name || item.reference || `Item ${idx + 1}`}
                               </Badge>
                             ))}
                             {analysis.related_items.length > 3 && (

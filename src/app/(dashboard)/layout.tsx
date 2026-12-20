@@ -12,8 +12,10 @@ import { Toaster } from '@/components/ui/sonner';
 import Image from 'next/image';
 
 import { WebSocketProvider } from '@/contexts/WebSocketContext';
+import { ChatThreadsProvider } from '@/contexts/ChatThreadsContext';
 import { TaskProvider } from '@/contexts/TaskContext';
 import { ProactiveInsightNotifier } from '@/components/ProactiveInsightNotifier';
+import { ExtensionUpdateNotifier } from '@/components/ExtensionUpdateNotifier';
 
 export default function DashboardLayout({
   children,
@@ -43,16 +45,19 @@ export default function DashboardLayout({
   return (
     <WorkspaceProvider>
       <WebSocketProvider>
-        <TaskProvider>
-          <ProactiveInsightNotifier />
-          <DndProvider backend={HTML5Backend}>
-            <WorkspaceTitleProvider>
-              <AppShell>
-                {React.isValidElement(children) ? children : null}
-              </AppShell>
-            </WorkspaceTitleProvider>
-          </DndProvider>
-        </TaskProvider>
+        <ChatThreadsProvider>
+          <TaskProvider>
+            <ProactiveInsightNotifier />
+            <ExtensionUpdateNotifier />
+            <DndProvider backend={HTML5Backend}>
+              <WorkspaceTitleProvider>
+                <AppShell>
+                  {React.isValidElement(children) ? children : null}
+                </AppShell>
+              </WorkspaceTitleProvider>
+            </DndProvider>
+          </TaskProvider>
+        </ChatThreadsProvider>
       </WebSocketProvider>
     </WorkspaceProvider>
   );

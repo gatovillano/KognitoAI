@@ -96,6 +96,40 @@ async def redeem_invitation(
 
 
 
+async def create_invitation_token(
+    db: AsyncSession,
+    *,
+    email: str,
+    created_by: uuid.UUID,
+    ttl_days: int = INVITATION_TTL_DAYS,
+) -> tuple[InvitationToken, str]:
+    """Agrega una invitación single-use a la sesión actual y hace flush.
+
+    NO commitea: el caller controla la transacción (p. ej. aprobación de
+    solicitud beta + vínculo en la misma tx). Devuelve (modelo, plaintext);
+    el plaintext nunca debe persistirse ni loguearse.
+    """
+    token_plain = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    invitation = InvitationToken(
+        email=normalize_invite_email(email),
+        token_hash=hash_invite_token(token_plain),
+        created_by=created_by,
+        expires_at=now + timedelta(days=ttl_days),
+    )
+    db.add(invitation)
+    await db.flush()
+    return invitation, token_plain
+
+
+def revoke_invitation_record(invitation: InvitationToken, now: Optional[datetime] = None) -> bool:
+    """Marca revoked_at si aún no estaba revocada. Devuelve True si cambió."""
+    if invitation.revoked_at is None:
+        invitation.revoked_at = now or datetime.now(timezone.utc)
+        return True
+    return False
+
+
 def invitation_status(invitation, now: Optional[datetime] = None) -> str:
     """Estado derivado para UI admin: used | revoked | expired | pending.
 
@@ -191,15 +225,11 @@ async def create_invitation(
     admin_account: Account = Depends(get_current_admin_account),
     db: AsyncSession = Depends(get_db_session),
 ):
-    token_plain = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + timedelta(days=INVITATION_TTL_DAYS)
-    invitation = InvitationToken(
-        email=normalize_invite_email(payload.email),
-        token_hash=hash_invite_token(token_plain),
+    invitation, token_plain = await create_invitation_token(
+        db,
+        email=payload.email,
         created_by=admin_account.id,
-        expires_at=expires_at,
     )
-    db.add(invitation)
     await db.commit()
     await db.refresh(invitation)
     # Nunca loguear token_plain: solo el id.
@@ -231,8 +261,7 @@ async def revoke_invitation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invitación no encontrada.",
         )
-    if invitation.revoked_at is None:
-        invitation.revoked_at = datetime.now(timezone.utc)
+    if revoke_invitation_record(invitation):
         await db.commit()
     logger.info("Invitación revocada (invitation_id=%s)", invitation.id)
     return RevokeInvitationResponse(id=invitation.id, revoked=True)

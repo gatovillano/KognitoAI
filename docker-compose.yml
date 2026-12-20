@@ -166,6 +166,23 @@ services:
       timeout: 5s
       retries: 3
 
+  # 8. Servicio de Búsqueda Web Autoalojado (SearXNG - gratuito, JSON API)
+  # 🌐 Acceso Host: http://127.0.0.1:8088
+  # 🔌 Acceso Interno: http://kognito_searxng:8080
+  searxng:
+    image: searxng/searxng:latest
+    container_name: kognito_searxng
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8088/
+    networks:
+      - kognito_network
+
   # === MONITOREO Y BACKUP ===
   prometheus:
     image: prom/prometheus:latest

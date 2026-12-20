@@ -30,6 +30,19 @@ const LLM_PROVIDERS = [
   { id: 'inceptionlabs', name: '🔮 Inception Labs', env_key: 'INCEPTIONLABS_API_KEY' },
 ];
 
+const GLOBAL_TOOL_CREDENTIALS = [
+  { id: 'brave_search', name: '🔍 Brave Search (Búsqueda Web)', env_key: 'BRAVE_SEARCH_API_KEY' },
+  { id: 'tavily', name: '🔎 Tavily (Búsqueda / Deep Research)', env_key: 'TAVILY_API_KEY' },
+  { id: 'serper', name: '🌐 Serper (Google Search)', env_key: 'SERPER_API_KEY' },
+  { id: 'elevenlabs', name: '🎙️ ElevenLabs (Voz / TTS)', env_key: 'ELEVENLABS_API_KEY' },
+  { id: 'github', name: '🐙 GitHub Token', env_key: 'GITHUB_TOKEN' },
+];
+
+const ALL_GLOBAL_CREDENTIALS = [
+  ...LLM_PROVIDERS.filter(p => p.env_key),
+  ...GLOBAL_TOOL_CREDENTIALS,
+];
+
 const MODELS_BY_PROVIDER: Record<string, string[]> = {
   antigravity: [
     'antigravity/gemini-3-flash',
@@ -314,19 +327,19 @@ export default function AdminSettingsPage() {
       return;
     }
 
-    const llmProvider = LLM_PROVIDERS.find(p => p.id === newKey.provider);
-    if (!llmProvider || !llmProvider.env_key) {
-      toast.error('Proveedor no válido o no requiere API Key.');
+    const credentialTarget = ALL_GLOBAL_CREDENTIALS.find(p => p.id === newKey.provider);
+    if (!credentialTarget || !credentialTarget.env_key) {
+      toast.error('Proveedor o herramienta no válido o no requiere API Key.');
       return;
     }
 
     try {
       await apiClient.post('/api/admin/llm-settings/secrets', {
-        key_name: llmProvider.env_key,
+        key_name: credentialTarget.env_key,
         value: newKey.value,
-        description: `API Key Global para ${llmProvider.name}`
+        description: `API Key Global para ${credentialTarget.name}`
       });
-      toast.success(`API Key global de ${llmProvider.name} guardada correctamente.`);
+      toast.success(`API Key global de ${credentialTarget.name} guardada correctamente.`);
       setNewKey({ provider: '', value: '' });
       fetchGlobalSecrets();
     } catch (e: any) {
@@ -683,7 +696,7 @@ export default function AdminSettingsPage() {
                   <Plus className="h-3 w-3" /> Agregar Credencial Global
                 </h4>
                 <div className="space-y-2">
-                  <Label className="text-[11px] font-medium text-muted-foreground">Proveedor</Label>
+                  <Label className="text-[11px] font-medium text-muted-foreground">Proveedor o Herramienta</Label>
                   <Select
                     value={newKey.provider}
                     onValueChange={(v) => setNewKey(prev => ({ ...prev, provider: v }))}
@@ -692,7 +705,7 @@ export default function AdminSettingsPage() {
                       <SelectValue placeholder="Seleccionar" />
                     </SelectTrigger>
                     <SelectContent>
-                      {LLM_PROVIDERS.filter(p => p.env_key).map(p => (
+                      {ALL_GLOBAL_CREDENTIALS.map(p => (
                         <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                       ))}
                     </SelectContent>

@@ -7,7 +7,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import apiClient from '@/lib/api';
 import { toast } from 'sonner';
-import { PlusCircle, Clock, Trash2, Users, MoreHorizontal, Info, CheckCircle2, Link as LinkIcon, CalendarIcon, Bot, Notebook, Globe } from 'lucide-react';
+import { PlusCircle, Clock, Trash2, Users, MoreHorizontal, Info, CheckCircle2, Link as LinkIcon, CalendarIcon, Bot, Notebook, Globe, Filter } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useUserSettings } from '@/contexts/UserSettingsContext';
 import { getUserTimeZone, getTimeZoneOffsetLabel, toZonedWallDate, zonedWallDateToIso, formatTimeInTimeZone } from '@/lib/timezone';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -72,7 +73,8 @@ export default function AgendaPage() {
     }
   }, [userTimeZone]);
   const [viewType, setViewType] = useState<'day' | 'week' | 'month' | 'kanban' | 'gantt'>('month'); // Nuevo estado para el tipo de vista
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null); // Nuevo estado para workspace_id
+  const [workspaceFilter, setWorkspaceFilter] = useState<string>('all'); // Filtro por espacio de trabajo
+  const [workspaces, setWorkspaces] = useState<{ id: string; name: string; color?: string }[]>([]);
 
   const [isEventDialogOpen, setIsEventDialogOpen] = useState(false);
   const [isTaskDialogOpen, setIsTaskDialogOpen] = useState(false); // Nuevo estado para el diálogo de tareas
@@ -98,8 +100,29 @@ export default function AgendaPage() {
     const pathSegments = window.location.pathname.split('/');
     const workspacesIndex = pathSegments.indexOf('workspaces');
     if (workspacesIndex !== -1 && pathSegments[workspacesIndex + 1]) {
-      setWorkspaceId(pathSegments[workspacesIndex + 1]);
+      setWorkspaceFilter(pathSegments[workspacesIndex + 1]);
     }
+  }, []);
+
+  // Cargar espacios de trabajo para el filtro
+  useEffect(() => {
+    const fetchWorkspaces = async () => {
+      try {
+        const response = await apiClient.get('/api/workspaces', { params: { limit: 100 } });
+        const data = response.data;
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.workspaces)
+            ? data.workspaces
+            : Array.isArray(data?.items)
+              ? data.items
+              : [];
+        setWorkspaces(list);
+      } catch (error) {
+        console.error('Error fetching workspaces for agenda filter:', error);
+      }
+    };
+    fetchWorkspaces();
   }, []);
 
   const fetchEvents = useCallback(async () => {
@@ -108,9 +131,9 @@ export default function AgendaPage() {
       const eventsPayload: { include_past: boolean; workspace_id?: string } = { include_past: true };
       const tasksParams: { workspace_id?: string } = {};
 
-      if (workspaceId) {
-        eventsPayload.workspace_id = workspaceId;
-        tasksParams.workspace_id = workspaceId;
+      if (workspaceFilter && workspaceFilter !== 'all') {
+        eventsPayload.workspace_id = workspaceFilter;
+        tasksParams.workspace_id = workspaceFilter;
       }
 
       const [eventsResponse, tasksResponse] = await Promise.all([
@@ -125,7 +148,7 @@ export default function AgendaPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [workspaceId]);
+  }, [workspaceFilter]);
 
   useEffect(() => { fetchEvents(); }, [fetchEvents, userTimeZone]);
 
@@ -433,8 +456,8 @@ export default function AgendaPage() {
           </div>
 
           {activeTab === 'calendar' && (
-            <div className="flex items-center gap-3 animate-in fade-in duration-300">
-              <div className="bg-card/40 backdrop-blur-md p-1 rounded-2xl border border-border/40 flex gap-1">
+            <div className="flex flex-wrap items-center gap-3 animate-in fade-in duration-300">
+              <div className="bg-card/40 backdrop-blur-md p-1 rounded-2xl border border-border/40 flex gap-1 overflow-x-auto">
                 {(['day', 'week', 'month', 'kanban', 'gantt'] as const).map((type) => (
                   <Button
                     key={type}
@@ -446,6 +469,31 @@ export default function AgendaPage() {
                     {type === 'day' ? 'Día' : type === 'week' ? 'Semana' : type === 'month' ? 'Mes' : type === 'kanban' ? 'Kanban' : 'Gantt'}
                   </Button>
                 ))}
+              </div>
+
+              <div className="min-w-[220px]">
+                <Select value={workspaceFilter} onValueChange={setWorkspaceFilter}>
+                  <SelectTrigger className="h-10 rounded-2xl border-border/40 bg-card/40 backdrop-blur-md font-semibold text-sm">
+                    <div className="flex items-center gap-2 truncate">
+                      <Filter className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <SelectValue placeholder="Filtrar por espacio" />
+                    </div>
+                  </SelectTrigger>
+                  <SelectContent className="rounded-2xl border-border/40 bg-card/95 backdrop-blur-xl">
+                    <SelectItem value="all" className="rounded-xl">Todos los espacios</SelectItem>
+                    {workspaces.map((ws) => (
+                      <SelectItem key={ws.id} value={ws.id} className="rounded-xl">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: ws.color || '#64748b' }}
+                          />
+                          <span className="truncate">{ws.name}</span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <DropdownMenu>
@@ -576,9 +624,13 @@ export default function AgendaPage() {
                     onCreateEvent={handleCreateEventFromKanban}
                     onCreateTask={handleCreateTaskFromKanban}
                     timeZone={userTimeZone}
+                    workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter}
                   />
                 ) : viewType === 'gantt' ? (
-                  <GanttView timeZone={userTimeZone} />
+                  <GanttView
+                    timeZone={userTimeZone}
+                    workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter}
+                  />
                 ) : (
                   <div className="space-y-6">
                     <div className="flex items-center justify-between">
@@ -731,7 +783,7 @@ export default function AgendaPage() {
         onSaveSuccess={handleSaveSuccess}
         initialDate={initialEventDate} // Pasar la fecha inicial
         initialEndDate={initialEventEndDate} // Pasar la fecha final
-        workspaceId={workspaceId || undefined} // Pasar el workspaceId
+        workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter} // Pasar el workspaceId
         initialStatus={kanbanInitialStatus}
         timeZone={userTimeZone}
       />
@@ -740,7 +792,7 @@ export default function AgendaPage() {
         onOpenChange={setIsTaskDialogOpen}
         onSaveSuccess={handleTaskSaveSuccess}
         task={selectedTask} // Pasar la tarea seleccionada para edición
-        workspaceId={workspaceId || undefined} // Pasar el workspaceId
+        workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter} // Pasar el workspaceId
         initialStatus={kanbanInitialStatus}
         initialStartDate={initialTaskStartDate}
         initialEndDate={initialTaskEndDate}

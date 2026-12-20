@@ -66,7 +66,12 @@ class SafeAutoMockFinder(MetaPathFinder):
             "langchain", "langchain_core", "langchain_community",
             "openai", "aiofiles", "psycopg", "psycopg_pool", "psycopg_binary",
             "pgvector", "bleach", "xml", "bcrypt", "types", "importlib", "collections",
-            "python_multipart", "multipart", "httpx", "greenlet", "_greenlet", "secrets", "test_",
+            "python_multipart", "multipart", "httpx", "httpcore", "h11", "anyio", "sniffio",
+            "idna", "certifi", "typing_extensions", "annotated_types",
+            "cryptography", "cffi", "_cffi_backend",
+            "greenlet", "_greenlet", "secrets", "test_", "opentelemetry",
+            # pytz is a real dependency used by schedule/calendar logic.
+            "pytz",
             # PIL must stay real: the auto-mock finder would otherwise replace
             # Image.open with a MagicMock and any image assertion would pass
             # vacuously (or fail confusingly).
@@ -77,6 +82,9 @@ class SafeAutoMockFinder(MetaPathFinder):
         if any(fullname == p or fullname.startswith(p + ".") or fullname.startswith("test") for p in allowed_prefixes):
             return None
         return ModuleSpec(fullname, MockLoader(), is_package=True)
+
+import cryptography  # noqa: F401 - ensure real cryptography loads before SafeAutoMockFinder
+import opentelemetry  # noqa: F401 - ensure real opentelemetry loads before SafeAutoMockFinder
 
 sys.meta_path.insert(0, SafeAutoMockFinder())
 

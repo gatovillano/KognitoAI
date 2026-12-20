@@ -1,7 +1,7 @@
 // src/context/AuthContext.tsx
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import { storage } from '../utils/storage';
-import api from '../api/config';
+import api, { loadApiUrl, getApiUrl, setApiUrl, DEFAULT_API_URL } from '../api/config';
 import { jwtDecode } from 'jwt-decode';
 
 interface AuthContextData {
@@ -9,6 +9,8 @@ interface AuthContextData {
     user: any | null;
     loading: boolean;
     isDarkMode: boolean;
+    serverUrl: string;
+    updateServerUrl(url: string): Promise<string>;
     signIn(email: string, pass: string): Promise<void>;
     requestCode(identifier: string): Promise<void>;
     verifyCode(identifier: string, code: string): Promise<void>;
@@ -22,15 +24,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [user, setUser] = useState<any | null>(null);
     const [loading, setLoading] = useState(true);
     const [isDarkMode, setIsDarkMode] = useState(true);
+    const [serverUrl, setServerUrl] = useState<string>(DEFAULT_API_URL);
 
-    // Al iniciar la app, cargar el token y refrescarlo si está próximo a expirar
+    // Al iniciar la app, cargar URL de instancia, token y tema
     useEffect(() => {
         async function loadStorageData() {
             try {
-                const [storagedToken, storagedTheme] = await Promise.all([
+                const [loadedUrl, storagedToken, storagedTheme] = await Promise.all([
+                    loadApiUrl(),
                     storage.getItem('userToken'),
                     storage.getItem('theme')
                 ]);
+                setServerUrl(loadedUrl);
 
                 if (storagedToken) {
                     try {
@@ -111,6 +116,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await storage.setItem('theme', newMode ? 'dark' : 'light');
     };
 
+    async function updateServerUrl(url: string) {
+        const previous = getApiUrl();
+        const normalized = await setApiUrl(url);
+        setServerUrl(normalized);
+        // Si cambia la instancia, la sesión actual no pertenece a ese servidor
+        if (normalized !== previous) {
+            const currentToken = await storage.getItem('userToken');
+            if (currentToken) {
+                await storage.deleteItem('userToken');
+            }
+            setUser(null);
+        }
+        return normalized;
+    }
+
     async function signIn(email: string, password: string) {
         const response = await api.post('/auth/login', { email, password });
         const { access_token } = response.data;
@@ -143,6 +163,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             user,
             loading,
             isDarkMode,
+            serverUrl,
+            updateServerUrl,
             signIn,
             requestCode,
             verifyCode,

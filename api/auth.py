@@ -42,9 +42,15 @@ async def get_internal_api_key(
 ) -> str:
     """
     Dependencia para validar una clave API interna para comunicación entre servicios.
-    Requiere que la clave 'X-Internal-API-Key' coincida con 'settings.internal_api_key_for_bot'.
+    Requiere que la clave 'X-Internal-API-Key' coincida en tiempo constante con
+    'settings.internal_api_key_for_bot'. Fail-closed si la clave configurada está vacía.
     """
-    if x_internal_api_key and x_internal_api_key == settings.internal_api_key_for_bot:
+    expected_key = settings.internal_api_key_for_bot
+    if (
+        expected_key
+        and x_internal_api_key
+        and hmac.compare_digest(x_internal_api_key, expected_key)
+    ):
         return x_internal_api_key
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

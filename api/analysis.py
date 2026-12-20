@@ -27,6 +27,7 @@ from utils.embeddings import get_embedding_model, get_text_embedding # Importar 
 from core.dependencies import get_db_session
 from utils.db_session import DBSession
 from core.notes_manager import NotesManager
+from core.autonomous_heartbeat import format_short_insight_title
 from utils.note_analysis_utils import analyze_single_note, analyze_note_collection, summarize_note
 from utils.analysis_progress import (
     send_analysis_progress,
@@ -685,9 +686,11 @@ async def get_dashboard_insights(
             {
                 "id": str(insight.id),
                 "type": insight.type,
+                "title": format_short_insight_title(insight.title, insight.insight_message, insight.type),
                 "summary": insight.insight_message,
                 "created_at": insight.created_at.isoformat(),
                 "related_items": insight.related_items,
+                "confidence_score": insight.confidence_score,
                 "action_suggestion": insight.action_suggestion,
                 "workspace_id": str(insight.workspace_id) if getattr(insight, 'workspace_id', None) else None,
                 "workspace_name": insight.workspace.name if getattr(insight, 'workspace', None) else None,
@@ -2898,6 +2901,7 @@ async def get_all_analysis_endpoint(
             if req.search_query:
                 insight_stmt = insight_stmt.where(
                     or_(
+                        ProactiveInsight.title.ilike(f"%{req.search_query}%"),
                         ProactiveInsight.insight_message.ilike(f"%{req.search_query}%"),
                         ProactiveInsight.type.ilike(f"%{req.search_query}%")
                     )
@@ -2925,7 +2929,7 @@ async def get_all_analysis_endpoint(
                 all_analysis.append({
                     "id": str(insight.id),
                     "type": "insight",
-                    "title": f"Insight {insight.type.title() if insight.type else ''}",
+                    "title": format_short_insight_title(insight.title, insight.insight_message, insight.type),
                     "summary": insight.insight_message or "",
                     "created_at": created_at_str,
                     "updated_at": created_at_str,
@@ -2945,7 +2949,7 @@ async def get_all_analysis_endpoint(
                         "confidence_score": insight.confidence_score,
                         "action_suggestion": insight.action_suggestion,
                         "innovation_potential": insight.innovation_potential,
-                        "related_items": insight.related_items,
+                        "related_items": actual_items,
                         "tool_used": tool_used
                     }
                 })

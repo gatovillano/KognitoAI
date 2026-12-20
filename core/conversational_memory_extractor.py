@@ -53,6 +53,17 @@ VALID_CATEGORIES = {
     "general",
 }
 
+VALID_ENTITY_TYPES = {
+    "PERSON",
+    "PROJECT",
+    "TECHNOLOGY",
+    "ORGANIZATION",
+    "CONCEPT",
+    "LOCATION",
+    "GOAL",
+    "EVENT",
+}
+
 # Lock por hilo para evitar extracciones concurrentes duplicadas en el mismo hilo
 _thread_extraction_locks: Dict[str, asyncio.Lock] = {}
 # Registro ligero de ventanas ya procesadas: (thread_id, turn_count)
@@ -61,12 +72,12 @@ _MAX_TRACKED_WINDOWS = 2000
 
 
 CONVERSATIONAL_MEMORY_EXTRACTION_PROMPT = """Eres un especialista en extracción de memoria a largo plazo para un Grafo de Conocimiento personal.
-Analiza ÚNICAMENTE la ventana reciente de conversación proporcionada y extrae hechos, preferencias, decisiones, metas, proyectos, personas o conocimiento técnico duradero que valga la pena recordar en futuras conversaciones.
+Analiza ÚNICAMENTE la ventana reciente de conversación proporcionada y extrae hechos, preferencias, decisiones, metas, proyectos, personas o conocimiento técnico duradero que valga la pena recordar y conectar en el grafo.
 
 Qué SÍ extraer:
 - Hechos personales o profesionales del usuario (rol, ubicación, organización, stack, contexto).
 - Preferencias y estilo de trabajo ("Prefiere respuestas concisas", "Usa FastAPI y Neo4j").
-- Decisiones tomadas o acuerdos alcanzados en la conversación ("Se decidió migrar a pgvector").
+- Decisiones tomadas o acuerdos alcanzados en la conversación ("Se decidió migrar KognitoAI a pgvector").
 - Proyectos, metas, tareas importantes o bloqueos mencionados.
 - Personas, equipos o entidades relevantes y su relación con el usuario o sus proyectos.
 - Convenciones o aprendizajes técnicos específicos del usuario/proyecto (`agent_memory`).
@@ -78,19 +89,27 @@ Qué NO extraer:
 - Explicaciones genéricas de conocimiento público que dio el asistente (salvo decisiones/acuerdos concretos).
 
 Reglas estrictas:
-1. Cada memoria debe ser atómica, autosuficiente y concisa (1-2 oraciones claras).
-2. Máximo {max_items} memorias. Si no hay nada memorable, devuelve `{"memories": []}`.
-3. No inventes datos que no estén sustentados en la conversación.
-4. Responde EXCLUSIVAMENTE con un objeto JSON válido, sin texto adicional:
+1. Cada memoria debe ser atómica, autosuficiente y concisa (1-2 oraciones claras). Nombra explícitamente las entidades (evita pronombres ambiguos como "eso", "él", "el sistema").
+2. Para cada memoria, incluye en `entities` los nombres canónicos (1 a 5) de personas, proyectos, tecnologías, organizaciones, lugares, metas o conceptos clave mencionados, para poder conectar esta memoria con otras en el Grafo de Conocimiento.
+3. Si la memoria expresa una relación directa entre dos de esas entidades, inclúyela en `relations` (ej. `USES`, `LEADS`, `PART_OF`, `DEPENDS_ON`, `WORKS_AT`, `LOCATED_IN`, `TARGETS`, `DECIDED`, `RELATED_TO`).
+4. Máximo {max_items} memorias. Si no hay nada memorable, devuelve `{"memories": []}`.
+5. No inventes datos que no estén sustentados en la conversación.
+6. Responde EXCLUSIVAMENTE con un objeto JSON válido, sin texto adicional:
 
 ```json
 {
   "memories": [
     {
-      "content": "Hecho conciso y atómico.",
-      "topic": "Tema corto de 2-4 palabras",
+      "content": "Hecho conciso y autosuficiente con nombres explícitos.",
+      "topic": "Tema canónico corto de 2-4 palabras",
       "category": "fact | preference | goal | decision | person | project | technical | context",
-      "memory_type": "user_memory_proactive_llm | agent_memory"
+      "memory_type": "user_memory_proactive_llm | agent_memory",
+      "entities": [
+        {"name": "Nombre Canónico", "type": "PERSON | PROJECT | TECHNOLOGY | ORGANIZATION | CONCEPT | LOCATION | GOAL | EVENT"}
+      ],
+      "relations": [
+        {"source": "Entidad Origen", "type": "USES", "target": "Entidad Destino", "description": "Relación breve"}
+      ]
     }
   ]
 }
@@ -181,10 +200,84 @@ def _build_window_transcript(
     return "\n".join(lines), total_user_chars
 
 
+def _normalize_extracted_entities(raw_entities: Any, max_entities: int = 6) -> List[Dict[str, str]]:
+    """Normaliza la lista de entidades extraídas por memoria."""
+    if not isinstance(raw_entities, list):
+        return []
+
+    entities: List[Dict[str, str]] = []
+    seen_names: set[str] = set()
+    for ent in raw_entities:
+        if len(entities) >= max_entities:
+            break
+        if isinstance(ent, str):
+            name = " ".join(ent.split()).strip()
+            ent_type = "CONCEPT"
+        elif isinstance(ent, dict):
+            name = " ".join(str(ent.get("name") or "").split()).strip()
+            raw_type = str(ent.get("type") or "CONCEPT").strip().upper()
+            raw_type = re.sub(r"[^A-Z0-9_]", "_", raw_type)
+            ent_type = raw_type if raw_type in VALID_ENTITY_TYPES else "CONCEPT"
+        else:
+            continue
+
+        if len(name) < 2 or len(name) > 80:
+            continue
+        norm_key = name.lower()
+        if norm_key in seen_names or norm_key in {"usuario", "user", "asistente", "assistant", "general"}:
+            continue
+        seen_names.add(norm_key)
+        entities.append({"name": name, "type": ent_type})
+    return entities
+
+
+def _normalize_extracted_relations(raw_relations: Any, max_relations: int = 5) -> List[Dict[str, str]]:
+    """Normaliza tripletas explícitas entre entidades extraídas de una memoria."""
+    if not isinstance(raw_relations, list):
+        return []
+
+    relations: List[Dict[str, str]] = []
+    seen_triples: set[Tuple[str, str, str]] = set()
+    for rel in raw_relations:
+        if len(relations) >= max_relations:
+            break
+        if not isinstance(rel, dict):
+            continue
+        source = " ".join(str(rel.get("source") or "").split()).strip()
+        target = " ".join(str(rel.get("target") or "").split()).strip()
+        rel_type = str(rel.get("type") or "RELATED_TO").strip().upper()
+        rel_type = re.sub(r"[^A-Z0-9_]", "_", rel_type).strip("_") or "RELATED_TO"
+        description = " ".join(str(rel.get("description") or "").split()).strip()[:200]
+
+        if len(source) < 2 or len(target) < 2 or source.lower() == target.lower():
+            continue
+        if source.lower() in {"usuario", "user", "asistente", "assistant"} or target.lower() in {
+            "usuario",
+            "user",
+            "asistente",
+            "assistant",
+        }:
+            continue
+
+        triple_key = (source.lower(), rel_type, target.lower())
+        if triple_key in seen_triples:
+            continue
+        seen_triples.add(triple_key)
+        relations.append(
+            {
+                "source": source,
+                "type": rel_type,
+                "target": target,
+                "description": description,
+            }
+        )
+    return relations
+
+
 def _parse_extracted_memories(
     raw_response: str,
     max_items: int = 5,
-) -> List[Dict[str, str]]:
+) -> List[Dict[str, Any]]:
     """
     Parsea la salida JSON del LLM a una lista normalizada de memorias.
     Soporta objetos estructurados y strings simples (compatibilidad con PROACTIVE_MEMORY_PROMPT).
@@ -222,12 +315,15 @@ def _parse_extracted_memories(
     elif isinstance(parsed, list):
         raw_items = parsed
 
-    normalized: List[Dict[str, str]] = []
+    normalized: List[Dict[str, Any]] = []
     seen_lower: set[str] = set()
 
     for item in raw_items:
         if len(normalized) >= max_items:
             break
+
+        entities: List[Dict[str, str]] = []
+        relations: List[Dict[str, str]] = []
 
         if isinstance(item, str):
             content = " ".join(item.split()).strip()
@@ -241,6 +337,8 @@ def _parse_extracted_memories(
             category = raw_cat if raw_cat in VALID_CATEGORIES else "general"
             raw_type = str(item.get("memory_type") or "user_memory_proactive_llm").strip().lower()
             memory_type = raw_type if raw_type in VALID_MEMORY_TYPES else "user_memory_proactive_llm"
+            entities = _normalize_extracted_entities(item.get("entities"))
+            relations = _normalize_extracted_relations(item.get("relations"))
         else:
             continue
 
@@ -252,14 +350,15 @@ def _parse_extracted_memories(
             continue
         seen_lower.add(key)
 
-        normalized.append(
-            {
-                "content": content,
-                "topic": topic,
-                "category": category,
-                "memory_type": memory_type,
-            }
-        )
+        entry: Dict[str, Any] = {
+            "content": content,
+            "topic": topic,
+            "category": category,
+            "memory_type": memory_type,
+            "entities": entities,
+            "relations": relations,
+        }
+        normalized.append(entry)
 
     return normalized
 
@@ -498,16 +597,26 @@ async def extract_and_save_conversational_memories(
 
             saved_count = 0
             for mem in unique_memories:
-                await add_memory_to_vector_db(
-                    account_id=account_id,
-                    content=mem["content"],
-                    type=mem["memory_type"],
-                    workspace_id=workspace_id,
-                    topic=mem["topic"],
-                    category=mem["category"],
-                    telegram_id=telegram_id,
-                    thread_id=thread_id,
-                )
+                extra_meta: Dict[str, Any] = {}
+                if mem.get("entities"):
+                    extra_meta["entities"] = mem["entities"]
+                if mem.get("relations"):
+                    extra_meta["relations"] = mem["relations"]
+
+                add_kwargs: Dict[str, Any] = {
+                    "account_id": account_id,
+                    "content": mem["content"],
+                    "type": mem["memory_type"],
+                    "workspace_id": workspace_id,
+                    "topic": mem["topic"],
+                    "category": mem["category"],
+                    "telegram_id": telegram_id,
+                    "thread_id": thread_id,
+                }
+                if extra_meta:
+                    add_kwargs["extra_metadata"] = extra_meta
+
+                await add_memory_to_vector_db(**add_kwargs)
                 saved_count += 1
 
             if trigger_graph:

@@ -76,8 +76,9 @@ services:
   core:
     image: ghcr.io/${GHCR_OWNER:?GHCR_OWNER requerida}/kognito-core:${IMAGE_TAG:?IMAGE_TAG requerida (sha o semver)}
     container_name: kognito_core_prod
+    command: ["uvicorn", "run_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]
     restart: unless-stopped
-    mem_limit: 2304m
+    mem_limit: 2816m
     env_file:
       - ${ENV_FILE:-.env.prod}
     environment:

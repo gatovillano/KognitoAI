@@ -15,8 +15,9 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from core.dependencies import get_db_session
-from core.database import Form as DBForm, ContactProfile as DBContactProfile, Account, FormResponse as DBFormResponse
+from core.database import Form as DBForm, ContactProfile as DBContactProfile, Account, FormResponse as DBFormResponse, BetaLead
 from api.contact_profiles import ContactProfileResponse
+from api.admin_llm import get_current_admin_account
 from utils.security import get_current_active_account, get_optional_current_active_account
 from core.mvp_modules import require_mvp_module_enabled
 
@@ -544,3 +545,103 @@ async def get_form_responses_pdf_report(
     return Response(content=pdf_output, media_type="application/pdf", headers={
         "Content-Disposition": f"attachment; filename='form_responses_report_{form_id}.pdf'"
     })
+
+# ==============================================================================
+# CANDADO 4: Endpoint de postulación a beta cerrada (persistencia en Postgres)
+# ==============================================================================
+
+class BetaLeadCreate(BaseModel):
+    """Datos de postulación a la beta cerrada."""
+    nombre: str = Field(..., min_length=1, max_length=255, description="Nombre completo del postulante.")
+    organizacion: str = Field("", max_length=255, description="Organización o empresa.")
+    email: str = Field(..., description="Email de contacto del postulante.")
+    categoria: str = Field("beta_tester", max_length=100, description="Categoría del postulante.")
+    mensaje: str = Field("", description="Mensaje libre del postulante.")
+    dark_social_source: str = Field("", max_length=255, description="Fuente de descubrimiento.")
+    utm_source: str = Field("", max_length=255)
+    utm_medium: str = Field("", max_length=255)
+    utm_campaign: str = Field("", max_length=255)
+    utm_content: str = Field("", max_length=255)
+    utm_term: str = Field("", max_length=255)
+    referrer: str = Field("", max_length=500, description="URL de referencia.")
+    consent_accepted: bool = Field(..., description="El postulante aceptó los términos y política de privacidad.")
+    policy_version: str = Field(..., max_length=50, description="Versión de la política de privacidad aceptada.")
+
+
+class BetaLeadResponse(BaseModel):
+    """Respuesta de postulación exitosa (sin exponer datos sensibles)."""
+    id: str
+    email: str
+    categoria: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+@router.post("/beta/leads", response_model=BetaLeadResponse, status_code=status.HTTP_201_CREATED, tags=["Beta Leads"])
+async def create_beta_lead(
+    lead: BetaLeadCreate,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Persiste una postulación a la beta cerrada en la tabla beta_leads de Postgres.
+    Endpoint público (sin autenticación) para captación de leads de la beta.
+    Nunca almacena secretos ni claves API.
+    """
+    from datetime import datetime as _dt, timezone as _tz
+
+    if not lead.consent_accepted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El consentimiento es obligatorio para postularse a la beta.",
+        )
+
+    db_lead = BetaLead(
+        nombre=lead.nombre,
+        organizacion=lead.organizacion,
+        email=lead.email,
+        categoria=lead.categoria,
+        mensaje=lead.mensaje,
+        dark_social_source=lead.dark_social_source,
+        utm_source=lead.utm_source,
+        utm_medium=lead.utm_medium,
+        utm_campaign=lead.utm_campaign,
+        utm_content=lead.utm_content,
+        utm_term=lead.utm_term,
+        referrer=lead.referrer,
+        consent_accepted=lead.consent_accepted,
+        policy_version=lead.policy_version,
+        accepted_at=_dt.now(_tz.utc),
+    )
+    db.add(db_lead)
+    await db.commit()
+    await db.refresh(db_lead)
+
+    return BetaLeadResponse(
+        id=str(db_lead.id),
+        email=db_lead.email,
+        categoria=db_lead.categoria,
+        created_at=db_lead.created_at,
+    )
+
+
+@router.get("/beta/leads", response_model=List[BetaLeadResponse], tags=["Beta Leads"])
+async def list_beta_leads(
+    db: AsyncSession = Depends(get_db_session),
+    admin_account: Account = Depends(get_current_admin_account),
+):
+    """
+    Lista las postulaciones a la beta cerrada (solo administrador).
+    """
+    result = await db.execute(select(BetaLead).order_by(BetaLead.created_at.desc()))
+    leads = result.scalars().all()
+    return [
+        BetaLeadResponse(
+            id=str(l.id),
+            email=l.email,
+            categoria=l.categoria,
+            created_at=l.created_at,
+        )
+        for l in leads
+    ]

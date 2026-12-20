@@ -41,6 +41,10 @@ import { AnalysisDetailDialog } from '@/app/(dashboard)/analysis/analysis-detail
 import { DeepResearchDetailDialog } from '@/app/(dashboard)/analysis/deep-research-detail-dialog';
 import { DraftDetailDialog } from '@/app/(dashboard)/analysis/draft-detail-dialog'; // NUEVO
 
+const INSIGHT_ANALYSIS_TYPES = ['insight', 'proactive_insight_manual', 'neural_insight', 'proactive_insight'];
+
+const isInsightAnalysis = (analysis: Analysis) => INSIGHT_ANALYSIS_TYPES.includes(analysis.type);
+
 const getAnalysisIcon = (type: string) => {
     switch (type) {
         case 'document':
@@ -151,26 +155,43 @@ export function AnalysisResults() {
         }
 
         try {
-            const currentOffset = offsetRef.current;
+            const PAGE_SIZE = 20;
+            const MAX_PAGES_PER_LOAD = 20;
+            let currentOffset = offsetRef.current;
             const keywordsArray = keywords ? keywords.split(',').map(keyword => keyword.trim()) : undefined;
 
-            const response = await apiClient.post('/api/get-all-analysis', {
-                limit: 20,
-                offset: currentOffset,
-                analysis_type: selectedType,
-                search_query: searchQuery || undefined,
-                topic_keywords: keywordsArray
-            });
+            const visibleAnalyses: Analysis[] = [];
+            let hasMoreRaw = false;
 
-            const data: AnalysisResponse = response.data;
-            if (reset) {
-                setAnalyses(data.analysis);
-            } else {
-                setAnalyses(prev => [...prev, ...data.analysis]);
+            // Los insights se muestran únicamente en la Bandeja de entrada. Como el backend
+            // los mezcla con el resto en "Todos", seguimos pidiendo páginas hasta reunir
+            // suficientes análisis visibles (o agotar los resultados).
+            for (let page = 0; page < MAX_PAGES_PER_LOAD && visibleAnalyses.length < PAGE_SIZE; page++) {
+                const response = await apiClient.post('/api/get-all-analysis', {
+                    limit: PAGE_SIZE,
+                    offset: currentOffset,
+                    analysis_type: selectedType,
+                    search_query: searchQuery || undefined,
+                    topic_keywords: keywordsArray
+                });
+
+                const data: AnalysisResponse = response.data;
+                const batch = data.analysis || [];
+                visibleAnalyses.push(...batch.filter(analysis => !isInsightAnalysis(analysis)));
+                currentOffset += batch.length;
+                hasMoreRaw = !!data.has_more && batch.length > 0;
+
+                if (!hasMoreRaw) break;
             }
 
-            setHasMore(!!data.has_more && data.analysis.length > 0);
-            offsetRef.current = currentOffset + data.analysis.length;
+            if (reset) {
+                setAnalyses(visibleAnalyses);
+            } else {
+                setAnalyses(prev => [...prev, ...visibleAnalyses]);
+            }
+
+            setHasMore(hasMoreRaw);
+            offsetRef.current = currentOffset;
         } catch (error) {
             toast.error('Error al cargar los análisis');
             setHasMore(false);
@@ -270,9 +291,6 @@ export function AnalysisResults() {
         { value: null, label: 'Todos los tipos' },
         { value: 'document', label: 'Documentos' },
         { value: 'collection', label: 'Colecciones' },
-        { value: 'insight', label: 'Insights Proactivos' },
-        { value: 'proactive_insight_manual', label: 'Insights Manuales' },
-        { value: 'neural_insight', label: 'Neural Insights' },
         { value: 'note_analysis', label: 'Notas' },
         { value: 'note_collection_analysis', label: 'Colección de Notas' },
         { value: 'code', label: 'Código' },

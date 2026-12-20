@@ -53,7 +53,10 @@ const TelegramLoginWidget = ({
             const widget = document.createElement('script');
             widget.async = true;
             widget.src = 'https://telegram.org/js/telegram-widget.js?22';
-            widget.setAttribute('data-telegram-login', 'KognitoAIBot');
+            widget.setAttribute(
+              'data-telegram-login',
+              process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'KognitoAIBot'
+            );
             widget.setAttribute('data-size', 'large');
             widget.setAttribute('data-onauth', 'onTelegramAuth(user)');
             widget.setAttribute('data-request-access', 'write');

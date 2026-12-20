@@ -175,6 +175,12 @@ export interface ChatThreadItem {
   updated_at: string;
 }
 
+export interface ToolCallInfo {
+  name: string;
+  status: 'running' | 'done' | 'error' | string;
+  output?: string | null;
+}
+
 export interface DirectMessage {
   id: string;
   company_id: string;
@@ -186,6 +192,7 @@ export interface DirectMessage {
   artifact_markdown?: string | null;
   attachments?: ChatAttachmentItem[];
   sources?: any[];
+  tool_calls?: ToolCallInfo[];
   channel?: 'chat' | 'call' | string;
   created_at: string;
 }

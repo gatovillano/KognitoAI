@@ -1,0 +1,16 @@
+kognito-ai/core/session.db
+kognito-ai/core/server.db
+kognito-ai/core/cache/*
+.kogniterm
+**/__pycache__/
+venv/
+.venv/
+**/venv/
+*.pyc
+*.pyo
+*.pyd
+.next/
+node_modules/
+.env
+.DS_Store
+output/

@@ -807,6 +807,87 @@ async def _async_vectorize_folder_task(
     })
 
 
+def build_onlyoffice_rag_topic(
+    *,
+    folder_id: Optional[uuid.UUID | str],
+    folder_name: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID | str],
+    account_id: Optional[uuid.UUID | str] = None,
+) -> str:
+    """Clave de topic RAG única y estable para documentos de OnlyOffice.
+
+    - Con carpeta: usa el UUID de carpeta (estable ante renombres y sin colisiones,
+      incluso con mismo nombre en mismo workspace o sin workspace).
+    - Sin carpeta (raíz): separa por scope de workspace; si no hay workspace, separa
+      por cuenta para evitar mezclar raíces personales.
+    """
+    if folder_id:
+        return f"oo:folder:{folder_id}"
+    if workspace_id:
+        return f"oo:root:workspace:{workspace_id}"
+    if account_id:
+        return f"oo:root:personal:{account_id}"
+    return "oo:root:personal"
+
+
+def build_onlyoffice_rag_topic_label(
+    *,
+    folder_id: Optional[uuid.UUID | str],
+    folder_name: Optional[str],
+    workspace_id: Optional[uuid.UUID | str],
+) -> str:
+    """Etiqueta legible para mostrar en UI/logs."""
+    if folder_id:
+        return (folder_name or "Carpeta").strip() or "Carpeta"
+    return "General (sin carpeta)"
+
+
+@router.get("/rag-topic")
+async def get_onlyoffice_rag_topic(
+    folder_id: Optional[uuid.UUID] = Query(None),
+    workspace_id: Optional[str] = Query(None),
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """Devuelve la clave RAG (topic) única para una carpeta o para la raíz."""
+    if folder_id:
+        folder = await db.get(DocumentFolder, folder_id)
+        if not folder or not await _can_access_folder(folder, current_account_id, db):
+            raise HTTPException(status_code=404, detail="Carpeta no encontrada")
+        return {
+            "topic": build_onlyoffice_rag_topic(
+                folder_id=folder.id,
+                folder_name=folder.name,
+                workspace_id=folder.workspace_id,
+                account_id=folder.account_id,
+            ),
+            "label": build_onlyoffice_rag_topic_label(
+                folder_id=folder.id,
+                folder_name=folder.name,
+                workspace_id=folder.workspace_id,
+            ),
+            "folder_id": str(folder.id),
+            "workspace_id": str(folder.workspace_id) if folder.workspace_id else None,
+        }
+
+    ws_id = workspace_id
+    return {
+        "topic": build_onlyoffice_rag_topic(
+            folder_id=None,
+            folder_name=None,
+            workspace_id=ws_id,
+            account_id=current_account_id,
+        ),
+        "label": build_onlyoffice_rag_topic_label(
+            folder_id=None,
+            folder_name=None,
+            workspace_id=ws_id,
+        ),
+        "folder_id": None,
+        "workspace_id": ws_id,
+    }
+
+
 @router.post("/folders/{folder_id}/vectorize")
 async def vectorize_folder(
     folder_id: uuid.UUID,
@@ -822,18 +903,28 @@ async def vectorize_folder(
     if not await _can_access_folder(folder, current_account_id, db):
         raise HTTPException(status_code=403, detail="No tienes acceso a esta carpeta")
 
-    topic = folder.name
+    topic = build_onlyoffice_rag_topic(
+        folder_id=folder.id,
+        folder_name=folder.name,
+        workspace_id=folder.workspace_id,
+        account_id=folder.account_id,
+    )
+    topic_label = build_onlyoffice_rag_topic_label(
+        folder_id=folder.id,
+        folder_name=folder.name,
+        workspace_id=folder.workspace_id,
+    )
 
     # 1. Crear o asegurar la colección de conocimientos en UserDocumentTopic
     try:
         await create_empty_collection(
             account_id=current_account_id,
             topic_name=topic,
-            description=f"Colección creada a partir de la carpeta '{topic}'",
+            description=f"Colección creada a partir de la carpeta '{topic_label}'",
             workspace_id=str(folder.workspace_id) if folder.workspace_id else None
         )
     except Exception as e:
-        logger.warning(f"No se pudo crear/verificar colección vacía '{topic}': {e}")
+        logger.warning(f"No se pudo crear/verificar colección vacía '{topic_label}' ({topic}): {e}")
 
     # 2. Obtener todas las carpetas descendientes (incluyendo la actual)
     async def _get_all_subfolder_ids(fid: uuid.UUID) -> list[uuid.UUID]:
@@ -2273,12 +2364,22 @@ async def _async_vectorize_document_task(
             })
             return
 
-        topic = "general_documents"
+        topic = build_onlyoffice_rag_topic(
+            folder_id=None,
+            folder_name=None,
+            workspace_id=doc_workspace_id,
+            account_id=account_id,
+        )
         async with SessionLocal() as db_session:
             if doc_folder_id:
                 folder = await db_session.get(DocumentFolder, doc_folder_id)
-                if folder and folder.name:
-                    topic = folder.name
+                if folder:
+                    topic = build_onlyoffice_rag_topic(
+                        folder_id=folder.id,
+                        folder_name=folder.name,
+                        workspace_id=folder.workspace_id or doc_workspace_id,
+                        account_id=folder.account_id or account_id,
+                    )
 
         # Eliminar chunks previos del mismo documento para evitar duplicados
         await delete_document_chunks(
@@ -2453,11 +2554,13 @@ async def update_document_content(
     if parser_metadata:
         metadata.update(parser_metadata)
 
-    topic = "general_documents"
-    if doc.folder_id:
-        folder = await db.get(DocumentFolder, doc.folder_id)
-        if folder and folder.name:
-            topic = folder.name
+    folder = await db.get(DocumentFolder, doc.folder_id) if doc.folder_id else None
+    topic = build_onlyoffice_rag_topic(
+        folder_id=doc.folder_id,
+        folder_name=folder.name if folder else None,
+        workspace_id=doc.workspace_id,
+        account_id=doc.account_id,
+    )
 
     await process_document_for_rag(
         file_name=doc.filename,
@@ -2629,11 +2732,13 @@ async def save_as_copy(
             if parser_metadata:
                 metadata.update(parser_metadata)
 
-            topic = "general_documents"
-            if target_folder_id:
-                folder = await db.get(DocumentFolder, target_folder_id)
-                if folder and folder.name:
-                    topic = folder.name
+            folder = await db.get(DocumentFolder, target_folder_id) if target_folder_id else None
+            topic = build_onlyoffice_rag_topic(
+                folder_id=target_folder_id,
+                folder_name=folder.name if folder else None,
+                workspace_id=target_ws_id or new_doc.workspace_id,
+                account_id=current_account_id,
+            )
 
             await process_document_for_rag(
                 file_name=new_doc.filename,

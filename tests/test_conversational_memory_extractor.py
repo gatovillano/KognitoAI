@@ -247,3 +247,74 @@ def test_backfill_compute_thread_windows():
     assert len(windows_no_rem) == 1
     assert windows_no_rem[0][0] == 5
 
+
+def test_parse_and_persist_entities_and_relations():
+    _processed_turn_windows.clear()
+
+    raw_with_graph = """```json
+    {
+      "memories": [
+        {
+          "content": "Juan lidera el proyecto Aurora usando Neo4j y FastAPI.",
+          "topic": "Proyecto Aurora",
+          "category": "project",
+          "memory_type": "user_memory_proactive_llm",
+          "entities": [
+            {"name": "Juan", "type": "PERSON"},
+            {"name": "Aurora", "type": "PROJECT"},
+            {"name": "Neo4j", "type": "TECHNOLOGY"},
+            {"name": "Usuario", "type": "PERSON"}
+          ],
+          "relations": [
+            {"source": "Juan", "type": "LEADS", "target": "Aurora", "description": "Juan lidera Aurora"},
+            {"source": "Aurora", "type": "USES", "target": "Neo4j", "description": "Aurora usa Neo4j"}
+          ]
+        }
+      ]
+    }
+    ```"""
+
+    parsed = _parse_extracted_memories(raw_with_graph, max_items=5)
+    assert len(parsed) == 1
+    assert [e["name"] for e in parsed[0]["entities"]] == ["Juan", "Aurora", "Neo4j"]
+    assert len(parsed[0]["relations"]) == 2
+    assert parsed[0]["relations"][0]["type"] == "LEADS"
+
+    fake_llm = MagicMock()
+    fake_llm.ainvoke = AsyncMock(return_value=AIMessage(content=raw_with_graph))
+    mock_add_memory = AsyncMock()
+    mock_schedule_graph = AsyncMock()
+
+    messages = [
+        HumanMessage(
+            content="Juan lidera el proyecto Aurora en nuestro equipo de ingeniería y usamos Neo4j junto con FastAPI para toda la capa del grafo."
+        ),
+        AIMessage(content="Excelente arquitectura para Aurora."),
+    ]
+
+    with (
+        patch("core.conversational_memory_extractor.get_llm_for_user", new=AsyncMock(return_value=fake_llm)),
+        patch(
+            "core.conversational_memory_extractor._filter_semantic_duplicates",
+            new=AsyncMock(side_effect=lambda account_id, candidates, threshold: candidates),
+        ),
+        patch("core.conversational_memory_extractor.add_memory_to_vector_db", new=mock_add_memory),
+        patch("knowledge_graph.memory_graph_processor.schedule_memory_graph_processing", new=mock_schedule_graph),
+    ):
+        saved = asyncio.run(
+            extract_and_save_conversational_memories(
+                account_id="11111111-1111-1111-1111-111111111111",
+                thread_id="99999999-9999-9999-9999-999999999999",
+                messages=messages,
+                turn_count=5,
+                workspace_id="33333333-3333-3333-3333-333333333333",
+                turn_interval=2,
+            )
+        )
+        assert saved == 1
+        call_kwargs = mock_add_memory.call_args.kwargs
+        assert "extra_metadata" in call_kwargs
+        assert len(call_kwargs["extra_metadata"]["entities"]) == 3
+        assert len(call_kwargs["extra_metadata"]["relations"]) == 2
+
+

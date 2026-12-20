@@ -261,6 +261,9 @@ async def delete_mcp_server(
     if not server or server.account_id != current_user.id:
         raise HTTPException(status_code=404, detail="Server not found")
 
+    if server.transport_type == "stdio" and _stdio_server_blocked():
+        from core.mcp_bridge import bridge_close
+        await bridge_close(server)
     await mcp_manager.disconnect_server(str(server_id))
     
     await db.delete(server)
@@ -306,6 +309,9 @@ async def disconnect_mcp_server(
     if not server or server.account_id != current_user.id:
         raise HTTPException(status_code=404, detail="Server not found")
 
+    if server.transport_type == "stdio" and _stdio_server_blocked():
+        from core.mcp_bridge import bridge_close
+        await bridge_close(server)
     await mcp_manager.disconnect_server(str(server_id))
     server.status = "disconnected"
     await db.commit()

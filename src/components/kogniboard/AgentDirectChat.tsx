@@ -60,6 +60,7 @@ import {
   ChatAttachmentItem,
   ChatThreadItem,
   DirectMessage,
+  ToolCallInfo,
   TurnQueueItem,
 } from './types';
 import {
@@ -99,7 +100,7 @@ interface ThreadRuntimeState {
   streamingAgentId: string | null;
   turnQueue: TurnQueueItem[];
   isReasoning: boolean;
-  activeTools: { name: string; status: 'running' | 'done' | 'error' }[];
+  activeTools: ToolCallInfo[];
   activeConsult: ActiveConsultState | null;
   recentConsultations: AgentConsultationItem[];
   unread: boolean;
@@ -124,6 +125,68 @@ const QUICK_PROMPTS = [
   'Dame un diagnóstico honesto de riesgos y oportunidades según tu rol.',
   'Ayúdame a armar un plan de acción concreto con pasos y métricas.',
 ];
+
+const TOOL_STATUS_LABEL: Record<string, string> = {
+  running: 'En ejecución',
+  done: 'Completada',
+  error: 'Error',
+};
+
+/**
+ * Chips de herramientas usadas por el agente. Son clickeables: abren un
+ * diálogo con la salida de la herramienta. Se usan tanto en la burbuja en
+ * vivo como en los mensajes ya persistidos (etiquetas persistentes).
+ */
+const ToolCallChips: React.FC<{
+  tools: ToolCallInfo[];
+  onOpen: (tool: ToolCallInfo) => void;
+}> = ({ tools, onOpen }) => {
+  if (!Array.isArray(tools) || tools.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {tools.map((tool, i) => (
+        <button
+          key={`${tool.name}-${i}`}
+          type="button"
+          onClick={() => onOpen(tool)}
+          title={
+            tool.output
+              ? `Ver salida de ${tool.name}`
+              : `Ver detalle de ${tool.name}`
+          }
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-opacity hover:opacity-75 cursor-pointer ${
+            tool.status === 'running'
+              ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+              : tool.status === 'error'
+              ? 'bg-destructive/10 text-destructive border-destructive/30'
+              : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+          }`}
+        >
+          {tool.status === 'running' ? (
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+          ) : (
+            <Wrench className="h-2.5 w-2.5" />
+          )}
+          {tool.name}
+        </button>
+      ))}
+    </div>
+  );
+};
+
+const getHeartbeatDisplayTitle = (title: string) => {
+  const raw = (title || '').trim();
+  if (!raw) return 'Sin título';
+  if (/heartbeat/i.test(raw)) {
+    const cleaned = raw
+      .replace(/^🤝\s*/u, '')
+      .replace(/^heartbeat\s*[-:–—]\s*/i, '')
+      .replace(/^heartbeat\b\s*/i, '')
+      .trim();
+    return cleaned || 'Ejecución automática';
+  }
+  return raw;
+};
 
 export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
   company,
@@ -152,6 +215,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
     summary_markdown: string;
     created_tasks: any[];
   } | null>(null);
+  // Diálogo con la salida de una herramienta (chips clickeables del chat)
+  const [toolDialog, setToolDialog] = useState<ToolCallInfo | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // Visor de artefactos [[ARTEFACTO]] (mismo patrón que la videollamada)
   const [selectedArtifactMsgId, setSelectedArtifactMsgId] = useState<string | null>(null);
@@ -553,6 +618,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
             copy[realIdx] = {
               ...copy[realIdx],
               status: ev.status === 'error' ? 'error' : 'done',
+              output: ev.output !== undefined ? ev.output : copy[realIdx].output,
             };
             return { ...cur, activeTools: copy };
           });
@@ -945,6 +1011,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                 copy[realIdx] = {
                   ...copy[realIdx],
                   status: ev.status === 'error' ? 'error' : 'done',
+                  output: ev.output !== undefined ? ev.output : copy[realIdx].output,
                 };
                 return { ...cur, activeTools: copy };
               });
@@ -1740,8 +1807,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                       >
                         <MessagesSquare className="h-3.5 w-3.5 mt-0.5 text-muted-foreground shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-medium whitespace-normal break-words leading-snug">
-                            {t.title}
+                          <div className="text-xs font-medium whitespace-normal break-words [overflow-wrap:anywhere] leading-snug">
+                            {getHeartbeatDisplayTitle(t.title)}
                           </div>
                           <div className="text-[10px] text-muted-foreground truncate mt-0.5">
                             {(t.invited_agent_ids || []).length > 0
@@ -1831,8 +1898,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                         <MessageSquare className="h-3.5 w-3.5 mt-0.5 text-muted-foreground shrink-0" />
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium whitespace-normal break-words leading-snug">
-                          {t.title}
+                        <div className="text-xs font-medium whitespace-normal break-words [overflow-wrap:anywhere] leading-snug">
+                          {getHeartbeatDisplayTitle(t.title)}
                         </div>
                         <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5">
                           {isRunning ? (
@@ -1884,8 +1951,8 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                       >
                         <MessagesSquare className="h-3.5 w-3.5 mt-0.5 text-muted-foreground shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-medium whitespace-normal break-words leading-snug">
-                            {t.title}
+                          <div className="text-xs font-medium whitespace-normal break-words [overflow-wrap:anywhere] leading-snug">
+                            {getHeartbeatDisplayTitle(t.title)}
                           </div>
                           <div className="text-[10px] text-muted-foreground truncate mt-0.5">
                             {(t.invited_agent_ids || []).length > 0
@@ -2216,7 +2283,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                           })()
                         ) : (
                           <>
-                            {Array.isArray(msg.sources) && msg.sources.length > 0 ? (
+                            {Array.isArray(msg.sources) && msg.sources.length > 0 || /\[\d+(?:\s*,\s*\d+)*\]/.test(displayContent || '') ? (
                               <KogniBoardCitedContent
                                 content={displayContent}
                                 sources={msg.sources}
@@ -2234,6 +2301,10 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                                 Ver artefacto adjunto →
                               </Button>
                             )}
+                            <ToolCallChips
+                              tools={msg.tool_calls || []}
+                              onOpen={setToolDialog}
+                            />
                           </>
                         )}
 
@@ -2400,27 +2471,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                           </span>
                         </div>
                         {activeTools.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {activeTools.map((tool, i) => (
-                              <span
-                                key={`${tool.name}-${i}`}
-                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium ${
-                                  tool.status === 'running'
-                                    ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
-                                    : tool.status === 'error'
-                                    ? 'bg-destructive/10 text-destructive border-destructive/30'
-                                    : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
-                                }`}
-                              >
-                                {tool.status === 'running' ? (
-                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                ) : (
-                                  <Wrench className="h-2.5 w-2.5" />
-                                )}
-                                {tool.name}
-                              </span>
-                            ))}
-                          </div>
+                          <ToolCallChips tools={activeTools} onOpen={setToolDialog} />
                         )}
                         {streamingText ? (
                           <AgentMessageContent content={extractChatArtifact(streamingText).content} isStreaming />
@@ -2655,6 +2706,56 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                   </div>
                 ))}
               </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal: Salida de una herramienta usada por el agente */}
+      <Dialog
+        open={Boolean(toolDialog)}
+        onOpenChange={(v) => {
+          if (!v) setToolDialog(null);
+        }}
+      >
+        <DialogContent className="max-w-2xl max-h-[80vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Wrench className="h-4 w-4 text-primary shrink-0" />
+              <span>{toolDialog?.name || 'Herramienta'}</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Salida de la herramienta ejecutada por el agente en este mensaje
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 overflow-y-auto pr-1">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-medium text-muted-foreground">Estado:</span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                  toolDialog?.status === 'running'
+                    ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                    : toolDialog?.status === 'error'
+                    ? 'bg-destructive/10 text-destructive border-destructive/30'
+                    : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                }`}
+              >
+                {toolDialog?.status === 'running' && (
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                )}
+                {TOOL_STATUS_LABEL[toolDialog?.status || ''] || toolDialog?.status || '—'}
+              </span>
+            </div>
+            {toolDialog?.output?.trim() ? (
+              <pre className="whitespace-pre-wrap break-words rounded-xl border bg-muted/40 p-3.5 text-[11px] leading-relaxed font-mono max-h-[55vh] overflow-y-auto">
+                {toolDialog.output}
+              </pre>
+            ) : (
+              <p className="text-xs text-muted-foreground rounded-xl border bg-muted/30 p-3.5">
+                {toolDialog?.status === 'running'
+                  ? 'La herramienta sigue en ejecución…'
+                  : 'Sin salida registrada para esta herramienta.'}
+              </p>
             )}
           </div>
         </DialogContent>

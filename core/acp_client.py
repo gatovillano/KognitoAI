@@ -69,6 +69,24 @@ def resolve_acp_binary(
     return shutil.which(binary, path=get_augmented_path())
 
 
+def _prompt_timeout_from_env() -> Optional[float]:
+    """Lee `KOGNITO_ACP_PROMPT_TIMEOUT` (segundos) para limitar `session/prompt`.
+
+    Vacío, <= 0 o no numérico -> sin límite (por defecto el turno no tiene timeout).
+    """
+    raw = (os.environ.get("KOGNITO_ACP_PROMPT_TIMEOUT") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            f"[ACP] KOGNITO_ACP_PROMPT_TIMEOUT='{raw}' no es un número; usando sin límite."
+        )
+        return None
+    return value if value > 0 else None
+
+
 @dataclass
 class ACPModelInfo:
     id: str
@@ -572,10 +590,18 @@ class ACPProcessClient:
         self,
         session_id: str,
         prompt_blocks: List[Dict[str, Any]],
-        timeout: float = 600.0,
+        timeout: Optional[float] = None,
     ) -> AsyncIterator[ACPEvent]:
-        """Envía `session/prompt` y produce `ACPEvent` en streaming hasta finalizar el turno."""
+        """Envía `session/prompt` y produce `ACPEvent` en streaming hasta finalizar el turno.
+
+        Por defecto el turno no tiene timeout: se espera la respuesta final de la
+        agente aunque tarde horas. Para limitarlo pasa ``timeout`` (segundos) o
+        define la variable de entorno ``KOGNITO_ACP_PROMPT_TIMEOUT``
+        (vacío o <= 0 = sin límite).
+        """
         await self.start()
+
+        effective_timeout = timeout if timeout is not None else _prompt_timeout_from_env()
 
         queue: asyncio.Queue = asyncio.Queue()
         self._session_queues[session_id] = queue
@@ -584,7 +610,7 @@ class ACPProcessClient:
             self._request(
                 "session/prompt",
                 {"sessionId": session_id, "prompt": prompt_blocks},
-                timeout=timeout,
+                timeout=effective_timeout,
             )
         )
 
@@ -682,8 +708,14 @@ class ACPProcessClient:
                 elif kind == "usage_update":
                     yield ACPEvent(kind="usage", usage=update, raw=update)
 
-            # Obtener resultado final de prompt_task (propaga ACPError si falló)
-            final_result = await prompt_task
+            # Obtener resultado final de prompt_task (propaga ACPError si falló:
+            # timeout si se limitó el turno, o error devuelto por el agente).
+            try:
+                final_result = await prompt_task
+            except ACPError:
+                # Evitar que el agente siga procesando un turno huérfano.
+                await self.cancel_session(session_id)
+                raise
             yield ACPEvent(
                 kind="done",
                 stop_reason=str(final_result.get("stopReason") or "end_turn"),

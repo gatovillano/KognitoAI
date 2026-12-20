@@ -277,6 +277,22 @@ class Account(Base):
     def __repr__(self):
         return f"<Account(id={self.id}, name='{self.name}')>"
 
+# ------------------------------------------------------------------------------
+# Registro de modelos ORM definidos en módulos externos
+# ------------------------------------------------------------------------------
+# Algunos modelos (p.ej. ApiKey) viven fuera de este archivo pero declaran
+# relaciones string contra Account ("ApiKey"). Si el módulo no se importa antes
+# de configurar los mappers, SQLAlchemy falla con:
+#   expression 'ApiKey' failed to locate a name ('ApiKey')
+# Importamos aquí (al final, con Base ya definido) para registrar el mapper.
+try:
+    import core.api_key_model  # noqa: F401
+except Exception:
+    # No romper la importación de core.database si el módulo opcional falla;
+    # el error real de mapeo aparecerá solo si se usa la relación.
+    pass
+
+
 
 # --- Primera cuenta real = administradora (sin asistente de instalación) ---
 # La cuenta interna de sistema (SYSTEM_ACCOUNT_ID) no es una persona: tiene
@@ -2139,3 +2155,53 @@ class PTYAuditLog(Base):
         return f"<PTYAuditLog(id={self.id}, user_id={self.user_id}, command={self.command[:30]})>"
 
 
+
+
+# ==============================================================================
+# MODELO: BetaLead (Candado 4 - Persistencia de formulario de postulación)
+# ==============================================================================
+class BetaLead(Base):
+    """
+    Registro de postulación a la beta cerrada de Kognito AI.
+    Persiste en Postgres (tabla beta_leads creada por migración c4d5e6f7a8b9).
+    Nunca almacena secretos ni claves API.
+    """
+    __tablename__ = "beta_leads"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    nombre = Column(String(255), nullable=False, comment="Nombre completo del postulante.")
+    organizacion = Column(String(255), nullable=False, default="", comment="Organización o empresa del postulante.")
+    email = Column(String(255), nullable=False, index=True, comment="Email de contacto del postulante.")
+    categoria = Column(String(100), nullable=False, default="beta_tester", comment="Categoría del postulante (beta_tester, estudio_juridico, consultora, etc.).")
+    mensaje = Column(Text, nullable=False, default="", comment="Mensaje libre del postulante.")
+    dark_social_source = Column(String(255), nullable=False, default="", comment="Fuente de descubrimiento (Instagram, LinkedIn, boca a boca, etc.).")
+    utm_source = Column(String(255), nullable=False, default="")
+    utm_medium = Column(String(255), nullable=False, default="")
+    utm_campaign = Column(String(255), nullable=False, default="")
+    utm_content = Column(String(255), nullable=False, default="")
+    utm_term = Column(String(255), nullable=False, default="")
+    referrer = Column(String(500), nullable=False, default="", comment="URL de referencia.")
+    consent_accepted = Column(Boolean, nullable=False, comment="El postulante aceptó los términos y política de privacidad.")
+    policy_version = Column(String(50), nullable=False, comment="Versión de la política de privacidad aceptada.")
+    accepted_at = Column(DateTime(timezone=True), nullable=False, comment="Fecha y hora de aceptación del consentimiento.")
+    created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
+    # Revisión administrativa / invitación beta (migración a7b8c9d0e1f2).
+    status = Column(String(20), nullable=False, default="pending", server_default=text("'pending'"), comment="pending | approved | rejected")
+    admin_notes = Column(Text, nullable=True, comment="Notas internas del administrador; nunca se envían al postulante.")
+    reviewed_by = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=True, comment="Admin que aprobó o rechazó la solicitud.")
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    invitation_token_id = Column(UUID(as_uuid=True), ForeignKey("invitation_tokens.id"), nullable=True, comment="Invitación single-use emitida al aprobar.")
+    email_status = Column(String(20), nullable=True, comment="pending | sent | failed")
+    email_sent_at = Column(DateTime(timezone=True), nullable=True)
+    email_error = Column(String(255), nullable=True, comment="Código de error sanitizado del envío; nunca incluye secretos.")
+    updated_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), onupdate=text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (
+        Index("ix_beta_leads_email", "email"),
+        Index("ix_beta_leads_created_at", "created_at"),
+        Index("ix_beta_leads_status_created_at", "status", "created_at"),
+        Index("ix_beta_leads_invitation_token_id", "invitation_token_id"),
+    )
+
+    def __repr__(self):
+        return f"<BetaLead(id={self.id}, email='{self.email}', nombre='{self.nombre}')>"

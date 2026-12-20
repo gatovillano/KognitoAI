@@ -75,8 +75,8 @@ core/agents/*_backup.py
 *.gif
 kokoro_service/models/extensions/
 
-# Extension symlinks
-/extensions/
+# Extension runtime state
+extensions/**/.elevenlabs_usage.json
 # Package lock file (local changes, don't track)
 package-lock.json
 SECURITY_AUDIT_REPORT_2025.md

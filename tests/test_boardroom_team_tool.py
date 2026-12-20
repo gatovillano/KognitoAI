@@ -153,3 +153,133 @@ def test_create_agent_requires_name_cargo_and_prompt(monkeypatch):
     assert "role_title" in result
     assert "system_prompt" in result
     assert db.added == []
+
+
+def test_create_company_creates_empty_team(monkeypatch):
+    account_id = uuid.uuid4()
+    db = _FakeDB(
+        account=SimpleNamespace(id=account_id),
+        company=None,
+        execute_results=[],
+    )
+    monkeypatch.setattr(tool_module, "DBSession", lambda _factory: _FakeDBSession(db))
+
+    tool = BoardroomTeamTool(account_id=str(account_id))
+    result = asyncio.run(
+        tool._arun(
+            action="create_company",
+            company_name="KAI Studio",
+            mission="Construir productos con IA",
+            context_summary="Equipo de KAI",
+        )
+    )
+
+    assert "Empresa/equipo creado" in result
+    assert "KAI Studio" in result
+    assert "company_id" in result
+    assert db.flushed >= 1
+    assert len(db.added) == 1
+    company = db.added[0]
+    assert company.account_id == account_id
+    assert company.name == "KAI Studio"
+    assert company.mission == "Construir productos con IA"
+    assert company.context_summary == "Equipo de KAI"
+
+
+def test_create_company_uses_name_alias_and_preset(monkeypatch):
+    account_id = uuid.uuid4()
+    db = _FakeDB(
+        account=SimpleNamespace(id=account_id),
+        company=None,
+        execute_results=[],
+    )
+    monkeypatch.setattr(tool_module, "DBSession", lambda _factory: _FakeDBSession(db))
+    monkeypatch.setattr(tool_module, "PRESETS_AVAILABLE", True)
+    monkeypatch.setattr(
+        tool_module,
+        "COMPANY_PRESETS",
+        {
+            "demo": {
+                "id": "demo",
+                "name": "Demo Preset",
+                "mission": "Misión preset",
+                "agents": [
+                    {
+                        "name": "Alice",
+                        "role_title": "CEO",
+                        "department": "Dirección",
+                        "system_prompt": "Eres Alice.",
+                        "voice_id": "ef_dora",
+                        "voice_speed": "1.0",
+                        "avatar_color": "#111111",
+                        "avatar_emoji": "🤖",
+                        "is_moderator": True,
+                        "allowed_tools": ["notes"],
+                        "sort_order": 0,
+                    },
+                    {
+                        "name": "Bob",
+                        "role_title": "CTO",
+                        "department": "Ingeniería",
+                        "system_prompt": "Eres Bob.",
+                        "voice_id": "ef_dora",
+                        "voice_speed": "1.0",
+                        "avatar_color": "#222222",
+                        "avatar_emoji": "⚙️",
+                        "is_moderator": False,
+                        "allowed_tools": [],
+                        "sort_order": 1,
+                    },
+                ],
+            }
+        },
+    )
+
+    tool = BoardroomTeamTool(account_id=str(account_id))
+    result = asyncio.run(
+        tool._arun(
+            action="create_team",
+            name="Equipo KAI",
+            preset_id="demo",
+        )
+    )
+
+    assert "Empresa/equipo creado" in result
+    assert "Equipo KAI" in result
+    assert "Demo Preset" in result
+    assert "Agentes iniciales creados: 2" in result
+    # 1 company + 2 agents
+    assert len(db.added) == 3
+    company = db.added[0]
+    assert company.name == "Equipo KAI"
+    assert company.mission == "Misión preset"
+    agent_names = [getattr(a, "name", None) for a in db.added[1:]]
+    assert agent_names == ["Alice", "Bob"]
+    assert all(getattr(a, "company_id", None) == company.id for a in db.added[1:])
+
+
+def test_create_company_requires_name(monkeypatch):
+    account_id = uuid.uuid4()
+    db = _FakeDB(account=SimpleNamespace(id=account_id), company=None, execute_results=[])
+    monkeypatch.setattr(tool_module, "DBSession", lambda _factory: _FakeDBSession(db))
+
+    tool = BoardroomTeamTool(account_id=str(account_id))
+    result = asyncio.run(tool._arun(action="create_company", mission="sin nombre"))
+
+    assert "necesito el nombre" in result.lower() or "company_name" in result
+    assert db.added == []
+
+
+def test_create_company_rejects_unknown_preset(monkeypatch):
+    account_id = uuid.uuid4()
+    db = _FakeDB(account=SimpleNamespace(id=account_id), company=None, execute_results=[])
+    monkeypatch.setattr(tool_module, "DBSession", lambda _factory: _FakeDBSession(db))
+    monkeypatch.setattr(tool_module, "PRESETS_AVAILABLE", True)
+    monkeypatch.setattr(tool_module, "COMPANY_PRESETS", {"startup_tech": {"id": "startup_tech", "name": "Startup", "mission": "", "agents": []}})
+
+    tool = BoardroomTeamTool(account_id=str(account_id))
+    result = asyncio.run(tool._arun(action="create_company", company_name="X", preset_id="nope"))
+
+    assert "no existe" in result.lower()
+    assert "startup_tech" in result
+    assert db.added == []

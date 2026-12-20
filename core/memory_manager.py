@@ -1069,6 +1069,7 @@ async def add_memory_to_vector_db(
     category: Optional[str] = None,
     telegram_id: Optional[str] = None, # Nuevo parámetro
     thread_id: Optional[str] = None, # Nuevo parámetro
+    extra_metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     """
     Genera embeddings para el contenido y lo guarda en la DB vectorial del usuario o workspace.
@@ -1116,6 +1117,21 @@ async def add_memory_to_vector_db(
             metadata["telegram_id"] = str(telegram_id) # Nuevo
         if thread_id: # Nuevo
             metadata["thread_id"] = str(thread_id) # Nuevo
+        if isinstance(extra_metadata, dict):
+            reserved_keys = {
+                "account_id",
+                "type",
+                "scope",
+                "topic",
+                "category",
+                "created_at",
+                "workspace_id",
+                "telegram_id",
+                "thread_id",
+            }
+            for k, v in extra_metadata.items():
+                if k not in reserved_keys and v is not None:
+                    metadata[k] = v
         await vectorstore.aadd_documents(
             documents=[LCDocument(page_content=content, metadata=metadata)]
         )

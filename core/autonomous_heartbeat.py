@@ -1,10 +1,12 @@
 import difflib
 import json
 import logging
+import math
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import select
 
@@ -101,10 +103,385 @@ def _extract_json_dict(raw_text: str) -> Optional[Dict[str, Any]]:
             return None
 
 
+INSIGHT_DEDUP_STOPWORDS = frozenset({
+    "el", "la", "los", "las", "del", "que", "con", "por", "para", "una", "uno",
+    "unos", "unas", "como", "sobre", "entre", "hacia", "desde", "este", "esta",
+    "estos", "estas", "ese", "esa", "esos", "esas", "pero", "mas", "muy", "sin",
+    "sus", "han", "hay", "ser", "son", "fue", "tiene", "tienen", "puede",
+    "pueden", "todavia", "aun", "sigue", "siguen", "the", "and", "for", "with",
+    "that", "this", "from", "are", "was", "were", "have", "has", "been", "into",
+    "about", "your", "user", "usuario",
+})
+
+_NON_REFERENCE_ITEM_KINDS = frozenset({
+    "repetition_tracker",
+    "suggested_task",
+    "suggested_event",
+    "suggested_action",
+})
+
+
 def _normalize_insight_key(text: str) -> str:
-    normalized = re.sub(r'\s+', ' ', text or '').strip().lower()
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    ascii_folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    normalized = re.sub(r'\s+', ' ', ascii_folded).strip().lower()
     normalized = re.sub(r'[^\w\s]', '', normalized)
     return normalized
+
+
+def _tokenize_insight_text(text: str) -> Set[str]:
+    normalized = _normalize_insight_key(text)
+    if not normalized:
+        return set()
+    return {
+        tok for tok in normalized.split()
+        if len(tok) >= 3 and tok not in INSIGHT_DEDUP_STOPWORDS
+    }
+
+
+_INSIGHT_TITLE_GENERIC_WORDS = frozenset({
+    "insight",
+    "insights",
+    "proactivo",
+    "proactiva",
+    "proactivos",
+    "proactivas",
+})
+
+_INSIGHT_TITLE_STOPWORDS = INSIGHT_DEDUP_STOPWORDS | _INSIGHT_TITLE_GENERIC_WORDS | frozenset({
+    "a", "al", "de", "e", "en", "o", "u", "y", "un", "su", "mi", "tu", "no", "si", "se",
+    "es", "ha", "lo", "le", "me", "te", "ni", "ya", "esto", "eso", "varios", "varias",
+    "mismo", "misma", "mismos", "mismas", "otro", "otra", "otros", "otras", "todo",
+    "toda", "todos", "todas", "cada", "mayoria", "periodo", "durante", "mediante",
+    "segun", "ante", "bajo", "tras", "sin", "of", "in", "on", "to", "at", "by", "an", "is",
+})
+
+_INSIGHT_TYPE_FALLBACK_LABELS = {
+    "opportunity": "Oportunidad",
+    "innovation": "Innovación",
+    "synthesis": "Síntesis",
+    "follow_up": "Seguimiento",
+    "deadline": "Plazo",
+    "alert": "Alerta",
+    "pattern": "Patrón",
+    "connection": "Conexión",
+    "project": "Proyecto",
+}
+
+_PROACTIVE_INSIGHT_TYPES = frozenset({
+    "opportunity", "innovation", "synthesis", "follow_up", "deadline", "alert", "insight",
+    "duplicidad", "sinergia", "evolucion", "contradiccion",
+})
+
+_INSIGHT_TYPE_ALIASES = {
+    "oportunidad": "opportunity",
+    "innovacion": "innovation",
+    "sintesis": "synthesis",
+    "followup": "follow_up",
+    "seguimiento": "follow_up",
+    "plazo": "deadline",
+    "alerta": "alert",
+    "hallazgo": "insight",
+    "duplicate": "duplicidad",
+    "synergy": "sinergia",
+    "evolution": "evolucion",
+    "contradiction": "contradiccion",
+}
+
+
+def _normalize_proactive_insight_type(raw_type: Any) -> str:
+    """Conserva el tipo semántico del insight (opportunity, innovation, etc.) sin romper el frontend."""
+    normalized = _normalize_insight_key(str(raw_type or "")).replace(" ", "_")
+    normalized = _INSIGHT_TYPE_ALIASES.get(normalized, normalized)
+    return normalized if normalized in _PROACTIVE_INSIGHT_TYPES else "insight"
+
+
+def _normalize_confidence_value(raw_confidence: Any) -> float:
+    """Normaliza la confianza a 0-1 aceptando porcentajes, strings y valores inválidos."""
+    if raw_confidence is None:
+        return 0.65
+    if isinstance(raw_confidence, str):
+        raw_confidence = raw_confidence.strip().replace("%", "").replace(",", ".")
+    try:
+        value = float(raw_confidence)
+    except (TypeError, ValueError):
+        return 0.65
+    if not math.isfinite(value):
+        return 0.65
+    if 1.0 < value <= 100.0:
+        value = value / 100.0
+    return max(0.0, min(1.0, value))
+
+
+def _capitalize_insight_title_words(words: List[str]) -> str:
+    formatted: List[str] = []
+    for idx, word in enumerate(words):
+        if idx == 0 and not word.isupper():
+            formatted.append(word[0].upper() + word[1:])
+        else:
+            formatted.append(word)
+    return " ".join(formatted)
+
+
+def format_short_insight_title(
+    title: Optional[str],
+    insight_message: Optional[str] = None,
+    insight_type: Optional[str] = None,
+) -> str:
+    """Devuelve un título breve y representativo de 1 a 2 palabras sin repetir 'Insight'."""
+
+    def _pick_from_text(text: Optional[str], preserve_short_phrase: bool) -> Optional[str]:
+        if not text:
+            return None
+        raw_words = re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+", text)
+        if not raw_words:
+            return None
+
+        # Eliminar palabras genéricas redundantes ('Insight', 'Proactivo', etc.)
+        non_generic = [
+            w for w in raw_words
+            if _normalize_insight_key(w) not in _INSIGHT_TITLE_GENERIC_WORDS
+        ]
+        if not non_generic:
+            return None
+
+        if preserve_short_phrase:
+            # Limpiar stopwords al inicio y final
+            trimmed = list(non_generic)
+            while trimmed and (_normalize_insight_key(trimmed[0]) in _INSIGHT_TITLE_STOPWORDS or len(trimmed[0]) <= 1):
+                trimmed.pop(0)
+            while trimmed and (_normalize_insight_key(trimmed[-1]) in _INSIGHT_TITLE_STOPWORDS or len(trimmed[-1]) <= 1):
+                trimmed.pop()
+            if 1 <= len(trimmed) <= 2:
+                return _capitalize_insight_title_words(trimmed)
+
+        meaningful = [
+            w for w in non_generic
+            if _normalize_insight_key(w) not in _INSIGHT_TITLE_STOPWORDS and len(w) >= 2
+        ]
+        if meaningful:
+            return _capitalize_insight_title_words(meaningful[:2])
+        return None
+
+    short_from_title = _pick_from_text(title, preserve_short_phrase=True)
+    if short_from_title:
+        return short_from_title
+
+    short_from_message = _pick_from_text(insight_message, preserve_short_phrase=False)
+    if short_from_message:
+        return short_from_message
+
+    normalized_type = _normalize_insight_key(insight_type or "")
+    return _INSIGHT_TYPE_FALLBACK_LABELS.get(normalized_type, "Hallazgo")
+
+
+def _extract_item_references(related_items: Optional[List[Dict[str, Any]]]) -> Set[str]:
+    refs: Set[str] = set()
+    if not isinstance(related_items, list):
+        return refs
+    for item in related_items:
+        if not isinstance(item, dict):
+            continue
+        kind = _normalize_insight_key(str(item.get("kind") or ""))
+        if kind in _NON_REFERENCE_ITEM_KINDS:
+            continue
+        raw_ref = item.get("reference") or item.get("title") or ""
+        ref = _normalize_insight_key(str(raw_ref))
+        if not ref:
+            continue
+        if kind:
+            refs.add(f"{kind}:{ref}")
+        if len(ref) >= 4:
+            refs.add(ref)
+    return refs
+
+
+def _cosine_similarity(vec_a: Optional[List[float]], vec_b: Optional[List[float]]) -> float:
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = 0.0
+    norm_a = 0.0
+    norm_b = 0.0
+    for a, b in zip(vec_a, vec_b):
+        dot += a * b
+        norm_a += a * a
+        norm_b += b * b
+    if norm_a <= 0.0 or norm_b <= 0.0:
+        return 0.0
+    return dot / (math.sqrt(norm_a) * math.sqrt(norm_b))
+
+
+async def _compute_insight_embeddings(
+    texts: List[str],
+    account_id: str,
+) -> List[Optional[List[float]]]:
+    if not texts:
+        return []
+    try:
+        from utils.embeddings import aembed_documents, get_embedding_service
+        if get_embedding_service() is None:
+            return [None] * len(texts)
+        embeddings = await aembed_documents(texts, account_id=uuid.UUID(account_id))
+        if embeddings and len(embeddings) == len(texts):
+            return embeddings
+    except Exception as exc:
+        logger.debug("Heartbeat deduplicación: embeddings no disponibles (%s); usando heurísticas léxicas.", exc)
+    return [None] * len(texts)
+
+
+def _score_insight_similarity(
+    cand_title: Optional[str],
+    cand_message: str,
+    cand_related_items: Optional[List[Dict[str, Any]]],
+    cand_embedding: Optional[List[float]],
+    exist_title: Optional[str],
+    exist_message: str,
+    exist_related_items: Optional[List[Dict[str, Any]]],
+    exist_embedding: Optional[List[float]],
+) -> Tuple[bool, str, float]:
+    """
+    Evalúa si un insight candidato es semántica o estructuralmente equivalente
+    a un insight existente usando múltiples señales (exactitud, título, secuencia,
+    embeddings semánticos, referencias compartidas y solapamiento léxico).
+    """
+    cand_msg_norm = _normalize_insight_key(cand_message)
+    exist_msg_norm = _normalize_insight_key(exist_message)
+    if cand_msg_norm and cand_msg_norm == exist_msg_norm:
+        return True, "exact_message", 1.0
+
+    cand_title_norm = _normalize_insight_key(cand_title or "")
+    exist_title_norm = _normalize_insight_key(exist_title or "")
+    if cand_title_norm and exist_title_norm:
+        title_seq = difflib.SequenceMatcher(None, cand_title_norm, exist_title_norm).ratio()
+        if title_seq >= 0.78:
+            return True, "title_sequence", title_seq
+        cand_title_tokens = _tokenize_insight_text(cand_title or "")
+        exist_title_tokens = _tokenize_insight_text(exist_title or "")
+        if cand_title_tokens and exist_title_tokens:
+            title_inter = cand_title_tokens & exist_title_tokens
+            title_union = cand_title_tokens | exist_title_tokens
+            title_jaccard = len(title_inter) / len(title_union)
+            if len(title_inter) >= 2 and title_jaccard >= 0.65:
+                return True, "title_tokens", title_jaccard
+
+    msg_seq = difflib.SequenceMatcher(None, cand_msg_norm, exist_msg_norm).ratio() if (cand_msg_norm and exist_msg_norm) else 0.0
+    if msg_seq >= 0.78:
+        return True, "message_sequence", msg_seq
+
+    cos_sim = _cosine_similarity(cand_embedding, exist_embedding)
+    if cos_sim >= 0.82:
+        return True, "semantic_embedding", cos_sim
+
+    cand_tokens = _tokenize_insight_text(f"{cand_title or ''} {cand_message}")
+    exist_tokens = _tokenize_insight_text(f"{exist_title or ''} {exist_message}")
+    combined_jaccard = 0.0
+    combined_overlap = 0.0
+    shared_token_count = 0
+    if cand_tokens and exist_tokens:
+        inter = cand_tokens & exist_tokens
+        union = cand_tokens | exist_tokens
+        shared_token_count = len(inter)
+        combined_jaccard = shared_token_count / len(union)
+        combined_overlap = shared_token_count / min(len(cand_tokens), len(exist_tokens))
+
+    cand_refs = _extract_item_references(cand_related_items)
+    exist_refs = _extract_item_references(exist_related_items)
+    if cand_refs and exist_refs and (cand_refs & exist_refs):
+        if cos_sim >= 0.68 or combined_jaccard >= 0.28 or combined_overlap >= 0.45:
+            return True, "shared_reference", max(cos_sim, combined_jaccard, combined_overlap)
+
+    if shared_token_count >= 4 and combined_jaccard >= 0.48:
+        return True, "lexical_overlap", combined_jaccard
+
+    return False, "none", max(cos_sim, msg_seq, combined_jaccard)
+
+
+def _format_suggested_actions(suggested_actions: Any) -> List[Dict[str, Any]]:
+    formatted: List[Dict[str, Any]] = []
+    if not isinstance(suggested_actions, list):
+        return formatted
+    for sa in suggested_actions:
+        if isinstance(sa, dict):
+            formatted.append({
+                "kind": sa.get("kind") or "suggested_action",
+                "title": sa.get("title"),
+                "description": sa.get("description"),
+                "start_date": sa.get("start_date"),
+                "end_date": sa.get("end_date"),
+                "duration_minutes": sa.get("duration_minutes"),
+                "workspace_name": sa.get("workspace_name", "Global"),
+            })
+    return formatted
+
+
+def _merge_insight_related_items(
+    existing_items: Optional[List[Dict[str, Any]]],
+    new_items: List[Dict[str, Any]],
+    new_suggested_actions: List[Dict[str, Any]],
+    new_title: Optional[str],
+    now_iso: str,
+    existing_created_at: Optional[datetime],
+) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Consolida los metadatos `related_items` de un insight existente con un hallazgo
+    repetido en un ciclo posterior, actualizando un único `repetition_tracker` y
+    fusionando referencias y acciones sugeridas sin duplicarlas.
+    """
+    base_items: List[Dict[str, Any]] = []
+    tracker: Optional[Dict[str, Any]] = None
+    seen_item_keys: Set[Tuple[str, str]] = set()
+
+    if isinstance(existing_items, list):
+        for item in existing_items:
+            if not isinstance(item, dict):
+                continue
+            if item.get("kind") == "repetition_tracker":
+                tracker = dict(item)
+                continue
+            base_items.append(dict(item))
+            kind_k = _normalize_insight_key(str(item.get("kind") or ""))
+            ref_k = _normalize_insight_key(str(item.get("reference") or item.get("title") or ""))
+            if kind_k or ref_k:
+                seen_item_keys.add((kind_k, ref_k))
+
+    prev_count = 1
+    if tracker and isinstance(tracker.get("repetition_count"), int):
+        prev_count = max(1, tracker["repetition_count"])
+    new_count = prev_count + 1
+
+    first_seen_at = (
+        (tracker or {}).get("first_seen_at")
+        or (existing_created_at.isoformat() if existing_created_at else now_iso)
+    )
+    consolidated_titles: List[str] = list((tracker or {}).get("consolidated_titles") or [])
+    cleaned_new_title = (new_title or "").strip()
+    if cleaned_new_title and cleaned_new_title not in consolidated_titles:
+        consolidated_titles.append(cleaned_new_title)
+        consolidated_titles = consolidated_titles[-5:]
+
+    updated_tracker: Dict[str, Any] = {
+        "kind": "repetition_tracker",
+        "is_repeated": True,
+        "repetition_count": new_count,
+        "first_seen_at": first_seen_at,
+        "last_seen_at": now_iso,
+    }
+    if consolidated_titles:
+        updated_tracker["consolidated_titles"] = consolidated_titles
+
+    for item in list(new_items) + list(new_suggested_actions):
+        if not isinstance(item, dict) or item.get("kind") == "repetition_tracker":
+            continue
+        kind_k = _normalize_insight_key(str(item.get("kind") or ""))
+        ref_k = _normalize_insight_key(str(item.get("reference") or item.get("title") or ""))
+        dedup_key = (kind_k, ref_k)
+        if dedup_key != ("", "") and dedup_key in seen_item_keys:
+            continue
+        seen_item_keys.add(dedup_key)
+        base_items.append(dict(item))
+
+    base_items.append(updated_tracker)
+    return base_items, new_count
 
 
 def _clone_llm_without_streaming(llm: Any) -> Any:
@@ -329,7 +706,7 @@ async def _collect_autonomous_heartbeat_context(
         if workspace_id:
             prior_insights_stmt = prior_insights_stmt.where(ProactiveInsight.workspace_id == uuid.UUID(workspace_id))
             
-        prior_insights_stmt = prior_insights_stmt.order_by(ProactiveInsight.created_at.desc()).limit(10)
+        prior_insights_stmt = prior_insights_stmt.order_by(ProactiveInsight.created_at.desc()).limit(20)
 
         notes = (await db.execute(notes_stmt)).scalars().all()
         analyses = (await db.execute(analyses_stmt)).scalars().all()
@@ -485,9 +862,13 @@ async def _collect_autonomous_heartbeat_context(
         ],
         "recent_insights": [
             {
+                "id": str(insight.id) if getattr(insight, "id", None) is not None else None,
                 "type": insight.type,
+                "title": insight.title,
+                "status": getattr(insight, "status", "pending"),
                 "insight_message": insight.insight_message,
                 "action_suggestion": insight.action_suggestion,
+                "related_references": sorted(_extract_item_references(getattr(insight, "related_items", None))),
                 "workspace_name": workspace_map.get(str(insight.workspace_id), "Global") if getattr(insight, "workspace_id", None) else "Global",
                 "created_at": insight.created_at.isoformat() if insight.created_at else None,
             }
@@ -508,98 +889,171 @@ async def _save_autonomous_heartbeat_insights(
     account_id: str,
     insights: List[Dict[str, Any]],
     workspace_id: Optional[str] = None,
+    dedup_stats: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     account_uuid = uuid.UUID(account_id)
     created_payloads: List[Dict[str, Any]] = []
+    consolidated_count = 0
+    suppressed_count = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    valid_candidates: List[Dict[str, Any]] = []
+    for insight in insights:
+        if not isinstance(insight, dict):
+            continue
+        insight_message = (insight.get("insight_message") or insight.get("summary") or "").strip()
+        if not insight_message:
+            continue
+        valid_candidates.append(insight)
+
+    if not valid_candidates:
+        if dedup_stats is not None:
+            dedup_stats.update({"created": 0, "consolidated": 0, "suppressed": 0})
+        return []
 
     async with DBSession(SessionLocal) as db:
         recent_stmt = (
             select(ProactiveInsight)
             .where(
                 ProactiveInsight.account_id == account_uuid,
-                ProactiveInsight.workspace_id == (uuid.UUID(workspace_id) if workspace_id else None)
+                ProactiveInsight.workspace_id == (uuid.UUID(workspace_id) if workspace_id else None),
             )
             .order_by(ProactiveInsight.created_at.desc())
-            .limit(30)
+            .limit(50)
         )
-        recent_insights = (await db.execute(recent_stmt)).scalars().all()
-        known_keys = {_normalize_insight_key(item.insight_message) for item in recent_insights}
+        recent_insights = list((await db.execute(recent_stmt)).scalars().all())
 
-        for insight in insights:
+        # Precalcular embeddings en un solo batch si el servicio está activo
+        recent_texts = [
+            f"{(item.title or '').strip()}\n{(item.insight_message or '').strip()}".strip()
+            for item in recent_insights
+        ]
+        candidate_texts = [
+            f"{(cand.get('title') or '').strip()}\n{(cand.get('insight_message') or cand.get('summary') or '').strip()}".strip()
+            for cand in valid_candidates
+        ]
+        all_embeddings = await _compute_insight_embeddings(recent_texts + candidate_texts, account_id)
+        recent_embeddings = all_embeddings[:len(recent_insights)]
+        candidate_embeddings = all_embeddings[len(recent_insights):]
+
+        active_pool: List[Tuple[ProactiveInsight, Optional[List[float]]]] = list(
+            zip(recent_insights, recent_embeddings)
+        )
+
+        for idx, insight in enumerate(valid_candidates):
             insight_message = (insight.get("insight_message") or insight.get("summary") or "").strip()
-            if not insight_message:
+            cand_title = (insight.get("title") or "").strip() or None
+            cand_embedding = candidate_embeddings[idx] if idx < len(candidate_embeddings) else None
+
+            raw_related_items = insight.get("related_items")
+            related_items: List[Dict[str, Any]] = (
+                [dict(item) for item in raw_related_items if isinstance(item, dict)]
+                if isinstance(raw_related_items, list)
+                else []
+            )
+            suggested_actions = _format_suggested_actions(insight.get("suggested_actions"))
+
+            insight_type = _normalize_proactive_insight_type(insight.get("type"))
+            confidence_raw = insight.get("confidence_score", 0.65)
+            confidence_score = _normalize_confidence_value(confidence_raw)
+
+            best_match: Optional[ProactiveInsight] = None
+            best_reason = "none"
+            best_score = 0.0
+
+            for existing_item, existing_emb in active_pool:
+                is_similar, reason, score = _score_insight_similarity(
+                    cand_title=cand_title,
+                    cand_message=insight_message,
+                    cand_related_items=related_items,
+                    cand_embedding=cand_embedding,
+                    exist_title=getattr(existing_item, "title", None),
+                    exist_message=getattr(existing_item, "insight_message", "") or "",
+                    exist_related_items=getattr(existing_item, "related_items", None),
+                    exist_embedding=existing_emb,
+                )
+                if is_similar and score > best_score:
+                    best_match = existing_item
+                    best_reason = reason
+                    best_score = score
+
+            if best_match is not None:
+                existing_status = (getattr(best_match, "status", None) or "pending").lower()
+                if existing_status in ("accepted", "rejected"):
+                    suppressed_count += 1
+                    logger.info(
+                        "Insight suprimido por duplicado con insight ya %s (id=%s, motivo=%s, score=%.2f): '%s'",
+                        existing_status,
+                        getattr(best_match, "id", None),
+                        best_reason,
+                        best_score,
+                        cand_title or insight_message[:60],
+                    )
+                    continue
+
+                # Consolidar en el insight pendiente existente en lugar de crear ruido duplicado
+                merged_items, new_count = _merge_insight_related_items(
+                    existing_items=getattr(best_match, "related_items", None),
+                    new_items=related_items,
+                    new_suggested_actions=suggested_actions,
+                    new_title=cand_title,
+                    now_iso=now_iso,
+                    existing_created_at=getattr(best_match, "created_at", None),
+                )
+                best_match.related_items = merged_items
+                best_match.confidence_score = max(
+                    float(getattr(best_match, "confidence_score", 0.0) or 0.0),
+                    confidence_score,
+                )
+                if getattr(best_match, "type", None) in (None, "", "insight") and insight_type != "insight":
+                    best_match.type = insight_type
+                if not getattr(best_match, "title", None) and cand_title:
+                    best_match.title = format_short_insight_title(
+                        cand_title,
+                        insight_message,
+                        insight.get("type"),
+                    )
+                new_action = (insight.get("action_suggestion") or "").strip() or None
+                if not getattr(best_match, "action_suggestion", None) and new_action:
+                    best_match.action_suggestion = new_action
+                new_innovation = (insight.get("innovation_potential") or "").strip() or None
+                if not getattr(best_match, "innovation_potential", None) and new_innovation:
+                    best_match.innovation_potential = new_innovation
+
+                consolidated_count += 1
+                logger.info(
+                    "Insight consolidado en insight existente (id=%s, repeticiones=%d, motivo=%s, score=%.2f): '%s'",
+                    getattr(best_match, "id", None),
+                    new_count,
+                    best_reason,
+                    best_score,
+                    cand_title or insight_message[:60],
+                )
                 continue
 
-            normalized_key = _normalize_insight_key(insight_message)
-            
-            # Contar repeticiones basadas en recent_insights
-            similar_count = 1  # Incluye el actual que vamos a guardar
-            matched_original_insight = None
-            
-            for item in recent_insights:
-                item_normalized = _normalize_insight_key(item.insight_message)
-                if item_normalized == normalized_key:
-                    similar_count += 1
-                    if not matched_original_insight:
-                        matched_original_insight = item
-                elif (item.title and insight.get("title") and 
-                      difflib.SequenceMatcher(None, item.title.strip().lower(), insight.get("title").strip().lower()).ratio() > 0.82):
-                    similar_count += 1
-                    if not matched_original_insight:
-                        matched_original_insight = item
-                elif difflib.SequenceMatcher(None, item_normalized, normalized_key).ratio() > 0.85:
-                    similar_count += 1
-                    if not matched_original_insight:
-                        matched_original_insight = item
+            # Insight genuinamente nuevo: adjuntar acciones sugeridas y persistir
+            all_related_items = related_items + suggested_actions
 
-            confidence_raw = insight.get("confidence_score", 0.65)
-            try:
-                confidence_score = max(0.0, min(1.0, float(confidence_raw)))
-            except (TypeError, ValueError):
-                confidence_score = 0.65
-
-            related_items = insight.get("related_items")
-            if not isinstance(related_items, list):
-                related_items = []
-
-            # Si es repetido, guardamos metadatos de la repetición
-            if similar_count > 1:
-                logger.info(f"Insight repetido detectado (frecuencia actual: {similar_count}): '{insight.get('title')}'")
-                related_items.append({
-                    "kind": "repetition_tracker",
-                    "is_repeated": True,
-                    "repetition_count": similar_count,
-                    "parent_insight_id": str(matched_original_insight.id) if (matched_original_insight and getattr(matched_original_insight, 'id', None)) else None
-                })
-            # Procesar acciones sugeridas (suggested_actions) para almacenarlas como sugerencias en los metadatos
-            suggested_actions = insight.get("suggested_actions")
-            if isinstance(suggested_actions, list):
-                for sa in suggested_actions:
-                    if isinstance(sa, dict):
-                        related_items.append({
-                            "kind": sa.get("kind") or "suggested_action",
-                            "title": sa.get("title"),
-                            "description": sa.get("description"),
-                            "start_date": sa.get("start_date"),
-                            "end_date": sa.get("end_date"),
-                            "duration_minutes": sa.get("duration_minutes"),
-                            "workspace_name": sa.get("workspace_name", "Global"),
-                        })
-
-            # Forzar type='insight' para máxima compatibilidad frontend/backend
+            # Conservar el tipo semántico original; el frontend lo mapea a etiquetas legibles.
+            short_title = format_short_insight_title(
+                cand_title,
+                insight_message,
+                insight.get("type"),
+            )
             record = ProactiveInsight(
                 account_id=account_uuid,
                 workspace_id=uuid.UUID(workspace_id) if workspace_id else None,
-                type="insight",
-                title=(insight.get("title") or "").strip() or None,
+                type=insight_type,
+                title=short_title,
                 insight_message=insight_message,
                 confidence_score=confidence_score,
                 action_suggestion=(insight.get("action_suggestion") or "").strip() or None,
                 innovation_potential=(insight.get("innovation_potential") or "").strip() or None,
-                related_items=related_items,
+                related_items=all_related_items,
+                status="pending",
             )
             db.add(record)
-            known_keys.add(normalized_key)
+            active_pool.append((record, cand_embedding))
 
             created_payloads.append({
                 "type": record.type,
@@ -611,8 +1065,15 @@ async def _save_autonomous_heartbeat_insights(
                 "related_items": record.related_items,
             })
 
-        if created_payloads:
+        if created_payloads or consolidated_count > 0:
             await db.commit()
+
+    if dedup_stats is not None:
+        dedup_stats.update({
+            "created": len(created_payloads),
+            "consolidated": consolidated_count,
+            "suppressed": suppressed_count,
+        })
 
     return created_payloads
 
@@ -1018,7 +1479,7 @@ Al redactar tus insights, prioriza en este orden:
 
 ### 6. GUARDARRAÍLES Y EVITACIÓN DE RUIDO
 - **Cero obviedades:** No generes insights como "Tienes una reunión mañana" o "Escribiste una nota sobre X". Cada insight debe aportar una lectura cualitativa ("por qué importa esto ahora" o "qué patrón revela").
-- **Evita duplicados:** Compara tus hallazgos con los `recent_insights` provistos. Si un insight ya fue reportado recientemente con el mismo enfoque, no lo repitas a menos que haya evolucionado significativamente o se haya convertido en un problema crítico.
+- **Evita duplicados y repeticiones entre ciclos (CRÍTICO):** Revisa cuidadosamente `recent_insights` (título, mensaje, estado `pending`/`accepted`/`rejected` y `related_references`). Si un compromiso, tarea, evento o patrón ya fue cubierto en `recent_insights`, **NO** generes otro insight reformulando lo mismo (ni siquiera con otro título o ángulo menor). Solo genera un insight nuevo si existe un hallazgo genuinamente nuevo, un cambio material de estado o una conexión inter-contextual distinta. Si todos los hallazgos relevantes ya están cubiertos en `recent_insights`, devuelve `{{"insights": []}}`.
 - **Cantidad máxima:** Genera un máximo de {max_insights} insights (solo los de mayor calidad y relevancia).
 - **Cita y Vínculo Preciso (`related_items`):** Cada elemento relacionado debe mapear a objetos reales en el contexto. Especifica su tipo (`kind`) y su identificador o título exacto (`reference`), explicando brevemente la razón de su vínculo.
 - **Prohibición de Creación Directa y Sugerencia de Acciones (OBLIGATORIO):** NO crees directamente objetos en la base de datos de tareas ni eventos en la agenda. Tu objetivo es mantener la agenda del usuario limpia y libre de ruido. Si a partir de tu análisis detectas compromisos, tareas pendientes o reuniones a programar, DEBES proponerlas únicamente como sugerencias dentro del campo `suggested_actions` en cada insight (o en `action_suggestion`).
@@ -1032,7 +1493,7 @@ Tu respuesta debe ser un objeto JSON válido y estructurado exactamente así. No
   "insights": [
     {{
       "type": "opportunity|innovation|synthesis|follow_up|deadline|alert|insight",
-      "title": "Título descriptivo, corto y potente (máx 10 palabras)",
+      "title": "Título muy breve y representativo de 1 a 2 palabras máximo (ej: 'Bloqueo técnico', 'Investigación IA', 'Rutina diaria'). No incluyas la palabra 'Insight'",
       "insight_message": "Explicación profunda de 1 a 2 párrafos. Explica qué pasa, por qué es relevante estratégicamente y qué patrón cognitivo revela.",
       "confidence_score": 0.85,
       "action_suggestion": "Propuesta de acción concreta, realista y accionable para resolver o aprovechar este insight.",
@@ -1113,13 +1574,24 @@ Tu respuesta debe ser un objeto JSON válido y estructurado exactamente así. No
             "suggested_actions": suggested_actions,
         })
 
-    created_insights = await _save_autonomous_heartbeat_insights(account_id, normalized_insights, workspace_id)
+    dedup_stats: Dict[str, int] = {"created": 0, "consolidated": 0, "suppressed": 0}
+    created_insights = await _save_autonomous_heartbeat_insights(
+        account_id,
+        normalized_insights,
+        workspace_id,
+        dedup_stats=dedup_stats,
+    )
+    consolidated_count = dedup_stats.get("consolidated", 0)
+    suppressed_count = dedup_stats.get("suppressed", 0)
 
-    if created_insights:
+    if created_insights or consolidated_count or suppressed_count:
         titles = [i.get('title') or i.get('insight_message', '')[:60] for i in created_insights]
         logger.info(
-            f"Heartbeat autónomo: {len(created_insights)} insight(s) guardados: "
-            + " | ".join(titles)
+            "Heartbeat autónomo: %d nuevo(s), %d consolidado(s), %d suprimido(s)%s",
+            len(created_insights),
+            consolidated_count,
+            suppressed_count,
+            (": " + " | ".join(titles)) if titles else "",
         )
 
     if created_insights and notify:
@@ -1134,6 +1606,13 @@ Tu respuesta debe ser un objeto JSON válido y estructurado exactamente así. No
             logger.warning(f"Error al enviar notificación de insights proactivos vía WebSocket: {ws_err}")
 
     if thread_created:
+        dedup_note_parts = []
+        if consolidated_count:
+            dedup_note_parts.append(f"**{consolidated_count}** consolidado(s) en insights pendientes existentes")
+        if suppressed_count:
+            dedup_note_parts.append(f"**{suppressed_count}** suprimido(s) por duplicado")
+        dedup_note = f" ({', '.join(dedup_note_parts)})." if dedup_note_parts else "."
+
         if created_insights:
             insights_summary = "\n".join([
                 f"- **{i.get('title') or 'Sin título'}** ({i.get('type')}):\n  {i.get('insight_message')}\n  *Sugerencia:* {i.get('action_suggestion')}"
@@ -1141,15 +1620,16 @@ Tu respuesta debe ser un objeto JSON válido y estructurado exactamente así. No
             ])
             await _log_to_heartbeat_thread(
                 thread_id,
-                f"🧠 **[Fase 3: Análisis Cualitativo de Contexto]**\nAnálisis completado. Se generaron y guardaron **{len(created_insights)}** insight(s) nuevos:\n\n{insights_summary}"
+                f"🧠 **[Fase 3: Análisis Cualitativo de Contexto]**\nAnálisis completado. Se generaron y guardaron **{len(created_insights)}** insight(s) nuevos{dedup_note}\n\n{insights_summary}"
             )
         else:
             await _log_to_heartbeat_thread(
                 thread_id,
-                "🧠 **[Fase 3: Análisis Cualitativo de Contexto]**\nAnálisis completado. No se detectaron patrones ni oportunidades lo suficientemente sólidos para reportar o todos eran duplicados de insights recientes."
+                f"🧠 **[Fase 3: Análisis Cualitativo de Contexto]**\nAnálisis completado. No se crearon insights nuevos{dedup_note}"
             )
 
     return (
         f"Heartbeat autónomo completado para {account_id}: "
-        f"{len(created_insights)} insight(s) nuevos guardados"
+        f"{len(created_insights)} insight(s) nuevos guardados, "
+        f"{consolidated_count} consolidado(s), {suppressed_count} suprimido(s)"
     )

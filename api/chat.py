@@ -597,7 +597,10 @@ async def get_messages_for_thread(
 
                 # Extraer sources si existen en additional_kwargs
                 message_sources = msg.additional_kwargs.get("sources", [])
-                message_model_name = msg.additional_kwargs.get("model_name")
+                message_model_name = (
+                    msg.additional_kwargs.get("model_name")
+                    or msg.additional_kwargs.get("agent_engine_model")
+                )
                 message_content_parts = msg.additional_kwargs.get("content_parts")
                 message_pty_session = msg.additional_kwargs.get("pty_session")
 
@@ -2125,13 +2128,16 @@ async def create_and_run_agent_streaming(
         )  # El cliente de Telegram se conecta como 'chat'
 
         # Enviar mensaje de inicio de stream
+        stream_start_payload: Dict[str, Any] = {
+            "type": "stream_start",
+            "thread_id": thread_id,
+            "taskId": task_id,
+        }
+        if engine_model:
+            stream_start_payload["model_name"] = engine_model
         await send_personal_message(
             target_account_id,
-            {
-                "type": "stream_start",
-                "thread_id": thread_id,
-                "taskId": task_id,
-            },
+            stream_start_payload,
             connection_type=conn_type,
         )
 
@@ -2510,6 +2516,14 @@ async def create_and_run_agent_streaming(
         if root_pty_session:
             additional_kwargs["pty_session"] = root_pty_session
 
+        resolved_model_name = (
+            additional_kwargs.get("model_name")
+            or additional_kwargs.get("agent_engine_model")
+            or engine_model
+        )
+        if resolved_model_name:
+            additional_kwargs["model_name"] = resolved_model_name
+
         final_sources = (
             final_ai_message.additional_kwargs.get("sources")
             or final_node_output.get("sources")
@@ -2602,7 +2616,12 @@ async def create_and_run_agent_streaming(
 
         # --- Lógica de Extracción de Fuentes Finales ---
         final_reasoning = final_ai_message.additional_kwargs.get("reasoning", "")
-        final_model_name = final_ai_message.additional_kwargs.get("model_name")
+        final_model_name = (
+            additional_kwargs.get("model_name")
+            or final_ai_message.additional_kwargs.get("model_name")
+            or final_ai_message.additional_kwargs.get("agent_engine_model")
+            or engine_model
+        )
 
         logger.info(
             f"DEBUG (create_and_run_agent_streaming): Fuentes finales extraídas del AIMessage: {len(final_sources)} fuentes"

@@ -1548,7 +1548,7 @@ export const BoardroomCall: React.FC<BoardroomCallProps> = ({
                             </div>
                           );
                         })()
-                      ) : Array.isArray(t.sources) && t.sources.length > 0 ? (
+                      ) : Array.isArray(t.sources) && t.sources.length > 0 || /\[\d+(?:\s*,\s*\d+)*\]/.test(t.content || '') ? (
                         <KogniBoardCitedContent content={t.content} sources={t.sources} className="text-xs" />
                       ) : (
                         <ChatMarkdown content={t.content} />

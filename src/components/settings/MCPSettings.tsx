@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/sheet';
 import { toast } from 'sonner';
 import apiClient from '@/lib/api';
-import { Plus, Trash2, Plug, Unplug, Server, AlertCircle, Puzzle, RefreshCw, Info, Terminal, Globe, FileJson, MonitorDown, Download, ShieldAlert } from 'lucide-react';
+import { Plus, Trash2, Plug, Unplug, Server, AlertCircle, Puzzle, RefreshCw, Info, Terminal, Globe, FileJson, MonitorDown, ShieldAlert, ArrowRight, Sparkles, ExternalLink } from 'lucide-react';
 
 interface MCPServer {
   id: string;
@@ -39,79 +39,110 @@ interface MCPServer {
 
 
 /**
- * Sección "Agente local en tu computadora" para la pestaña Servidores MCP.
+ * Sección informativa superior para la pestaña Servidores MCP.
  *
- * Honestidad de producto: hoy KognitoSync (Windows/Linux) es el cliente
- * local oficial de escritorio/sincronización y NO es un puente MCP stdio.
- * Un MCP stdio (mouse, terminal, navegador) se ejecuta donde vive el
- * backend; en la beta eso es el servidor, no la PC del usuario. Por eso
- * esta sección enlaza las descargas reales existentes y deja explícito
- * que el puente MCP local (WebSocket autenticado + allowlist) es el
- * siguiente paso de ingeniería, sin prometer ejecución local que aún
- * no existe. No inventar URLs: solo /KognitoSync-Setup.exe y
- * /kognito-sync-linux.zip, ya servidos desde public/ y enlazados en
- * Configuración > Sincronizador.
+ * Unifica las descargas en Configuración > Sincronización (sin botones de
+ * descarga duplicados aquí) y reutiliza dos tarjetas didácticas:
+ * 1) Qué es un servidor MCP y de dónde obtenerlos (lenguaje simple).
+ * 2) Cómo funciona el puente local integrado en Kognito Sync para acciones
+ *    en la PC del usuario, con acceso directo a la pestaña Sincronización.
  */
-export const LocalAgentMcpSection = () => (
+export const LocalAgentMcpSection = ({
+  onOpenSyncTab,
+  onOpenGuide,
+}: {
+  onOpenSyncTab?: () => void;
+  onOpenGuide?: () => void;
+}) => (
   <Card className="border-primary/30 bg-primary/5">
     <CardHeader>
       <CardTitle className="flex items-center gap-2 text-base">
         <MonitorDown className="h-5 w-5 text-primary" />
-        Agente local en tu computadora (para MCP que actúan sobre tu PC)
+        Cómo funcionan los Servidores MCP y el Puente Local
       </CardTitle>
       <CardDescription>
-        Si un servidor MCP debe controlar tu mouse, teclado, ventanas, terminal o navegador,
-        necesita ejecutarse en <strong>tu</strong> computadora, no en el servidor de Kognito.
-        Instala el cliente local oficial y déjalo conectado con tu cuenta.
+        Conecta aplicaciones externas o herramientas de tu propia computadora para ampliar lo que Kognito AI puede hacer por ti.
       </CardDescription>
     </CardHeader>
     <CardContent className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="flex flex-col justify-between gap-3 rounded-xl border bg-card p-4">
-          <div className="space-y-1">
-            <h4 className="font-bold text-sm">Windows x64 — Instalador (.exe)</h4>
-            <p className="text-xs text-muted-foreground">
-              Asistente guiado con acceso directo y arranque automático opcional.
-              Ábrelo, inicia sesión con tu cuenta de Kognito y deja el agente corriendo en segundo plano.
+          <div className="space-y-2">
+            <h4 className="font-bold text-sm flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-primary shrink-0" />
+              ¿Qué es un servidor MCP y dónde conseguirlos?
+            </h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Un servidor MCP es como un <strong className="text-foreground">complemento o enchufe</strong> que le da
+              nuevas habilidades a tu asistente —por ejemplo consultar Notion, GitHub, tu calendario,
+              WordPress o bases de datos— sin tener que programar nada.
+            </p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Puedes obtenerlos desde servicios que ya ofrecen una <strong className="text-foreground">URL MCP lista para pegar</strong> (no
+              requieren instalar nada) o buscar integraciones gratuitas en el catálogo abierto de la comunidad MCP.
             </p>
           </div>
-          <Button asChild className="w-full font-bold">
-            <a href="/KognitoSync-Setup.exe" download="KognitoSync-Setup.exe">
-              <Download className="h-4 w-4 mr-2" /> Descargar para Windows (.exe)
-            </a>
-          </Button>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {onOpenGuide && (
+              <Button type="button" variant="outline" size="sm" className="flex-1 font-semibold" onClick={onOpenGuide}>
+                <Info className="h-3.5 w-3.5 mr-1.5" /> Ver guía rápida
+              </Button>
+            )}
+            <Button asChild variant="secondary" size="sm" className="flex-1 font-semibold">
+              <a
+                href="https://github.com/modelcontextprotocol/servers"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Catálogo MCP <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
+              </a>
+            </Button>
+          </div>
         </div>
+
         <div className="flex flex-col justify-between gap-3 rounded-xl border bg-card p-4">
-          <div className="space-y-1">
-            <h4 className="font-bold text-sm">Linux x64 — Paquete (.zip)</h4>
-            <p className="text-xs text-muted-foreground">
-              Descomprime y ejecuta <code className="bg-muted px-1 py-0.5 rounded">bash install_client.sh</code>,
-              luego inicia “Kognito Sync” desde tu lanzador de aplicaciones e inicia sesión.
+          <div className="space-y-2">
+            <h4 className="font-bold text-sm flex items-center gap-2">
+              <MonitorDown className="h-4 w-4 text-primary shrink-0" />
+              Puente local para usar tu computadora (Kognito Sync)
+            </h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Si un servidor MCP necesita actuar sobre <strong className="text-foreground">tu computadora</strong> (controlar
+              el navegador, abrir programas, usar la terminal, el mouse o archivos locales), necesita
+              el <strong className="text-foreground">puente MCP local</strong>.
+            </p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Este puente ya viene incluido dentro de <strong className="text-foreground">Kognito Sync</strong>, nuestra
+              app oficial de escritorio. Descárgala desde la sección <strong className="text-foreground">Sincronización</strong>,
+              inicia sesión y deja activado el puente MCP.
             </p>
           </div>
-          <Button asChild variant="outline" className="w-full font-bold">
-            <a href="/kognito-sync-linux.zip" download="kognito-sync-linux.zip">
-              <Download className="h-4 w-4 mr-2" /> Descargar para Linux (.zip)
-            </a>
+          <Button
+            type="button"
+            className="w-full font-bold"
+            onClick={() => onOpenSyncTab?.()}
+            disabled={!onOpenSyncTab}
+          >
+            Ir a Sincronización para descargar <ArrowRight className="h-4 w-4 ml-2" />
           </Button>
         </div>
       </div>
-      <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-muted-foreground">
-        <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" />
+
+      <div className="flex items-start gap-2 rounded-lg border border-primary/25 bg-background/60 p-3 text-xs text-muted-foreground">
+        <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0 text-primary" />
         <p>
-          <strong className="text-foreground">Estado actual, sin letra chica:</strong> el cliente local
-          oficial (Kognito Sync) cubre escritorio y sincronización. El puente que delega un MCP
-          stdio desde el servidor hacia tu PC (mouse/terminal/navegador) está en ingeniería y debe
-          quedar bloqueado en la beta hasta tener allowlist de comandos y conexión autenticada:
-          un MCP stdio nunca debe ejecutarse en el servidor con los permisos del backend.
-          Los MCP remotos por URL (SSE / Streamable HTTP) sí funcionan hoy sin instalar nada.
+          <strong className="text-foreground">Seguridad sin letra chica:</strong> los servidores MCP remotos por URL
+          (SSE / Streamable HTTP) funcionan directo desde aquí sin instalar nada. Los servidores{' '}
+          <code className="bg-muted px-1 py-0.5 rounded">stdio</code> nunca se ejecutan en el servidor de Kognito AI:
+          corren únicamente en tu PC a través del puente autenticado de Kognito Sync y solo para los comandos que
+          autorices en tu archivo local <code className="bg-muted px-1 py-0.5 rounded">mcp-allowlist.json</code>.
         </p>
       </div>
     </CardContent>
   </Card>
 );
 
-export const MCPSettings = () => {
+export const MCPSettings = ({ onOpenSyncTab }: { onOpenSyncTab?: () => void } = {}) => {
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [loading, setLoading] = useState(true);
   const [isInfoSheetOpen, setIsInfoSheetOpen] = useState(false);
@@ -439,7 +470,10 @@ export const MCPSettings = () => {
 
   return (
     <div className="space-y-6">
-      <LocalAgentMcpSection />
+      <LocalAgentMcpSection
+        onOpenSyncTab={onOpenSyncTab}
+        onOpenGuide={() => setIsInfoSheetOpen(true)}
+      />
       <Card>
         <CardHeader>
           <div className="flex justify-between items-center">

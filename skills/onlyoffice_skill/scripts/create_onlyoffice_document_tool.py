@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool
 from core.database import SessionLocal, Document
 from core.onlyoffice_storage import build_onlyoffice_relative_path, ensure_onlyoffice_account_dir, get_onlyoffice_docs_root
+from skills.onlyoffice_skill.scripts.folder_utils import resolve_or_create_folder_path, split_path_and_name
 from skills.onlyoffice_skill.design.template_registry import (
     create_from_template,
     get_template_info,
@@ -48,7 +49,7 @@ os.makedirs(DOCUMENTS_ROOT, exist_ok=True)
 
 
 class CreateOnlyOfficeInput(BaseModel):
-    name: str = Field(..., description="Nombre del archivo (con o sin extensión).")
+    name: str = Field(..., description="Nombre del archivo (con o sin extensión). También puede incluir una ruta, ej: 'Reportes/2026/informe.docx'.")
     doc_type: Optional[str] = Field(
         None, 
         description="Tipo de documento a crear: 'word' (.docx), 'excel' (.xlsx), 'powerpoint' (.pptx) o 'text' (.txt). Si se pasa 'template', se deduce automáticamente."
@@ -75,7 +76,15 @@ class CreateOnlyOfficeInput(BaseModel):
         description="Subtítulo o descripción secundaria para la portada o presentación."
     )
     workspace_id: Optional[str] = Field(None, description="ID del workspace (opcional).")
-    folder_id: Optional[str] = Field(None, description="ID de la carpeta (opcional).")
+    folder_id: Optional[str] = Field(None, description="ID de la carpeta destino (opcional). Si también se pasa folder_path, se usa como carpeta base.")
+    folder_path: Optional[str] = Field(
+        None,
+        description=(
+            "Ruta de carpetas donde guardar el documento, ej: 'Proyectos/2026/Reportes'. "
+            "Las carpetas que no existan se crean automáticamente. "
+            "Se puede combinar con folder_id (actúa como base) y también se extrae automáticamente si 'name' incluye una ruta."
+        ),
+    )
 
 
 class CreateOnlyOfficeDocumentTool(BaseTool):
@@ -105,6 +114,7 @@ class CreateOnlyOfficeDocumentTool(BaseTool):
         subtitle: Optional[str] = None,
         workspace_id: Optional[str] = None, 
         folder_id: Optional[str] = None, 
+        folder_path: Optional[str] = None,
         **kwargs: Any
     ) -> str:
         try:
@@ -142,6 +152,14 @@ class CreateOnlyOfficeDocumentTool(BaseTool):
                 extension = 'txt'
             else:
                 return f"❌ Tipo de documento '{doc_type}' no soportado. Usa: 'word', 'excel', 'powerpoint' o 'text'."
+
+            # Permitir que el nombre incluya una ruta (ej: "Reportes/2026/informe.docx")
+            # Alias comunes que el agente podría usar
+            if not folder_path:
+                folder_path = kwargs.get("path") or kwargs.get("directory") or kwargs.get("save_path") or kwargs.get("dest_path")
+            embedded_path, clean_name = split_path_and_name(name)
+            effective_folder_path = folder_path or embedded_path or None
+            name = clean_name or name
 
             # Asegurar nombre con extensión
             if not name.lower().endswith(f".{extension}"):
@@ -184,12 +202,34 @@ class CreateOnlyOfficeDocumentTool(BaseTool):
                 logger.error(f"Error al crear archivo físico OnlyOffice: {e}")
                 return f"❌ Error al crear el archivo físico en el servidor: {str(e)}"
 
-            # Registrar en DB
+            # Registrar en DB (y resolver/crear carpetas si se pidió una ruta)
             async with SessionLocal() as db:
+                ws_uuid = uuid.UUID(workspace_id) if workspace_id and workspace_id != "null" else None
+                base_folder_uuid = uuid.UUID(folder_id) if folder_id and folder_id != "null" else None
+
+                resolved_folder_id = base_folder_uuid
+                resolved_folder_path = None
+                if effective_folder_path:
+                    resolved_folder_id = await resolve_or_create_folder_path(
+                        db,
+                        account_id=acc_id,
+                        folder_path=effective_folder_path,
+                        workspace_id=ws_uuid,
+                        parent_id=base_folder_uuid,
+                    )
+                    resolved_folder_path = effective_folder_path
+
+                # Si heredamos workspace desde la carpeta destino, mantener coherencia
+                if resolved_folder_id and not ws_uuid:
+                    from core.database import DocumentFolder
+                    dest_folder = await db.get(DocumentFolder, resolved_folder_id)
+                    if dest_folder and dest_folder.workspace_id:
+                        ws_uuid = dest_folder.workspace_id
+
                 new_doc = Document(
                     account_id=acc_id,
-                    workspace_id=uuid.UUID(workspace_id) if workspace_id and workspace_id != "null" else None,
-                    folder_id=uuid.UUID(folder_id) if folder_id and folder_id != "null" else None,
+                    workspace_id=ws_uuid,
+                    folder_id=resolved_folder_id,
                     filename=full_filename,
                     extension=extension,
                     file_path=build_onlyoffice_relative_path(self.account_id, unique_filename)
@@ -199,9 +239,11 @@ class CreateOnlyOfficeDocumentTool(BaseTool):
                 await db.refresh(new_doc)
                 
                 tpl_msg = f" a partir de la plantilla '{template}' (Tema: {theme or DEFAULT_THEME})" if template else ""
+                location_msg = f"\nRuta: {resolved_folder_path}" if resolved_folder_path else ""
                 return (
-                    f"✅ Documento '{full_filename}' creado con éxito{tpl_msg}.\n"
+                    f"✅ Documento '{full_filename}' creado con éxito{tpl_msg}.{location_msg}\n"
                     f"ID: {new_doc.id}\n"
+                    f"Carpeta ID: {resolved_folder_id}\n"
                     "Ahora puedes abrirlo en el editor de OnlyOffice o usar 'edit_onlyoffice_document' para ampliarlo."
                 )
 

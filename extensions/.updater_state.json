@@ -1,0 +1,179 @@
+{
+  "extensions": {
+    "fediverso": {
+      "name": "Fediverso",
+      "source_mode": "local_extension",
+      "source_path": "/home/gato/Proyectos/KognitoAI/extensions/fediverso",
+      "files": {
+        "backend/__init__.py": "84f434f33840894030c207d12dda7721d25062b78c59af9f30630f5ef885d47d",
+        "backend/clients/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "backend/config.py": "1b7bb52e0cfa29fe70b099ae67991d6fef256e7585b68c04d741f40b61cd747b",
+        "backend/models.py": "42a618f2cbf3649038a8f2c9d221e0c28704b565d098730aa81a81f650119904",
+        "backend/router.py": "4ed0a7fda00d224631f9497d0bbaec425bb4a56f32f421dd717928dec6350894",
+        "backend/schemas.py": "988f81042f78f232f59f2d819b0b753f6ff1b744aad8f80262ae1ead46cb29dd",
+        "frontend/FediversePanel.tsx": "d070f4510a4f67f695ce735084f129c6a02e41d5e1a88154a7cd6200ba008172",
+        "install.py": "9e74e002c78592da4cddd9157bf6d60b2971b3806fb7fcfd20f4af66ca3b5c74",
+        "install.sh": "12840f9f3533f181efdccaf1c4827821986d76bc6ad41c69b4f8be16c1eb62e3"
+      },
+      "last_synced_at": "2026-12-20T14:49:48.788720+00:00"
+    },
+    "gallery_selection_panel": {
+      "name": "KogniPhotos",
+      "source_mode": "local_extension",
+      "source_path": "/home/gato/Proyectos/KognitoAI/extensions/gallery_selection_panel",
+      "files": {
+        "backend/__init__.py": "9f1a8c135281e797540d7b1f497759eae5b7ceb3636d2d83f597b883c3b405fd",
+        "backend/models.py": "c8ccbb78064966732f62026a982e9b36d86d24a84dbdc0920edbbd1a3adbc3d8",
+        "backend/router.py": "86bdc42c557c9e453fa9b81b9a05a0664107e2aa7f53c55fd34951a98d94a035",
+        "backend/schemas.py": "0eb3ab16f7c3f4baf62a766b8ef3214fd1d078c004852a3147d786d7bd95f321",
+        "frontend/ExtensionShareModal.tsx": "3386e49b0c6c0ee4508c20cbd16dc898023cf484aefb268fb7bcde2371ec658e",
+        "frontend/KogniPhotosGalleryView.tsx": "9126071243f5aad67342d8f2a2d94a3a1b1bbf0a6f967238b4339d341a4f62d5",
+        "frontend/ReceivedSelectionsView.tsx": "e42ec222b84dc22407ec9d48d10c786829e1ebd0f92cf467c8c941016e940631",
+        "frontend/SelectionPublicPage.tsx": "789d459ad99a87054cf9eb9b1da9e72e6dc27935d5db09c15bbbc25e4587d121",
+        "install.py": "0c2b879ff17e27786535a88fef973c4a41b2bf86e4010c1f1c63fc3b29a30317",
+        "install.sh": "550420f9505caea394ed6c78fc71f607a487d5d28005276000347e6d792b7ffd"
+      },
+      "last_synced_at": "2026-12-20T14:49:48.789556+00:00"
+    },
+    "jitsi_meet": {
+      "name": "Jitsi Meet",
+      "source_mode": "local_extension",
+      "source_path": "/home/gato/Proyectos/KognitoAI/extensions/jitsi_meet",
+      "files": {
+        "backend/__init__.py": "084a554e9a6471f61370f1765d87b2df87ea0b03e1115c81faa02216688af6c0",
+        "backend/models.py": "c004392683b23bc82014be9c1f5a56f37fec6f0ec34e9225a56fcbcef48a3d1d",
+        "backend/router.py": "f0e949d3e4888c6f2eaf75ee584f33d64c537f437bd0958c7af6213ca226289c",
+        "backend/schemas.py": "c4402559de2fb8c73a92255cc8eedab56d9b73e8cfb832ec99bdaeae90dd7e6d",
+        "frontend/JitsiMeetPanel.tsx": "f1fcdef03485acd922e4235329566e905ea05c7f712dfd7302a910d78e380cfd",
+        "install.py": "287e9b7fb5dfdddb2887f61872d6cfabf0fb720968c143d3fce1eb8398e714e3",
+        "install.sh": "3b91c3946ee505f68eb7710b48e50a864199991cecdf07096487fa76cca6d8cd"
+      },
+      "last_synced_at": "2026-12-20T14:49:48.790175+00:00"
+    },
+    "kai_ethno": {
+      "name": "KAI-Ethno",
+      "source_mode": "local_extension",
+      "source_path": "/home/gato/Proyectos/KognitoAI/extensions/kai_ethno",
+      "files": {
+        "install.py": "7a77884251b403dd35adda31b29610cdcd328c8a794dc6855852ca30c5be878e",
+        "install.sh": "785f8ae8d6e3debf51f6c45d4d9e7928bcd5c5ab8d145cd5867a224d540b5027"
+      },
+      "last_synced_at": "2026-12-20T14:49:48.790314+00:00"
+    },
+    "kogniboard": {
+      "name": "KogniBoard",
+      "source_mode": "external_repo",
+      "source_path": "/home/gato/Proyectos/kognito-boardroom",
+      "files": {
+        "backend/__init__.py": "533f1485e87ba9308e342f0c08027e38522a76b2e7b2c39542cce19856264c9f",
+        "backend/actas_store.py": "b189ce7b4d89b7aa357c1b22dd82fdfaa65a5658e4e1c7aa6ff3bb7dade3eb46",
+        "backend/cloud_docs.py": "459d80054f7ef1e8aeb94cbaf1cc6af53613d159a6d5af5341de3bf9fc638b11",
+        "backend/conversations_store.py": "a9ace2b98e7332a18543be57bb66f776ef38ca00e952c136881c5229c42946c2",
+        "backend/google_meet.py": "3edfd2f9737f21f9d4020629508814a7283bd8423b769bb461833565a96c7e70",
+        "backend/heartbeat.py": "c5d945886d6432641570037bf75e32903efc37d340273e245df47eb62d6d34a2",
+        "backend/html_to_docx.py": "7db61eced32ff2749456c8b6a1a69f7c0e095cb53413aaa5ecf7aad70e843036",
+        "backend/mcp_bridge.py": "fd08a2e994d7a05f9242d9e3722534bbfa273cd4e97d82bf01f3d8733f16eb23",
+        "backend/mcp_server.py": "c8d5e65fcd1efd965d8f003214d13a603cc6168bf45f169557427bb2e8f85fe4",
+        "backend/memory_bridge.py": "4ce4efe3f58929b782db86388ccb5446b0b1c2966337c50a76d0caa005492356",
+        "backend/models.py": "3f94a58445dde8b6f9eb9161702b8eb1a6afa0887c4e56fd7bc393db096240e1",
+        "backend/orchestrator.py": "61c646e7779979c76ccd9df3f1df86ac1c4c7188056e1e0d981456f9b3c14da9",
+        "backend/permissions.py": "eecc7a03aae430a0fd21f3c2b415659381bb3cc37f5da3a3c7c0ea43d8c22a7b",
+        "backend/presets.py": "19f719e9c22499a9ecc220792ea7e1b1d5e8915eec377f8598999aaa42c9b238",
+        "backend/router.py": "7da80ec3dcfad6f9d7f4689be67822e27edf3b7798068cabcf4cf2257af8152b",
+        "backend/schemas.py": "7c8e10faa22e33135a9941f23bc14abed2483308780a8c12cfd38e8e2770acdf",
+        "backend/tts.py": "9103aead7eb9bdc477fe1d2d98ecf748ce08955fc8752be4e92924a66b539de5",
+        "backend/unified_thread.py": "040e5932c59769860a9300371bea88518c9d4bc578191703d0a3a87cca343ec5",
+        "frontend/AgentAvatarCard.tsx": "3d4ab643b6a8bddf0e6603150c40a166ac310644505ca075d2d0924523d1aa84",
+        "frontend/AgentDirectChat.tsx": "49c9c297fff76649b86bb29daee81397ffb0b7756e0859111670d89d3ebc4fea",
+        "frontend/AgentEditorModal.tsx": "09e910fc93707b1136df78d105974d83bee9c741938817f56cbbb63558420b11",
+        "frontend/AttachmentPreview.tsx": "8dcf1419cf49003376fbc9aea9632c22b20122c0eb996e5c12f438e59f25851c",
+        "frontend/BoardroomCall.tsx": "8acf016ab149783dfad90a6ad2169f8e4ddf8aaf42ba2d19e17ea76104c671f4",
+        "frontend/BoardroomHub.tsx": "d30296149423bade57254f4d06a7d9ead0d0955b1db67b7b45f03b4b6be2e584",
+        "frontend/ElevenLabsSettingsModal.tsx": "3840bab5f470cfb97b19cddcb0cc2e9f667604f37fabe4725212549c3d30534b",
+        "frontend/GoogleMeetModal.tsx": "071d8d9a9947113c8feeae00b2a9a2878d75cb5ed76d29e85c564c7bff5a4baf",
+        "frontend/HtmlBubbleRenderer.tsx": "8a70f0a747427073486d8f8eb8000d4bf627c5e6dfe29f5396705f6713fd84e4",
+        "frontend/ShareCompanyModal.tsx": "e24894c05090584ca463a7a1493d2863c9b4d8cf0335d104d7ce9148f8b0d068",
+        "frontend/SkillSlashMenu.tsx": "238c0dd94675f2864f77122f546e087a5e31447795ce5e92d676a0830f78ddd8",
+        "frontend/boardroom-theme.css": "e6d3d5bfbeb213680897876f654d50145d3a21eb04f9688a0257a378e440bde3",
+        "frontend/page.tsx": "426b49c5aa52d535f77feaefee185c0a3a34172be03ea4cb9ade766fc2eceda2",
+        "frontend/types.ts": "4ab674a31862e5bd5ba4fc738bb0db8221b51b2003a1f2108f290b6b15ca9267",
+        "install.py": "c560a021f64542fef382262212c2b2976d52d6f0b56f733788781a8ae6ab128f",
+        "install.sh": "0e22dc7be47bd55842cda7ae641efdbf307ef3a1155b0589b17d8bfe60e96451"
+      },
+      "last_synced_at": "2026-12-20T14:49:48.794127+00:00"
+    },
+    "kognito_chat": {
+      "name": "KognitoChat",
+      "source_mode": "local_extension",
+      "source_path": "/home/gato/Proyectos/KognitoAI/extensions/kognito_chat",
+      "files": {
+        "backend/__init__.py": "ff658802f334fe19d18a14c5fafb7947664d672e0100a44a975d5d7e7fc16442",
+        "backend/models.py": "f4ca5dda23daa55c095b0dd4d8284b88d1b5163a71a93b6ab9aece5a4c07773b",
+        "backend/router.py": "994a86aa2c4beeb98cf02e5d52a0257c8d7741e3d53fa9c44e1636b78c35a973",
+        "backend/schemas.py": "c0b6764fedaa8313638e3549dab376b69bf77e578c6926b3b46239d72cb84881",
+        "frontend/KognitoChatPanel.tsx": "3c0299c9725de8a99e32f5e980cf462c217c3f0cbc1639a97226a75d3658bb75",
+        "frontend/KognitoNativeVideoCall.tsx": "a8b96416f1eb1f9f222fd3b9ded24381f8292b11e6354d7e63f02891d06e1a96",
+        "frontend/join_page.tsx": "8be1d05225c8130189752d6c142d4a6c46558b871665ad3f112587d8d60b7fa9",
+        "frontend/page.tsx": "431132ed7ef5bfa70b927c996810411cc575239c580e40ef53f735c3fe4e5ab5",
+        "install.py": "a1f0c64003a8c5748105528efe207030bfd4a85c6fe841f20915b0458f769291",
+        "install.sh": "1b2e746753e2449b7c884ec0f4c7b4dfc177ffa6b13dcc3078027b4ec86b7b78"
+      },
+      "last_synced_at": "2026-12-20T14:49:48.795557+00:00"
+    }
+  },
+  "events": [
+    {
+      "id": "5a1a256f-3ba8-4a9a-aabe-6aa1ce33a7d9",
+      "extension_id": "kogniboard",
+      "extension_name": "KogniBoard",
+      "updated_at": "2026-12-17T22:12:34.417325+00:00",
+      "changed_files": [
+        "frontend/BoardroomHub.tsx"
+      ],
+      "changed_count": 1,
+      "installer_updated": false,
+      "backend_updated": false,
+      "frontend_updated": true,
+      "requires_restart": false,
+      "source_mode": "external_repo",
+      "summary": "KogniBoard actualizado automáticamente (1 archivo(s))."
+    },
+    {
+      "id": "fd69e52d-435a-49eb-b7fc-a85f8fddc09a",
+      "extension_id": "kogniboard",
+      "extension_name": "KogniBoard",
+      "updated_at": "2026-12-17T22:02:34.327362+00:00",
+      "changed_files": [
+        "backend/models.py",
+        "backend/orchestrator.py",
+        "backend/router.py",
+        "backend/schemas.py",
+        "backend/unified_thread.py",
+        "frontend/AgentAvatarCard.tsx",
+        "frontend/AgentDirectChat.tsx",
+        "frontend/AgentEditorModal.tsx",
+        "frontend/AttachmentPreview.tsx",
+        "frontend/BoardroomCall.tsx",
+        "frontend/BoardroomHub.tsx",
+        "frontend/ElevenLabsSettingsModal.tsx",
+        "frontend/GoogleMeetModal.tsx",
+        "frontend/HtmlBubbleRenderer.tsx",
+        "frontend/ShareCompanyModal.tsx",
+        "frontend/SkillSlashMenu.tsx",
+        "frontend/boardroom-theme.css",
+        "frontend/page.tsx",
+        "frontend/types.ts",
+        "install.py",
+        "install.sh"
+      ],
+      "changed_count": 21,
+      "installer_updated": true,
+      "backend_updated": true,
+      "frontend_updated": true,
+      "requires_restart": true,
+      "source_mode": "external_repo",
+      "summary": "KogniBoard actualizado automáticamente (21 archivo(s), incluye instalador)."
+    }
+  ],
+  "last_check_at": "2026-12-20T14:49:48.795576+00:00"
+}

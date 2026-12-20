@@ -16,8 +16,12 @@ import ChatInputBar from '@/components/ChatInputBar';
 import { getSelectedAgentEngine } from '@/components/AgentEngineSelector';
 import { stripMarkdown } from '@/lib/chatUtils';
 import { BackgroundTaskIndicator } from '@/components/BackgroundTaskIndicator';
-import { useWebSocketContext } from '@/contexts/WebSocketContext';
-import { WebSocketMessage } from '@/hooks/useWebSocket'; // Importar WebSocketMessage
+import {
+  useChatThreads,
+  createDefaultThreadSession,
+  Source,
+  ChatMessageType,
+} from '@/contexts/ChatThreadsContext';
 import DeepResearchVisualizer from '@/components/DeepResearchVisualizer';
 import { AnalysisDetailDialog } from '@/app/(dashboard)/analysis/analysis-detail-dialog';
 import { Analysis } from '@/lib/models';
@@ -26,83 +30,6 @@ import { SelectedContextItem } from '@/types/context';
 
 const INITIAL_RENDERED_MESSAGES = 40;
 const RENDER_BATCH_SIZE = 30;
-
-// ... (interfaces remain the same) ...
-interface ToolStatusMessage {
-  thread_id: string;
-  tool_name: string;
-  status: 'start' | 'end' | 'error';
-  timestamp: string;
-  error?: string;
-  task_id?: string;
-  message?: string;
-  result?: string;
-  sources?: Source[];
-}
-
-interface Source {
-  id: number | string;
-  title: string;
-  url: string;
-  snippet: string;
-  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github';
-  metadata?: Record<string, any>;
-}
-
-interface MessageContentPart {
-  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result';
-  content: string;
-  id?: string;
-  status?: 'start' | 'end' | 'error';
-  tool_name?: string;
-  progress?: number;
-  status_message?: string;
-  current_node?: string;
-  pty_session?: { session_id: string; command?: string };
-}
-
-const hasPendingToolCall = (parts: MessageContentPart[], toolName?: string, content?: string): boolean => {
-  if (!toolName) return false;
-
-  return parts.some((part) =>
-    part.type === 'tool_call' &&
-    part.status === 'start' &&
-    part.tool_name === toolName &&
-    (content === undefined || part.content === content)
-  );
-};
-
-const findLatestToolCallIndex = (parts: MessageContentPart[], toolName?: string): number => {
-  for (let index = parts.length - 1; index >= 0; index--) {
-    const part = parts[index];
-    if (
-      part.type === 'tool_call' &&
-      part.status === 'start' &&
-      (!toolName || part.tool_name === toolName)
-    ) {
-      return index;
-    }
-  }
-
-  return parts.map((part) => part.type).lastIndexOf('tool_call');
-};
-
-interface ChatMessageType {
-  text: string;
-  sender: 'user' | 'ai';
-  created_at: string;
-  model_name?: string;
-  images_base64?: string[];
-  document_url?: string;
-  ragContext?: SelectedContextItem[];
-  sources?: Source[];
-  chunks?: string[];
-  reasoning?: string;
-  reasoning_chunks?: string[];
-  content_parts?: MessageContentPart[];
-  tool_code?: string;
-  taskId?: string;
-}
 
 interface IndexedResponse {
   message: ChatMessageType;
@@ -330,43 +257,133 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const { user } = useAuth();
   const { settings } = useUserSettings();
   const router = useRouter();
-  const [messages, setMessages] = useState<ChatMessageType[]>([]);
-  const [newMessage, setNewMessage] = useState('');
-  const [isResponding, setIsResponding] = useState(false);
-  const [isThinking, setIsThinking] = useState(false);
+  const {
+    sessions,
+    setActiveThreadId,
+    clearActiveThreadId,
+    getThreadSession,
+    updateThreadSession,
+    setThreadMessages,
+    hydrateThreadFromDb,
+  } = useChatThreads();
+
+  // Estado local solo para la vista de "nuevo chat" (sin threadId aún)
+  const [localNewMessage, setLocalNewMessage] = useState('');
+  const [localSelectedContext, setLocalSelectedContext] = useState<SelectedContextItem[]>([]);
+  const [localIsResponding, setLocalIsResponding] = useState(false);
+
+  // Estado persistente del hilo desde ChatThreadsContext (se mantiene vivo en segundo plano)
+  const session = useMemo(
+    () => (threadId ? sessions[threadId] || createDefaultThreadSession(threadId) : null),
+    [threadId, sessions]
+  );
+
+  const messages = session ? session.messages : [];
+  const newMessage = session ? session.draftMessage : localNewMessage;
+  const isResponding = session ? session.isResponding : localIsResponding;
+  const isThinking = session ? session.isThinking : false;
+  const isKnowledgeAnalysisActive = session ? session.isKnowledgeAnalysisActive : false;
+  const isWebSearchActive = session ? session.isWebSearchActive : false;
+  const isComprehensiveAnalysisActive = session ? session.isComprehensiveAnalysisActive : false;
+  const isDeepResearchActive = session ? session.isDeepResearchActive : false;
+  const backgroundTasks = session ? session.backgroundTasks : [];
+  const hasMoreMessages = session ? session.hasMoreMessages : false;
+  const selectedContext = session ? session.selectedContext : localSelectedContext;
+  const toolName = session ? session.toolName : undefined;
+  const reactState = session ? session.reactState : undefined;
+  const currentTaskId = session ? session.currentTaskId : null;
+  const researchProgress = session ? session.researchProgress : 0;
+  const researchStatus = session ? session.researchStatus : 'Iniciando investigación...';
+  const threadTitle = session ? session.threadTitle : '';
+  const researchCompletedEvent = session ? session.researchCompletedEvent : false;
+  const ptyScrollNonce = session ? session.ptyScrollNonce : 0;
+
+  // Setters compatibles con el store global por hilo
+  const setMessages = useCallback(
+    (updater: ChatMessageType[] | ((prev: ChatMessageType[]) => ChatMessageType[])) => {
+      if (!threadId) return;
+      setThreadMessages(threadId, updater);
+    },
+    [threadId, setThreadMessages]
+  );
+
+  const setNewMessage = useCallback(
+    (updater: string | ((prev: string) => string)) => {
+      if (!threadId) {
+        setLocalNewMessage(updater);
+        return;
+      }
+      updateThreadSession(threadId, (prev) => ({
+        ...prev,
+        draftMessage: typeof updater === 'function' ? updater(prev.draftMessage) : updater,
+      }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  const setSelectedContext = useCallback(
+    (updater: SelectedContextItem[] | ((prev: SelectedContextItem[]) => SelectedContextItem[])) => {
+      if (!threadId) {
+        setLocalSelectedContext(updater);
+        return;
+      }
+      updateThreadSession(threadId, (prev) => ({
+        ...prev,
+        selectedContext: typeof updater === 'function' ? updater(prev.selectedContext) : updater,
+      }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  const setResearchCompletedEvent = useCallback(
+    (val: boolean) => {
+      if (!threadId) return;
+      updateThreadSession(threadId, (prev) => ({ ...prev, researchCompletedEvent: val }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  const setIsDeepResearchActive = useCallback(
+    (val: boolean) => {
+      if (!threadId) return;
+      updateThreadSession(threadId, (prev) => ({ ...prev, isDeepResearchActive: val }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  // Estado puramente de UI local de la instancia montada
   const [isRecording, setIsRecording] = useState(false);
-  const [isKnowledgeAnalysisActive, setIsKnowledgeAnalysisActive] = useState(false);
-  const [isWebSearchActive, setIsWebSearchActive] = useState(false);
-  const [isComprehensiveAnalysisActive, setIsComprehensiveAnalysisActive] = useState(false);
-  const [isDeepResearchActive, setIsDeepResearchActive] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isUploadingImages, setIsUploadingImages] = useState(false);
   const [uploadedImages, setUploadedImages] = useState<{ preview: string; base64: string }[]>([]);
-  const [backgroundTasks, setBackgroundTasks] = useState<{ taskId: string; type: string }[]>([]);
   const [isProcessingAudio, setIsProcessingAudio] = useState(false);
-  const [isVectorizingFile, setIsVectorizingFile] = useState(false); // Added isVectorizingFile
-  const [isLoading, setIsLoading] = useState(true);
-  const [hasMoreMessages, setHasMoreMessages] = useState(true);
+  const [isVectorizingFile, setIsVectorizingFile] = useState(false);
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    if (!threadId) return false;
+    const existing = getThreadSession(threadId);
+    return !existing?.hasLoadedFromDb && (existing?.messages.length ?? 0) === 0;
+  });
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [selectedContext, setSelectedContext] = useState<SelectedContextItem[]>([]);
-  const [toolName, setToolName] = useState<string | undefined>(undefined);
-  const [reactState, setReactState] = useState<string | undefined>(undefined);
-  const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null); // Para almacenar el stream del micrófono
   const currentAudioRef = useRef<HTMLAudioElement | null>(null); // Para almacenar la instancia del objeto Audio
   const [playingMessageIndex, setPlayingMessageIndex] = useState<number | null>(null);
   const [isAudioLoading, setIsAudioLoading] = useState(false);
   const [isAudioPaused, setIsAudioPaused] = useState(false);
-  const [researchProgress, setResearchProgress] = useState(0);
-  const [researchStatus, setResearchStatus] = useState('Iniciando investigación...');
   const [selectedAnalysis, setSelectedAnalysis] = useState<Analysis | null>(null);
   const [showScrollBottomButton, setShowScrollBottomButton] = useState(false);
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
-  const [threadTitle, setThreadTitle] = useState<string>('');
   const [renderedMessageCount, setRenderedMessageCount] = useState(INITIAL_RENDERED_MESSAGES);
   const [activeRetryResponseMap, setActiveRetryResponseMap] = useState<Record<string, number>>({});
-  const [researchCompletedEvent, setResearchCompletedEvent] = useState(false);
+
+  // Registrar el hilo activo para controlar notificaciones de fondo y limpiar indicador de no leído
+  useEffect(() => {
+    if (!threadId) return;
+    setActiveThreadId(threadId);
+    return () => {
+      clearActiveThreadId(threadId);
+    };
+  }, [threadId, setActiveThreadId, clearActiveThreadId]);
 
   const serializeSelectedContext = useCallback(
     (items: SelectedContextItem[]) => items.map((item) => ({
@@ -393,8 +410,6 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const currentTaskIdRef = useRef<string | null>(null);
-  useEffect(() => { currentTaskIdRef.current = currentTaskId; }, [currentTaskId]);
 
   const handleScroll = useCallback(() => {
     const container = scrollAreaRef.current;
@@ -447,521 +462,13 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
     handleScroll();
   }, [messages.length, renderedMessageCount, handleScroll]);
 
-  const { registerMessageHandler } = useWebSocketContext();
-
+  // Terminal en tiempo real: anclar la vista al fondo cuando se despliega una sesión PTY
   useEffect(() => {
-    const handleMessage = (message: WebSocketMessage) => {
-      if (!message) return;
-
-      const { type, taskId, ...data } = message;
-
-      // Filtrar mensajes por thread_id para evitar que aparezcan en ventanas equivocadas
-      const messageThreadId = data.thread_id || (data as any).thread_id;
-      if (messageThreadId && threadIdRef.current && messageThreadId !== threadIdRef.current) {
-        return;
-      }
-
-      // Filtrar por taskId para ignorar mensajes de tareas canceladas o anteriores.
-      // EXCEPCIÓN tiempo real PTY (estilo kogniterm-desktop): los eventos
-      // tool_start/tool_end de terminal_executor llegan con taskId = session_id
-      // (o chat_task_id propagado) y deben montarse en vivo en el mensaje en
-      // streaming aunque el taskId no coincida exactamente.
-      const isPtyToolEvent =
-        (type === 'tool_start' || type === 'tool_end' || type === 'tool_error') &&
-        ((data as any).tool_name === 'terminal_executor' || !!(data as any).pty_session || !!(data as any).session_task_id);
-      if (taskId && currentTaskIdRef.current && taskId !== currentTaskIdRef.current && !isPtyToolEvent) {
-        return;
-      }
-
-      // Mover los side-effects fuera del updater de setMessages
-      switch (type) {
-        case 'stream_start':
-          isRespondingRef.current = true;
-          setIsResponding(true);
-          setIsThinking(true);
-          break;
-        case 'reasoning_chunk':
-        case 'stream_chunk':
-          setIsThinking(false);
-          break;
-        case 'stream_end':
-          isRespondingRef.current = false;
-          setIsResponding(false);
-          setIsThinking(false);
-          setToolName(undefined);
-          setReactState(undefined);
-          
-          if (taskId && taskId === currentTaskIdRef.current) {
-            setCurrentTaskId(null);
-          }
-          break;
-        case 'tool_start': {
-          const toolStartMessage = data as ToolStatusMessage;
-          const isDeepResearch = toolStartMessage.tool_name === 'deep_research';
-          const isAnthroResearch = toolStartMessage.tool_name === 'anthropological_deep_research';
-          if (isDeepResearch || isAnthroResearch) {
-            setIsDeepResearchActive(true);
-            setResearchProgress((prev) => (prev > 0 ? prev : 5));
-            setResearchStatus(
-              toolStartMessage.message ||
-              (isAnthroResearch ? 'Iniciando investigación antropológica profunda...' : 'Iniciando investigación profunda...')
-            );
-            if (threadIdRef.current) {
-              localStorage.setItem('deep_research_active_' + threadIdRef.current, 'true');
-            }
-          }
-          setToolName(toolStartMessage.tool_name);
-          setReactState('ejecutando');
-          setIsThinking(true);
-
-          if (toolStartMessage.task_id) {
-            // Need to pass a messageIndex condition? No, just rely on task id.
-            // In the original, it was `if (toolStartMessage.task_id && messageIndex === -1)` but `messageIndex` is only evaluated later.
-            // It's fine to just add it here for now. Actually, if it's already running, it won't add it twice because of `.some` check.
-            setBackgroundTasks((prev) => {
-              const currentTaskId = toolStartMessage.task_id as string;
-              return prev.some((task) => task.taskId === currentTaskId) ? prev : [...prev, { taskId: currentTaskId, type: toolStartMessage.tool_name }];
-            });
-            toast.info(`Iniciando ${toolStartMessage.tool_name || 'una herramienta'}...`, {
-              description: toolStartMessage.message || "La tarea ha comenzado en segundo plano.",
-              duration: 3000,
-            });
-          }
-          // Terminal en tiempo real: anclar la vista al fondo para que la
-          // terminal desplegada quede visible de inmediato.
-          if ((toolStartMessage as any).pty_session) {
-            setTimeout(() => scrollToBottom('auto'), 50);
-          }
-          break;
-        }
-        case 'tool_end':
-        case 'tool_error': {
-          const toolEndMessage = data as ToolStatusMessage;
-          const isBackgroundCompletion = (data as any).background_completion === true;
-          const isDeepResearch = toolEndMessage.tool_name === 'deep_research';
-          const isAnthroResearch = toolEndMessage.tool_name === 'anthropological_deep_research';
-
-          // Si es deep_research pero NO es la finalización del hilo de fondo (es decir, es el retorno síncrono inicial), lo ignoramos.
-          if (isDeepResearch && !isBackgroundCompletion) {
-            setToolName(undefined);
-            setReactState(undefined);
-            setIsThinking(false);
-            break;
-          }
-
-          if (isDeepResearch || isAnthroResearch) {
-            setIsDeepResearchActive(false);
-            setResearchProgress(0);
-            if (threadIdRef.current) {
-              localStorage.removeItem('deep_research_active_' + threadIdRef.current);
-            }
-          }
-          setToolName(undefined);
-          setReactState(undefined);
-          setIsThinking(false);
-          
-          if (toolEndMessage.task_id) {
-            setBackgroundTasks((prev) => prev.filter((t) => t.taskId !== toolEndMessage.task_id));
-          }
-          
-          if (!isDeepResearch && !isAnthroResearch) {
-            toast[type === 'tool_end' ? 'success' : 'error'](`Herramienta ${toolEndMessage.tool_name || 'una herramienta'} ${type === 'tool_end' ? 'completada' : 'falló'}.`);
-          } else {
-            const toolLabel = isAnthroResearch ? "Investigación antropológica" : "Investigación profunda";
-            if (type === 'tool_end') {
-              toast.success(`${toolLabel} completada de forma exitosa.`, { duration: 5000 });
-              setResearchCompletedEvent(true);
-            } else {
-              toast.error(`${toolLabel} falló o fue cancelada.`);
-            }
-          }
-          break;
-        }
-        case 'progress': {
-          const progVal = Number(data.progress);
-          const progMsg = data.message || '';
-          const currNode = data.current_node || '';
-          if (data.progress !== undefined) {
-            setResearchProgress(progVal);
-          }
-          if (data.message) {
-            setResearchStatus(progMsg);
-          }
-
-          // Actualizar en tiempo real el part de la herramienta en ChatMessage
-          setMessages((prevMessages) => {
-            const lastIdx = prevMessages.length - 1;
-            if (lastIdx < 0) return prevMessages;
-            const lastMsg = prevMessages[lastIdx];
-            if (!lastMsg.content_parts || lastMsg.content_parts.length === 0) return prevMessages;
-
-            const partIdx = lastMsg.content_parts.findIndex(
-              (p) => p.type === 'tool_call' &&
-                     (p.tool_name === 'anthropological_deep_research' || p.tool_name === 'deep_research' || p.tool_name === data.tool_name) &&
-                     p.status === 'start'
-            );
-            if (partIdx === -1) return prevMessages;
-
-            const updatedParts = [...lastMsg.content_parts];
-            updatedParts[partIdx] = {
-              ...updatedParts[partIdx],
-              progress: progVal,
-              status_message: progMsg,
-              current_node: currNode,
-            };
-            const updated = [...prevMessages];
-            updated[lastIdx] = { ...lastMsg, content_parts: updatedParts };
-            return updated;
-          });
-          break;
-        }
-        case 'error': {
-          isRespondingRef.current = false;
-          setIsResponding(false);
-          setIsThinking(false);
-          setToolName(undefined);
-          setReactState(undefined);
-          
-          if (taskId && taskId === currentTaskIdRef.current) {
-            setCurrentTaskId(null);
-          }
-          const errMsg = (data as any).message || (data as any).detail || (data as any).error || "Error al procesar la solicitud.";
-          toast.error(`Error: ${errMsg}`, { duration: 6000 });
-          break;
-        }
-      }
-
-      setMessages(prevMessages => {
-        let updatedMessages = [...prevMessages];
-
-        // Note: findIndex is now inside the updater function to ensure it has the latest state
-        let messageIndex = -1;
-        if (taskId) {
-          messageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-        }
-
-        switch (type) {
-          case 'stream_start':
-            if (taskId && messageIndex === -1) {
-              updatedMessages.push({
-                text: '',
-                sender: 'ai',
-                created_at: new Date().toISOString(),
-                model_name: settings?.llm_model,
-                sources: [],
-                chunks: [],
-                reasoning_chunks: [],
-                content_parts: [],
-                taskId: taskId,
-              });
-            }
-            break;
-
-          case 'reasoning_chunk': {
-            let chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-
-              if (chunkMessageIndex === -1 && taskId) {
-                updatedMessages.push({
-                  text: '',
-                  sender: 'ai',
-                  created_at: new Date().toISOString(),
-                  model_name: settings?.llm_model,
-                  sources: [],
-                  chunks: [],
-                  reasoning_chunks: [],
-                  content_parts: [],
-                  taskId: taskId,
-              });
-              chunkMessageIndex = updatedMessages.length - 1;
-            }
-
-            if (taskId && (data.chunk !== undefined || (data as any).full_reasoning !== undefined) && chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newReasoning = existingMessage.reasoning || "";
-              const chunk = data.chunk !== undefined ? data.chunk : "";
-
-              if ((data as any).full_reasoning !== undefined) {
-                newReasoning = (data as any).full_reasoning;
-              } else {
-                newReasoning += chunk;
-              }
-
-              // Update content_parts
-              let newParts = [...(existingMessage.content_parts || [])];
-              if (newParts.length > 0 && newParts[newParts.length - 1].type === 'reasoning') {
-                newParts[newParts.length - 1].content = newReasoning;
-              } else {
-                newParts.push({ type: 'reasoning', content: newReasoning });
-              }
-
-              updatedMessages[chunkMessageIndex] = {
-                ...existingMessage,
-                reasoning: newReasoning,
-                content_parts: newParts,
-              };
-            }
-            break;
-          }
-
-          case 'stream_chunk': {
-            let chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-
-              if (chunkMessageIndex === -1 && taskId) {
-                updatedMessages.push({
-                  text: '',
-                  sender: 'ai',
-                  created_at: new Date().toISOString(),
-                  model_name: settings?.llm_model,
-                  sources: [],
-                  chunks: [],
-                  content_parts: [],
-                  taskId: taskId,
-                });
-              chunkMessageIndex = updatedMessages.length - 1;
-            }
-
-            if (taskId && (data.chunk !== undefined || data.content !== undefined || (data as any).full_text !== undefined) && chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newText = existingMessage.text;
-              const textChunk = data.chunk !== undefined ? data.chunk : (data.content !== undefined ? data.content : "");
-
-              if ((data as any).full_text !== undefined) {
-                newText = (data as any).full_text;
-              } else {
-                newText += textChunk;
-              }
-
-              // Update content_parts
-              let newParts = [...(existingMessage.content_parts || [])];
-              if (newParts.length > 0 && newParts[newParts.length - 1].type === 'text') {
-                newParts[newParts.length - 1].content = newText;
-              } else {
-                newParts.push({ type: 'text', content: newText });
-              }
-
-              updatedMessages[chunkMessageIndex] = {
-                ...existingMessage,
-                text: newText,
-                chunks: existingMessage.chunks || [],
-                content_parts: newParts,
-              };
-            }
-            break;
-          }
-
-          case 'stream_end':
-            if (taskId && messageIndex !== -1) {
-              const finalMessage = updatedMessages[messageIndex];
-              updatedMessages[messageIndex] = {
-                ...finalMessage,
-                text: (data as any).text || finalMessage.text,
-                model_name: (data as any).model_name || finalMessage.model_name,
-                chunks: undefined,
-                taskId: undefined,
-                sources: (data as any).sources || finalMessage.sources || [],
-                reasoning: (data as any).reasoning || finalMessage.reasoning,
-              };
-            }
-            break;
-
-          case 'tool_start': {
-            const toolStartMessage = data as ToolStatusMessage;
-            const toolContent = toolStartMessage.message || `Usando ${toolStartMessage.tool_name}...`;
-            const incomingPty = (toolStartMessage as any).pty_session;
-
-            // Resolver índice: 1) por taskId exacto, 2) si es evento PTY en
-            // tiempo real, al último mensaje AI en streaming (con taskId
-            // activo) o al último mensaje AI. Esto permite montar la terminal
-            // ANTES de que el comando termine (estilo kogniterm-desktop).
-            let chunkMessageIndex = taskId ? updatedMessages.findIndex(msg => msg.taskId === taskId) : -1;
-            if (chunkMessageIndex === -1 && incomingPty) {
-              if (currentTaskIdRef.current) {
-                chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === currentTaskIdRef.current);
-              }
-              if (chunkMessageIndex === -1) {
-                for (let i = updatedMessages.length - 1; i >= 0; i--) {
-                  if (updatedMessages[i].sender === 'ai') { chunkMessageIndex = i; break; }
-                }
-              }
-              // Si no hay mensaje AI (p. ej. tool_start llegó antes que
-              // stream_start), crearlo para no perder la terminal en vivo.
-              if (chunkMessageIndex === -1) {
-                updatedMessages.push({
-                  text: '',
-                  sender: 'ai',
-                  created_at: new Date().toISOString(),
-                  model_name: settings?.llm_model,
-                  sources: [],
-                  chunks: [],
-                  reasoning_chunks: [],
-                  content_parts: [],
-                  taskId: (taskId as string) || currentTaskIdRef.current || undefined,
-                });
-                chunkMessageIndex = updatedMessages.length - 1;
-              }
-            }
-            if (chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newParts = [...(existingMessage.content_parts || [])];
-              // Correlación por session_id: cada comando abre SU propia
-              // terminal aunque el comando sea idéntico a uno anterior
-              // (evita que un comando repetido fusione/sobrescriba terminales).
-              const incomingSessionId = incomingPty?.session_id;
-              const existingPartIndex = incomingSessionId
-                ? newParts.findIndex((p: any) => p?.type === 'tool_call' && p?.pty_session?.session_id === incomingSessionId)
-                : -1;
-              const isResearchTool = toolStartMessage.tool_name === 'anthropological_deep_research' || toolStartMessage.tool_name === 'deep_research';
-              const initialStatusMsg = toolStartMessage.message || (
-                toolStartMessage.tool_name === 'anthropological_deep_research'
-                  ? 'Iniciando investigación antropológica profunda...'
-                  : 'Iniciando investigación profunda...'
-              );
-
-              if (existingPartIndex === -1) {
-                newParts.push({
-                  type: 'tool_call',
-                  content: toolContent,
-                  tool_name: toolStartMessage.tool_name,
-                  status: 'start',
-                  progress: isResearchTool ? 5 : undefined,
-                  status_message: isResearchTool ? initialStatusMsg : undefined,
-                  pty_session: incomingPty
-                } as any);
-                updatedMessages[chunkMessageIndex] = { ...existingMessage, content_parts: newParts };
-              } else if (incomingPty) {
-                newParts[existingPartIndex] = {
-                  ...newParts[existingPartIndex],
-                  pty_session: incomingPty,
-                } as any;
-                updatedMessages[chunkMessageIndex] = { ...existingMessage, content_parts: newParts };
-              } else if (!hasPendingToolCall(newParts, toolStartMessage.tool_name, toolContent)) {
-                newParts.push({
-                  type: 'tool_call',
-                  content: toolContent,
-                  tool_name: toolStartMessage.tool_name,
-                  status: 'start',
-                  progress: isResearchTool ? 5 : undefined,
-                  status_message: isResearchTool ? initialStatusMsg : undefined,
-                } as any);
-                updatedMessages[chunkMessageIndex] = { ...existingMessage, content_parts: newParts };
-              }
-
-              // Adjuntar metadata de pty_session si la herramienta la provee (p. ej. terminal_executor)
-              if (incomingPty) {
-                updatedMessages[chunkMessageIndex] = {
-                  ...updatedMessages[chunkMessageIndex],
-                  pty_session: incomingPty,
-                } as any;
-              }
-            }
-
-            if (toolStartMessage.tool_name === 'deep_research') {
-              return prevMessages;
-            }
-            break;
-          }
-
-          case 'tool_end':
-          case 'tool_error': {
-            const toolEndMessage = data as ToolStatusMessage;
-            const endSessionId = (toolEndMessage as any).pty_session?.session_id
-              || (toolEndMessage as any).session_task_id;
-
-            let chunkMessageIndex = taskId ? updatedMessages.findIndex(msg => msg.taskId === taskId) : -1;
-            // Correlacionar tool_end de PTY por session_id aunque el taskId
-            // difiera (tool_start usó session_id como taskId).
-            if (chunkMessageIndex === -1 && endSessionId) {
-              for (let i = updatedMessages.length - 1; i >= 0; i--) {
-                const parts = updatedMessages[i].content_parts || [];
-                if (parts.some((p: any) => p?.pty_session?.session_id === endSessionId)) {
-                  chunkMessageIndex = i;
-                  break;
-                }
-              }
-              if (chunkMessageIndex === -1 && currentTaskIdRef.current) {
-                chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === currentTaskIdRef.current);
-              }
-            }
-            if (chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newParts = [...(existingMessage.content_parts || [])];
-
-              const lastPartIndex = findLatestToolCallIndex(newParts, toolEndMessage.tool_name);
-              if (lastPartIndex !== -1) {
-                 const isResearchEnd = toolEndMessage.tool_name === 'anthropological_deep_research' || toolEndMessage.tool_name === 'deep_research';
-                 const defaultEndMsg = toolEndMessage.tool_name === 'anthropological_deep_research' 
-                   ? 'Investigación antropológica completada' 
-                   : (toolEndMessage.message || 'Investigación completada');
-
-                 newParts[lastPartIndex] = {
-                   ...newParts[lastPartIndex],
-                   status: type === 'tool_error' ? 'error' : 'end',
-                   progress: type === 'tool_error' ? newParts[lastPartIndex].progress : (isResearchEnd ? 100 : newParts[lastPartIndex].progress),
-                   status_message: type === 'tool_error' 
-                     ? (toolEndMessage.error || 'Falló la investigación')
-                     : (isResearchEnd ? defaultEndMsg : newParts[lastPartIndex].status_message),
-                   content: toolEndMessage.result || toolEndMessage.error || newParts[lastPartIndex].content
-                 };
-              }
-
-              updatedMessages[chunkMessageIndex] = {
-                ...existingMessage,
-                content_parts: newParts,
-                sources: [...(existingMessage.sources || []), ...(toolEndMessage.sources || [])]
-              };
-            }
-            break;
-          }
-
-          case 'tool_code':
-            if (taskId && data.tool_code && messageIndex !== -1) {
-              const existingMessage = updatedMessages[messageIndex];
-              updatedMessages[messageIndex] = {
-                ...existingMessage,
-                tool_code: data.tool_code,
-              };
-            }
-            break;
-
-          case 'error': {
-            const errMsg = (data as any).message || (data as any).detail || (data as any).error || "Error al procesar la solicitud.";
-            let errorMsgIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-            if (errorMsgIndex === -1 && taskId) {
-              errorMsgIndex = updatedMessages.length - 1;
-            }
-            if (errorMsgIndex !== -1) {
-              const existingMessage = updatedMessages[errorMsgIndex];
-              let newParts = [...(existingMessage.content_parts || [])];
-              newParts.push({ type: 'text', content: `\n\n> ⚠️ **Error en el procesamiento:** ${errMsg}` });
-              updatedMessages[errorMsgIndex] = {
-                ...existingMessage,
-                text: existingMessage.text ? `${existingMessage.text}\n\n⚠️ **Error:** ${errMsg}` : `⚠️ **Error:** ${errMsg}`,
-                chunks: undefined,
-                taskId: undefined,
-                content_parts: newParts,
-              };
-            } else {
-              updatedMessages.push({
-                text: `⚠️ **Error:** ${errMsg}`,
-                sender: 'ai',
-                created_at: new Date().toISOString(),
-                model_name: settings?.llm_model,
-                sources: [],
-                chunks: undefined,
-                content_parts: [{ type: 'text', content: `⚠️ **Error:** ${errMsg}` }],
-              });
-            }
-            break;
-          }
-        }
-        return updatedMessages;
-      });
-    };
-
-    const unregister = registerMessageHandler(handleMessage);
-    return unregister; // Cleanup on component unmount
-
-  }, [registerMessageHandler, settings?.llm_model, scrollToBottom]);
+    if (ptyScrollNonce > 0) {
+      const timer = setTimeout(() => scrollToBottom('auto'), 50);
+      return () => clearTimeout(timer);
+    }
+  }, [ptyScrollNonce, scrollToBottom]);
 
   const handleSendMessage = useCallback(
     async (e?: React.FormEvent, messageTextFromInput?: string) => {
@@ -982,11 +489,54 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
 
       if (!threadId) {
         isRespondingRef.current = true;
-        setIsResponding(true);
+        setLocalIsResponding(true);
         let newThreadId = '';
         try {
           const threadResponse = await apiClient.post('/api/threads', { workspace_id: workspaceId });
           newThreadId = threadResponse.data.id;
+
+          const isDeepResearchCmd =
+            messageToProcess.startsWith('/research ') || messageToProcess.startsWith('/investigar ');
+          const isComprehensiveCmd =
+            messageToProcess.startsWith('/analyze ') || messageToProcess.startsWith('/analizar ');
+          const isWebSearchCmd =
+            messageToProcess.startsWith('/web ') || messageToProcess.startsWith('/buscar ');
+
+          const userMessage: ChatMessageType = {
+            text: messageToProcess,
+            sender: 'user',
+            created_at: new Date().toISOString(),
+            ragContext: selectedContext.length > 0 ? selectedContext : undefined,
+            images_base64: imagesToSend.map(img => img.base64),
+          };
+
+          // Pre-sembrar la sesión en el contexto global antes de navegar para no perder
+          // ningún evento de streaming mientras Next.js cambia de ruta.
+          updateThreadSession(newThreadId, (prev) => ({
+            ...prev,
+            messages: [userMessage],
+            hasLoadedFromDb: true,
+            hasMoreMessages: false,
+            workspaceId: workspaceId || null,
+            isResponding: true,
+            isThinking: imagesToSend.length === 0,
+            isKnowledgeAnalysisActive: selectedContext.length > 0,
+            isDeepResearchActive: isDeepResearchCmd,
+            researchProgress: isDeepResearchCmd ? 5 : prev.researchProgress,
+            researchStatus: isDeepResearchCmd ? 'Iniciando investigación profunda...' : prev.researchStatus,
+            isComprehensiveAnalysisActive: isComprehensiveCmd,
+            isWebSearchActive: isWebSearchCmd,
+            selectedContext: selectedContext,
+            draftMessage: '',
+          }));
+
+          if (isDeepResearchCmd) {
+            try {
+              localStorage.setItem('deep_research_active_' + newThreadId, 'true');
+            } catch {
+              // ignore
+            }
+          }
 
           const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
           const formData = new FormData();
@@ -1007,9 +557,17 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
               formData.append('images_base64', image.base64);
             });
           }
-          await apiClient.post('/api/chat-form', formData); // CORRECTED ENDPOINT
+          const response = await apiClient.post('/api/chat-form', formData); // CORRECTED ENDPOINT
+          const responseTaskId = response.data?.taskId;
+          if (responseTaskId) {
+            updateThreadSession(newThreadId, (prev) => ({
+              ...prev,
+              currentTaskId: responseTaskId,
+            }));
+          }
 
-          setNewMessage('');
+          setLocalNewMessage('');
+          setLocalSelectedContext([]);
           if (imagesToSend.length > 0) {
             imagesToSend.forEach(img => URL.revokeObjectURL(img.preview));
             setUploadedImages([]);
@@ -1020,57 +578,49 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
             newSearchParams.set('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
           }
 
+          const queryString = newSearchParams.toString();
+          const suffix = queryString ? `?${queryString}` : '';
           if (workspaceId) {
-            router.replace(`/workspaces/${workspaceId}/chat/${newThreadId}?${newSearchParams.toString()}`);
+            router.replace(`/workspaces/${workspaceId}/chat/${newThreadId}${suffix}`);
           } else {
-            router.replace(`/chat/${newThreadId}?${newSearchParams.toString()}`);
+            router.replace(`/chat/${newThreadId}${suffix}`);
           }
           isRespondingRef.current = false;
-          setIsResponding(false);
+          setLocalIsResponding(false);
           return;
         } catch (error) {
           console.error('Error creando nuevo hilo de chat o enviando mensaje inicial:', error);
+          if (newThreadId) {
+            updateThreadSession(newThreadId, (prev) => ({
+              ...prev,
+              isResponding: false,
+              isThinking: false,
+            }));
+          }
           isRespondingRef.current = false;
-          setIsResponding(false);
-          setIsThinking(false);
+          setLocalIsResponding(false);
           toast.error('Error al crear la conversación');
           return;
         }
       }
 
+      const targetThreadId = threadId;
+      const isDeepResearchCmd =
+        messageToProcess.startsWith('/research ') || messageToProcess.startsWith('/investigar ');
+      const isComprehensiveCmd =
+        messageToProcess.startsWith('/analyze ') || messageToProcess.startsWith('/analizar ');
+      const isWebSearchCmd =
+        messageToProcess.startsWith('/web ') || messageToProcess.startsWith('/buscar ');
+
       // Reiniciar estado de investigación cuando el usuario envía un nuevo mensaje explícito
-      setIsDeepResearchActive(false);
-      if (threadIdRef.current) {
-        localStorage.removeItem('deep_research_active_' + threadIdRef.current);
-      }
-
-      isRespondingRef.current = true;
-      if (imagesToSend.length === 0) {
-        setIsResponding(true);
-        setIsThinking(true);
-      } else {
-        setIsResponding(true);
-      }
-
-      if (selectedContext.length > 0) {
-        setIsKnowledgeAnalysisActive(true);
-      }
-
-      if (messageToProcess.startsWith('/research ') || messageToProcess.startsWith('/investigar ')) {
-        setIsDeepResearchActive(true);
-        if (threadIdRef.current) {
-          localStorage.setItem('deep_research_active_' + threadIdRef.current, 'true');
+      try {
+        if (isDeepResearchCmd) {
+          localStorage.setItem('deep_research_active_' + targetThreadId, 'true');
+        } else {
+          localStorage.removeItem('deep_research_active_' + targetThreadId);
         }
-        setResearchProgress(5);
-        setResearchStatus('Iniciando investigación profunda...');
-      }
-
-      if (messageToProcess.startsWith('/analyze ') || messageToProcess.startsWith('/analizar ')) {
-        setIsComprehensiveAnalysisActive(true);
-      }
-
-      if (messageToProcess.startsWith('/web ') || messageToProcess.startsWith('/buscar ')) {
-        setIsWebSearchActive(true);
+      } catch {
+        // ignore
       }
 
       const userMessage: ChatMessageType = {
@@ -1080,8 +630,23 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         ragContext: selectedContext.length > 0 ? selectedContext : undefined,
         images_base64: imagesToSend.map(img => img.base64),
       };
-      setMessages((prev) => [...prev, userMessage]);
-      setNewMessage('');
+
+      isRespondingRef.current = true;
+      updateThreadSession(targetThreadId, (prev) => ({
+        ...prev,
+        messages: [...prev.messages, userMessage],
+        draftMessage: '',
+        isResponding: true,
+        isThinking: imagesToSend.length === 0,
+        isKnowledgeAnalysisActive: selectedContext.length > 0,
+        isDeepResearchActive: isDeepResearchCmd,
+        researchProgress: isDeepResearchCmd ? 5 : 0,
+        researchStatus: isDeepResearchCmd ? 'Iniciando investigación profunda...' : prev.researchStatus,
+        isComprehensiveAnalysisActive: isComprehensiveCmd,
+        isWebSearchActive: isWebSearchCmd,
+        hasUnreadCompletion: false,
+      }));
+
       if (imagesToSend.length > 0) {
         imagesToSend.forEach(img => URL.revokeObjectURL(img.preview));
         setUploadedImages([]);
@@ -1091,7 +656,7 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
       try {
         const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
         const formData = new FormData();
-        formData.append('thread_id', threadId || '');
+        formData.append('thread_id', targetThreadId);
         formData.append('account_id', user.id);
         formData.append('user_message', messageToProcess || '');
         if (activeEngine && activeEngine !== 'native') {
@@ -1112,21 +677,29 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         const responseTaskId = response.data?.taskId; // Captura el taskId de la respuesta
 
         if (responseTaskId) {
-          setCurrentTaskId(responseTaskId);
-          currentTaskIdRef.current = responseTaskId;
-          // Opcional: inicializar un mensaje de streaming si el backend no envía stream_start inmediatamente
-          // Ya no es necesario inicializar aquí, se maneja en stream_start dentro del useEffect de latestMessage
+          updateThreadSession(targetThreadId, (prev) => ({
+            ...prev,
+            currentTaskId: responseTaskId,
+          }));
         }
 
       } catch (error: any) {
         console.error('Error sending message:', error);
-        isRespondingRef.current = false;
-        setIsResponding(false);
-        setIsThinking(false);
-        setMessages((prev) => [...prev, { text: 'Lo siento, ocurrió un error.', sender: 'ai', created_at: new Date().toISOString() }]);
+        if (threadIdRef.current === targetThreadId) {
+          isRespondingRef.current = false;
+        }
+        updateThreadSession(targetThreadId, (prev) => ({
+          ...prev,
+          isResponding: false,
+          isThinking: false,
+          messages: [
+            ...prev.messages,
+            { text: 'Lo siento, ocurrió un error.', sender: 'ai', created_at: new Date().toISOString() },
+          ],
+        }));
       }
     },
-    [user, threadId, selectedContext, router, uploadedImages, serializeSelectedContext, workspaceId, scrollToBottom]
+    [user, threadId, selectedContext, router, uploadedImages, serializeSelectedContext, workspaceId, scrollToBottom, updateThreadSession]
   );
 
   const handleImageUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement> | { target: { files: FileList | File[] | null } }) => {
@@ -1296,12 +869,20 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   }, []);
 
   const handleRetry = useCallback(async (text: string) => {
+    const targetThreadId = threadId;
+    if (!targetThreadId) return;
+
     try {
-      setIsResponding(true);
+      updateThreadSession(targetThreadId, (prev) => ({
+        ...prev,
+        isResponding: true,
+        isThinking: true,
+        hasUnreadCompletion: false,
+      }));
 
       const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
       const formData = new FormData();
-      formData.append('thread_id', threadId || '');
+      formData.append('thread_id', targetThreadId);
       formData.append('account_id', user?.id || '');
       formData.append('user_message', text || '');
       if (activeEngine && activeEngine !== 'native') {
@@ -1314,13 +895,24 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
       }
 
-      await apiClient.post('/api/chat-form', formData);
+      const response = await apiClient.post('/api/chat-form', formData);
+      const responseTaskId = response.data?.taskId;
+      if (responseTaskId) {
+        updateThreadSession(targetThreadId, (prev) => ({
+          ...prev,
+          currentTaskId: responseTaskId,
+        }));
+      }
     } catch (error: any) {
       console.error('Error retrying message:', error);
       toast.error('Error al reenviar el mensaje');
-      setIsResponding(false);
+      updateThreadSession(targetThreadId, (prev) => ({
+        ...prev,
+        isResponding: false,
+        isThinking: false,
+      }));
     }
-  }, [threadId, user?.id, selectedContext, serializeSelectedContext]);
+  }, [threadId, user?.id, selectedContext, serializeSelectedContext, updateThreadSession]);
 
   const handleDeleteMessage = useCallback(async (message: ChatMessageType) => {
     try {
@@ -1422,9 +1014,12 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         responseType: 'blob', // Importante para recibir el audio como Blob
       });
 
-      // Determinar el MIME type según el proveedor
-      const isCoqui = ttsPayload.provider === 'coquitts' || ttsPayload.provider === 'coqui';
-      const audioBlob = new Blob([response.data], { type: isCoqui ? 'audio/wav' : 'audio/mpeg' });
+      // Determinar el MIME type según la respuesta del servidor (más fiable) o el proveedor.
+      const responseContentType = (response.headers?.['content-type'] as string | undefined)?.split(';')[0]?.trim();
+      const provider = String(ttsPayload.provider || settings?.tts_provider || '').toLowerCase();
+      const isWavProvider = provider === 'coquitts' || provider === 'coqui' || provider === 'kokoro';
+      const mimeType = responseContentType || (isWavProvider ? 'audio/wav' : 'audio/mpeg');
+      const audioBlob = new Blob([response.data], { type: mimeType });
       const audioUrl = URL.createObjectURL(audioBlob);
       const audio = new Audio(audioUrl);
 
@@ -1567,32 +1162,65 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const handlePaste = useCallback(() => { }, []);
 
   const handleStopResponding = useCallback(async () => {
+    const targetThreadId = threadId;
+    const taskIdToCancel = currentTaskId;
     try {
-      if (currentTaskId) {
-        await apiClient.post(`/api/tasks/${currentTaskId}/cancel`);
+      if (taskIdToCancel) {
+        await apiClient.post(`/api/tasks/${taskIdToCancel}/cancel`);
       }
     } catch (error) {
       console.error('Error cancelling task:', error);
     } finally {
       isRespondingRef.current = false;
-      setIsResponding(false);
-      setIsThinking(false);
-      setCurrentTaskId(null);
-      currentTaskIdRef.current = null;
+      if (targetThreadId) {
+        updateThreadSession(targetThreadId, (prev) => ({
+          ...prev,
+          isResponding: false,
+          isThinking: false,
+          toolName: undefined,
+          reactState: undefined,
+          currentTaskId: null,
+        }));
+      } else {
+        setLocalIsResponding(false);
+      }
     }
-  }, [currentTaskId]);
+  }, [currentTaskId, threadId, updateThreadSession]);
 
   // Callback para remover imagen por índice
   const handleRemoveImageByIndex = useCallback((index: number) => {
     handleRemoveImage(index);
   }, [handleRemoveImage]);
 
-  // Main effect for loading a thread's data
+  // Main effect for loading a thread's data (con preservación de hilos activos en segundo plano)
   useEffect(() => {
+    let isCancelled = false;
+
     const fetchChatData = async () => {
       if (threadId && user) {
-        setIsLoading(true);
-        setMessages([]);
+        const existing = getThreadSession(threadId);
+        const alreadyHasMessages = (existing?.messages.length ?? 0) > 0;
+
+        // Si el hilo ya está cargado en memoria y respondiendo en vivo, mostrarlo al instante
+        // sin limpiar ni sobreescribir el stream en curso.
+        if (existing?.hasLoadedFromDb && existing.isResponding) {
+          setIsLoading(false);
+          setRenderedMessageCount(
+            Math.min(INITIAL_RENDERED_MESSAGES, existing.messages.length || INITIAL_RENDERED_MESSAGES)
+          );
+          return;
+        }
+
+        // Si ya tenemos el historial cacheado, mostrarlo al instante y sincronizar silenciosamente.
+        if (existing?.hasLoadedFromDb || alreadyHasMessages) {
+          setIsLoading(false);
+          setRenderedMessageCount(
+            Math.min(INITIAL_RENDERED_MESSAGES, (existing?.messages.length ?? 0) || INITIAL_RENDERED_MESSAGES)
+          );
+        } else {
+          setIsLoading(true);
+        }
+
         try {
           // Obtenemos todos los mensajes del hilo. El renderizado progresivo del cliente se encarga de la visualización fluida.
           const [messagesRes, threadRes] = await Promise.all([
@@ -1600,27 +1228,40 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
             apiClient.get(`/api/threads/${threadId}`).catch(() => null),
           ]);
 
+          if (isCancelled) return;
+
           const { messages: newMessages, total } = messagesRes.data;
 
-          setMessages(newMessages);
+          hydrateThreadFromDb(threadId, {
+            messages: newMessages,
+            total,
+            title: threadRes?.data?.title,
+            workspaceId: threadRes?.data?.workspace_id ?? workspaceId ?? null,
+          });
           setRenderedMessageCount(Math.min(INITIAL_RENDERED_MESSAGES, newMessages.length || INITIAL_RENDERED_MESSAGES));
-          if (threadRes?.data?.title) {
-            setThreadTitle(threadRes.data.title);
-          }
-          setHasMoreMessages(total > newMessages.length);
         } catch (error) {
+          if (isCancelled) return;
           console.error('Error fetching chat data:', error);
-          setMessages([{ text: 'No se pudo cargar esta conversación.', sender: 'ai', created_at: new Date().toISOString() }]);
+          if (!alreadyHasMessages) {
+            setThreadMessages(threadId, [
+              { text: 'No se pudo cargar esta conversación.', sender: 'ai', created_at: new Date().toISOString() },
+            ]);
+          }
         } finally {
-          setIsLoading(false);
+          if (!isCancelled) {
+            setIsLoading(false);
+          }
         }
       } else {
         setIsLoading(false);
-        setMessages([]);
       }
     };
     fetchChatData();
-  }, [threadId, user]);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [threadId, user, workspaceId, getThreadSession, hydrateThreadFromDb, setThreadMessages]);
 
   // Effect for handling the initial message on a new thread
   useEffect(() => {

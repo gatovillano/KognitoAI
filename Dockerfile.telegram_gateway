@@ -1,0 +1,22 @@
+# Dockerfile.telegram_gateway
+# Servicio ultraligero de integración con Telegram (run_telegram_gateway.py).
+
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY requirements.telegram_gateway.txt .
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.telegram_gateway.txt
+
+COPY telegram_gateway ./telegram_gateway
+COPY run_telegram_gateway.py .
+RUN mkdir -p core/utils && touch core/__init__.py core/utils/__init__.py
+COPY core/utils/log_redaction.py ./core/utils/log_redaction.py
+
+EXPOSE 9091
+
+CMD ["python", "run_telegram_gateway.py"]
