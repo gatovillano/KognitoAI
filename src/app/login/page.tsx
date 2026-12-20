@@ -1,24 +1,22 @@
-// En: src/app/login/page.tsx (versión refactorizada y completa)
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import apiClient from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import Image from 'next/image';
-import Script from 'next/script';
 
-// --- Sub-componente para el botón de Telegram Widget ---
-const TelegramLoginWidget = ({ onLogin, isProcessing }: { onLogin: (token: string) => Promise<void>; isProcessing: boolean }) => {
+const TelegramLoginWidget = ({
+  onLogin,
+}: {
+  onLogin: (token: string) => Promise<void>;
+  isProcessing: boolean;
+}) => {
   const [isLoaded, setIsLoaded] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    // Función que se ejecuta cuando el usuario se autentica con Telegram
     (window as any).onTelegramAuth = async (user: any) => {
       try {
         setError('');
@@ -26,7 +24,11 @@ const TelegramLoginWidget = ({ onLogin, isProcessing }: { onLogin: (token: strin
         await onLogin(response.data.access_token);
       } catch (err: any) {
         console.error('Error en autenticación de Telegram:', err);
-        setError(err.response?.data?.detail || err.message || 'Error en la autenticación de Telegram');
+        setError(
+          err.response?.data?.detail ||
+            err.message ||
+            'Error en la autenticación de Telegram'
+        );
       }
     };
 
@@ -36,22 +38,25 @@ const TelegramLoginWidget = ({ onLogin, isProcessing }: { onLogin: (token: strin
   }, [onLogin]);
 
   useEffect(() => {
-    // Cargar el script de Telegram y crear el widget dinámicamente
     if (typeof window !== 'undefined') {
       const script = document.createElement('script');
       script.src = 'https://telegram.org/js/telegram-widget.js?22';
       script.async = true;
       script.onload = () => {
         setIsLoaded(true);
-        // Crear el widget dinámicamente después de que el script se haya cargado
         setTimeout(() => {
-          const widgetContainer = document.getElementById('telegram-widget-container');
+          const widgetContainer = document.getElementById(
+            'telegram-widget-container'
+          );
           if (widgetContainer) {
             widgetContainer.innerHTML = '';
             const widget = document.createElement('script');
             widget.async = true;
             widget.src = 'https://telegram.org/js/telegram-widget.js?22';
-            widget.setAttribute('data-telegram-login', 'KognitoAIBot');
+            widget.setAttribute(
+              'data-telegram-login',
+              process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || 'KognitoAIBot'
+            );
             widget.setAttribute('data-size', 'large');
             widget.setAttribute('data-onauth', 'onTelegramAuth(user)');
             widget.setAttribute('data-request-access', 'write');
@@ -73,81 +78,113 @@ const TelegramLoginWidget = ({ onLogin, isProcessing }: { onLogin: (token: strin
     <div className="space-y-2">
       <div id="telegram-widget-container" className="flex justify-center">
         {!isLoaded && (
-          <Button
+          <button
+            type="button"
             disabled
-            className="w-full h-12 rounded-2xl bg-gradient-to-r from-blue-500 to-blue-600 text-white font-medium shadow-lg"
+            className="w-full min-h-[48px] rounded-[10px] bg-[#F6F4EF] border border-[#CFC8B8] text-[#5C677A] text-sm font-medium cursor-not-allowed"
           >
-            Cargando Telegram...
-          </Button>
+            Cargando acceso con Telegram...
+          </button>
         )}
       </div>
-      {error && <p className="text-sm text-destructive text-center">{error}</p>}
+      {error && (
+        <p className="text-sm text-[#9A5B06] bg-[#FEF6E7] border border-[#F5D69E] rounded-lg px-3 py-2 text-center">
+          {error}
+        </p>
+      )}
     </div>
   );
 };
 
-// --- Sub-componente para el formulario de Email/Password ---
-const EmailLoginForm = ({ onLogin, setParentError, isProcessing }: { onLogin: (token: string) => Promise<void>; setParentError: (error: string) => void; isProcessing: boolean }) => {
+const EmailLoginForm = ({
+  onLogin,
+  setParentError,
+  isProcessing,
+}: {
+  onLogin: (token: string) => Promise<void>;
+  setParentError: (error: string) => void;
+  isProcessing: boolean;
+}) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false); // Manejar el estado de envío internamente
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSubmitting(true); // Iniciar el envío
-    setParentError(''); // Limpiar errores previos
+    setIsSubmitting(true);
+    setParentError('');
     try {
-      const response = await apiClient.post('/api/auth/login', { email, password });
+      const response = await apiClient.post('/api/auth/login', {
+        email,
+        password,
+      });
       await onLogin(response.data.access_token);
     } catch (err: any) {
-      setParentError(err.response?.data?.detail || 'Email o contraseña incorrectos.');
+      setParentError(
+        err.response?.data?.detail || 'Correo o contraseña incorrectos.'
+      );
       console.error(err);
     } finally {
-      setIsSubmitting(false); // Finalizar el envío, independientemente del resultado
+      setIsSubmitting(false);
     }
   };
-  
+
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      <div className="space-y-2">
-        <Label htmlFor="email">Email</Label>
-        <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="bg-muted/30 border-0 rounded-2xl h-12 focus:ring-2 focus:ring-primary/20 focus:bg-muted/50 transition-all placeholder:text-muted-foreground/50" placeholder="tu@email.com" autoComplete="off" required />
+      <div className="space-y-1.5">
+        <label
+          htmlFor="email"
+          className="block text-[13.5px] font-semibold text-[#0A0F1A]"
+        >
+          Correo electrónico
+        </label>
+        <input
+          id="email"
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className="w-full h-12 px-3.5 rounded-[10px] bg-[#F6F4EF] border border-[#8C8577] text-[#0A0F1A] placeholder:text-[#5C677A] text-[15px] focus:outline-none focus:bg-white focus:border-[#2D5BFF] focus:ring-2 focus:ring-[#2D5BFF]/20 transition-colors"
+          placeholder="tu@organizacion.cl"
+          autoComplete="email"
+          required
+        />
       </div>
-      <div className="space-y-2">
-        <Label htmlFor="password">Contraseña</Label>
-        <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="bg-muted/30 border-0 rounded-2xl h-12 focus:ring-2 focus:ring-primary/20 focus:bg-muted/50 transition-all placeholder:text-muted-foreground/50" placeholder="••••••••" autoComplete="new-password" required />
+      <div className="space-y-1.5">
+        <label
+          htmlFor="password"
+          className="block text-[13.5px] font-semibold text-[#0A0F1A]"
+        >
+          Contraseña
+        </label>
+        <input
+          id="password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className="w-full h-12 px-3.5 rounded-[10px] bg-[#F6F4EF] border border-[#8C8577] text-[#0A0F1A] placeholder:text-[#5C677A] text-[15px] focus:outline-none focus:bg-white focus:border-[#2D5BFF] focus:ring-2 focus:ring-[#2D5BFF]/20 transition-colors"
+          placeholder="••••••••"
+          autoComplete="current-password"
+          required
+        />
       </div>
-      <Button type="submit" className="w-full h-12 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white font-medium shadow-lg hover:shadow-xl transition-all duration-200" disabled={isSubmitting || isProcessing}>
-        {isSubmitting || isProcessing ? 'Ingresando...' : 'Iniciar Sesión con Email'}
-      </Button>
+      <button
+        type="submit"
+        disabled={isSubmitting || isProcessing}
+        className="w-full min-h-[48px] h-12 rounded-[10px] bg-[#2D5BFF] hover:bg-[#1E46E0] disabled:opacity-70 text-white text-[15px] font-semibold transition-colors cursor-pointer"
+      >
+        {isSubmitting || isProcessing
+          ? 'Ingresando...'
+          : 'Iniciar sesión con correo'}
+      </button>
     </form>
   );
 };
 
-
-
-
-// --- Componente Principal de la Página de Login ---
 export default function LoginPage() {
-  const [view, setView] = useState<{ type: string; identifier?: string }>({ type: 'login', identifier: '' });
   const [isProcessing, setIsProcessing] = useState(false);
   const [globalError, setGlobalError] = useState('');
   const router = useRouter();
   const { login, isAuthenticated, isLoading } = useAuth();
-
-  useEffect(() => {
-    const checkSetup = async () => {
-      try {
-        const res = await apiClient.get('/api/auth/setup-status');
-        if (res.data && res.data.is_initialized === false) {
-          router.replace('/setup');
-        }
-      } catch (e) {
-        console.error('Error checking setup status', e);
-      }
-    };
-    checkSetup();
-  }, [router]);
 
   useEffect(() => {
     if (!isLoading && isAuthenticated) {
@@ -169,46 +206,122 @@ export default function LoginPage() {
   };
 
   return (
-    <main className="flex items-center justify-center min-h-screen bg-background p-4">
-      <div className="w-full max-w-md">
-        <Card className="backdrop-blur-xl bg-card/80 border-0 shadow-2xl rounded-3xl overflow-hidden">
-          <CardHeader className="text-center space-y-6 pt-8 pb-6">
-            <Image src="/logo-completo-dark2.png" alt="Kognito AI Labs" width={320} height={110} className="mx-auto" />
-          </CardHeader>
-          <CardContent className="px-8 pb-8">
-            {isProcessing ? (
-              <div className="flex flex-col items-center justify-center space-y-2 py-12">
-                <p className="text-lg font-medium text-primary animate-pulse">Ingresando...</p>
-                <p className="text-sm text-muted-foreground">Por favor, espera un momento.</p>
+    <main
+      style={{ colorScheme: 'light' }}
+      className="min-h-screen bg-[#F6F4EF] text-[#0A0F1A] flex flex-col items-center justify-center p-4 sm:p-6 font-sans"
+    >
+      <div className="w-full max-w-[440px]">
+        <div className="bg-white border-[1.5px] border-[#CFC8B8] rounded-[16px] p-7 sm:p-8">
+          {/* Lockup con logo del cerebro + Kognito A.I. */}
+          <div className="flex flex-col items-center text-center gap-3 pb-6 mb-6 border-b border-[#E7E2D6]">
+            <Link
+              href="/presentacion"
+              className="flex flex-col items-center gap-2.5"
+              aria-label="Kognito A.I. — Kognito Cloud"
+            >
+              <Image
+                src="/logo-simple.png"
+                alt="Kognito A.I."
+                width={64}
+                height={64}
+                className="object-contain"
+                priority
+              />
+              <span className="inline-flex items-center gap-2">
+                <span
+                  className="text-[20px] font-bold tracking-[-0.025em] text-[#0A0F1A]"
+                  style={{ fontFamily: 'var(--font-display), sans-serif' }}
+                >
+                  Kognito A.I.
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded-full bg-[#F6F4EF] border border-[#E7E2D6] text-[11px] font-medium text-[#5C677A]"
+                  style={{ fontFamily: 'var(--font-mono), monospace' }}
+                >
+                  Kognito Cloud
+                </span>
+              </span>
+            </Link>
+
+            <div>
+              <h1
+                className="text-[24px] font-bold tracking-[-0.025em] text-[#0A0F1A]"
+                style={{ fontFamily: 'var(--font-display), sans-serif' }}
+              >
+                Iniciar sesión
+              </h1>
+              <p className="text-[14px] text-[#4B5563] mt-1">
+                Accede a tu Exocerebro Digital en navegador.
+              </p>
+            </div>
+          </div>
+
+          {isProcessing ? (
+            <div className="flex flex-col items-center justify-center space-y-2 py-10">
+              <p className="text-base font-semibold text-[#0E7C70]">
+                Ingresando...
+              </p>
+              <p className="text-sm text-[#4B5563]">
+                Por favor, espera un momento.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {globalError && (
+                <p
+                  role="alert"
+                  className="text-sm text-[#9A5B06] bg-[#FEF6E7] border border-[#F5D69E] rounded-lg px-3.5 py-2.5 text-center"
+                >
+                  {globalError}
+                </p>
+              )}
+
+              <TelegramLoginWidget
+                onLogin={handleSuccessfulLogin}
+                isProcessing={isProcessing}
+              />
+
+              <div className="relative">
+                <div className="absolute inset-0 flex items-center">
+                  <span className="w-full border-t border-[#E7E2D6]" />
+                </div>
+                <div className="relative flex justify-center text-xs uppercase">
+                  <span className="bg-white px-3 text-[#5C677A] font-medium">
+                    O con correo
+                  </span>
+                </div>
               </div>
-            ) : (
-              <>
-                {globalError && <p className="text-sm text-destructive text-center mb-4">{globalError}</p>}
 
-                {view.type === 'login' && (
-                  <div className="space-y-4">
-                    {/* Botón de Telegram Widget */}
-                    <TelegramLoginWidget onLogin={handleSuccessfulLogin} isProcessing={isProcessing} />
+              <EmailLoginForm
+                onLogin={handleSuccessfulLogin}
+                setParentError={setGlobalError}
+                isProcessing={isProcessing}
+              />
 
-                    <div className="relative">
-                      <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-muted/30" /></div>
-                      <div className="relative flex justify-center text-xs uppercase">
-                        <span className="bg-card px-4 py-1 text-muted-foreground rounded-full">O con Email</span>
-                      </div>
-                    </div>
-                     <EmailLoginForm onLogin={handleSuccessfulLogin} setParentError={setGlobalError} isProcessing={isProcessing} />
-                    <div className="text-center text-sm text-muted-foreground">
-                      ¿No tienes una cuenta?{' '}
-                      <a href="/register" className="text-primary hover:text-primary/80 font-medium transition-colors">
-                        Regístrate
-                      </a>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </CardContent>
-        </Card>
+              <p className="text-center text-sm text-[#4B5563] pt-1">
+                ¿No tienes una cuenta?{' '}
+                <Link
+                  href="/register"
+                  className="text-[#2D5BFF] hover:text-[#1E46E0] font-semibold underline underline-offset-2"
+                >
+                  Crear cuenta
+                </Link>
+              </p>
+            </div>
+          )}
+        </div>
+
+        <p className="text-center text-[12.5px] text-[#5C677A] mt-5 leading-relaxed">
+          En Beta utiliza únicamente archivos de prueba sin datos personales ni
+          confidenciales.{' '}
+          <Link href="/terminos" className="underline text-[#0A0F1A]">
+            Términos
+          </Link>{' '}
+          &middot;{' '}
+          <Link href="/privacidad" className="underline text-[#0A0F1A]">
+            Privacidad
+          </Link>
+        </p>
       </div>
     </main>
   );

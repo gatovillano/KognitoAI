@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
+from telegram.error import InvalidToken
 from telegram.ext import Application
 
 from telegram_gateway.config import config
@@ -78,7 +79,19 @@ async def lifespan(app: FastAPI):
     register_workspace_handlers(ptb_app)
 
     # Inicializar la aplicación PTB
-    await ptb_app.initialize()
+    try:
+        await ptb_app.initialize()
+    except InvalidToken:
+        # El token configurado no es válido (p. ej. un marcador de desarrollo
+        # o un token revocado). Telegram rechaza la conexión al arrancar.
+        logger.error(
+            "❌ El token de Telegram es inválido (Unauthorized). "
+            "Genera un token real con /newtoken en BotFather y actualiza TELEGRAM_BOT_TOKEN. "
+            "El gateway iniciará en modo sin bot (solo health check)."
+        )
+        yield
+        return
+
     app.state.ptb_app = ptb_app
 
     # Configurar los comandos para el autocompletado en Telegram
@@ -94,6 +107,23 @@ async def lifespan(app: FastAPI):
         logger.info("✅ Autocompletado de comandos registrado con éxito en Telegram.")
     except Exception as e:
         logger.error(f"❌ No se pudieron registrar los comandos de autocompletado en Telegram: {e}")
+
+    # Configurar el botón de menú inferior (Menu Button WebApp)
+    if config.webapp_url:
+        try:
+            from telegram import MenuButtonWebApp, WebAppInfo
+            raw_url = config.webapp_url.strip()
+            base_url = raw_url.rstrip("/")
+            if not ("/telegram-panel" in base_url or "/telegram-table" in base_url):
+                panel_url = f"{base_url}/telegram-panel"
+            else:
+                panel_url = base_url
+            await ptb_app.bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="🚀 Panel", web_app=WebAppInfo(url=panel_url))
+            )
+            logger.info(f"✅ Botón de menú WebApp configurado globalmente apuntando a: {panel_url}")
+        except Exception as e:
+            logger.error(f"❌ Error al configurar el MenuButtonWebApp: {e}")
 
     # Re-programar recordatorios pendientes (API-based, no DB directa)
     await reschedule_pending_reminders(ptb_app)

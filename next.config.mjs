@@ -15,6 +15,9 @@ try {
 }
 
 const nextConfig = {
+  experimental: {
+    middlewareClientMaxBodySize: '100mb',
+  },
   allowedDevOrigins: ['kognito.cuerpolibre.cl', 'webapp3.cuerpolibre.cl', 'kognitoai.cloud'],
   images: {
     unoptimized: true,
@@ -35,6 +38,31 @@ const nextConfig = {
         source: '/',
         destination: '/presentacion',
         permanent: false,
+      },
+      {
+        source: '/setup',
+        destination: '/register',
+        permanent: false,
+      },
+      {
+        source: '/presentacion/casos',
+        destination: '/presentacion',
+        statusCode: 301,
+      },
+      {
+        source: '/presentacion/funcionamiento',
+        destination: '/presentacion',
+        statusCode: 301,
+      },
+      {
+        source: '/presentacion/faq',
+        destination: '/presentacion',
+        statusCode: 301,
+      },
+      {
+        source: '/presentacion/contacto',
+        destination: '/beta',
+        statusCode: 301,
       },
       {
         source: '/.well-known/caldav',

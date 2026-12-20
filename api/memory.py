@@ -105,6 +105,12 @@ async def add_user_vector_memory(
             type=request.type,
             topic=request.title # Usamos el título como topic para fácil referencia
         )
+        try:
+            from knowledge_graph.memory_graph_processor import schedule_memory_graph_processing
+            import asyncio
+            asyncio.create_task(schedule_memory_graph_processing(account_id=current_account_id))
+        except Exception as graph_err:
+            logger.warning(f"No se pudo programar procesamiento de grafo para nueva memoria: {graph_err}")
         logger.info(f"Memoria añadida exitosamente para el usuario: {current_account_id}") # Log para depuración
         return {"message": "Memoria añadida exitosamente."}
     except Exception as e:

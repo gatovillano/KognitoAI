@@ -36,6 +36,11 @@ export default function PresentacionClientLayout({
     setMobileMenuOpen(false);
   }, [pathname]);
 
+  // La nueva Landing Page oficial v3 (/presentacion) usa su propio layout 100% Modo Día
+  if (pathname === "/presentacion") {
+    return <>{children}</>;
+  }
+
   const navLinks = [
     { name: "Inicio", href: "/presentacion" },
     { name: "Tecnología", href: "/presentacion/funcionamiento" },

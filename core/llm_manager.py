@@ -22,12 +22,84 @@ from langchain_core.messages import (
 )  # Importar BaseMessage y HumanMessage
 from core.config import settings
 from core.database import SessionLocal, Account, UserSecret
+from core.llm_cache import (
+    current_active_workspace_id,
+    get_active_workspace_id,
+    reset_active_workspace_id,
+    set_active_workspace_id,
+    wrap_llm_with_cache,
+)
 from core.repositories.secret_repository import SecretRepository
+from utils.url_safety import SSRFValidationError, require_safe_llm_api_base
+from contextvars import ContextVar
 import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 SYSTEM_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
+
+# ContextVar para propagar el account_id del usuario a través de llamadas asíncronas y subgrafos
+current_active_account_id: ContextVar[Optional[str]] = ContextVar("current_active_account_id", default=None)
+
+
+def set_active_account_id(account_id: Optional[Union[str, uuid.UUID]]) -> Any:
+    """Fija el account_id activo en el contexto asíncrono actual."""
+    if account_id:
+        return current_active_account_id.set(str(account_id))
+    return None
+
+
+def get_active_account_id() -> Optional[str]:
+    """Obtiene el account_id activo del contexto asíncrono actual."""
+    return current_active_account_id.get()
+
+
+# ContextVar para sobreescritura dinámica del LLM del cliente
+current_client_llm_override: ContextVar[Optional[Dict[str, Any]]] = ContextVar("current_client_llm_override", default=None)
+
+
+def set_client_llm_override(config: Optional[Dict[str, Any]]) -> Any:
+    """Fija la configuración o sobreescritura de LLM del cliente en el contexto asíncrono actual."""
+    return current_client_llm_override.set(config)
+
+
+def get_client_llm_override() -> Optional[Dict[str, Any]]:
+    """Obtiene la configuración o sobreescritura de LLM del cliente en el contexto asíncrono actual."""
+    return current_client_llm_override.get()
+
+
+class DynamicClientAccount:
+    """Representa la configuración de LLM personalizada provista directamente por el cliente."""
+    def __init__(
+        self,
+        llm_model: str,
+        llm_provider: str,
+        fast_llm_model: Optional[str] = None,
+        fast_llm_provider: Optional[str] = None,
+        llm_api_base: Optional[str] = None,
+        llm_temperature: Optional[float] = None,
+        id: Optional[uuid.UUID] = None,
+    ):
+        self.id = id or uuid.uuid4()
+        self.llm_model = llm_model
+        self.llm_provider = llm_provider
+        self.fast_llm_model = fast_llm_model or llm_model
+        self.fast_llm_provider = fast_llm_provider or llm_provider
+        self.vision_llm_model = None
+        self.vision_llm_provider = None
+        self.llm_api_base = llm_api_base
+        self.llm_temperature = llm_temperature
+
+
+class UnsafeLlmApiBaseError(ValueError):
+    """api_base de usuario/admin rechazada por controles anti-SSRF."""
+
+
+def _user_api_base(api_base: Optional[str], provider: str) -> Optional[str]:
+    try:
+        return require_safe_llm_api_base(api_base, provider)
+    except SSRFValidationError as exc:
+        raise UnsafeLlmApiBaseError(str(exc)) from exc
 
 
 async def ensure_system_account(db: AsyncSession) -> Account:
@@ -81,6 +153,109 @@ async def get_global_api_key(db: AsyncSession, provider: str) -> Optional[str]:
     return api_key
 
 
+_global_llm_fingerprint: Optional[str] = None
+
+# API Keys globales de herramientas que el administrador puede configurar desde
+# /admin/settings y que las tools leen desde os.environ / settings.
+GLOBAL_TOOL_SECRET_SETTINGS_MAP: Dict[str, Optional[str]] = {
+    "TAVILY_API_KEY": "tavily_api_key",
+    "SERPER_API_KEY": None,
+    "ELEVENLABS_API_KEY": None,
+    "GITHUB_TOKEN": "github_token",
+}
+_env_baseline_tool_secrets: Optional[Dict[str, Optional[str]]] = None
+
+
+async def sync_global_tool_secrets_to_runtime(db: AsyncSession) -> None:
+    """Sincroniza los secretos globales de herramientas (Brave, Tavily, etc.)
+    desde la cuenta del sistema en DB hacia os.environ y settings en memoria.
+
+    Si se elimina un secreto de DB, restaura el valor original de .env (o lo limpia).
+    """
+    global _env_baseline_tool_secrets
+    if _env_baseline_tool_secrets is None:
+        _env_baseline_tool_secrets = {
+            k: os.environ.get(k) for k in GLOBAL_TOOL_SECRET_SETTINGS_MAP
+        }
+
+    try:
+        await ensure_system_account(db)
+        secret_repo = SecretRepository(db)
+        synced_keys: List[str] = []
+        for key_name, settings_attr in GLOBAL_TOOL_SECRET_SETTINGS_MAP.items():
+            db_val = await secret_repo.get_decrypted_secret(SYSTEM_ACCOUNT_ID, key_name)
+            db_val = _sanitize_ascii(db_val).strip() if db_val else None
+            if db_val:
+                os.environ[key_name] = db_val
+                if settings_attr and hasattr(settings, settings_attr):
+                    setattr(settings, settings_attr, db_val)
+                synced_keys.append(key_name)
+            else:
+                baseline = _env_baseline_tool_secrets.get(key_name)
+                if baseline:
+                    os.environ[key_name] = baseline
+                else:
+                    os.environ.pop(key_name, None)
+                if settings_attr and hasattr(settings, settings_attr):
+                    setattr(settings, settings_attr, baseline)
+        if synced_keys:
+            logger.info(
+                f"🔑 Secretos globales de herramientas sincronizados en runtime: {', '.join(synced_keys)}"
+            )
+    except Exception as e:
+        logger.warning(f"No se pudieron sincronizar secretos globales de herramientas: {e}")
+
+
+async def _compute_global_llm_fingerprint(db: AsyncSession) -> str:
+    """Genera una firma liviana del estado global en DB (settings + secretos del sistema).
+
+    Permite sincronizar múltiples workers de uvicorn cuando un administrador
+    actualiza el modelo global o sus API keys desde el panel /admin/llm-settings.
+    """
+    import hashlib
+    from core.database import SystemSettings, UserSecret
+
+    raw_settings = ""
+    try:
+        res = await db.execute(
+            select(SystemSettings.value).where(SystemSettings.key == "global_llm_settings")
+        )
+        val = res.scalar_one_or_none()
+        raw_settings = val or ""
+    except Exception as e:
+        logger.warning(f"No se pudo leer global_llm_settings para fingerprint: {e}")
+
+    secret_parts: List[str] = []
+    try:
+        sres = await db.execute(
+            select(UserSecret.key_name, UserSecret.updated_at)
+            .where(UserSecret.account_id == SYSTEM_ACCOUNT_ID)
+            .order_by(UserSecret.key_name.asc())
+        )
+        for key_name, updated_at in sres.all():
+            secret_parts.append(f"{key_name}:{updated_at.isoformat() if updated_at else ''}")
+    except Exception as e:
+        logger.warning(f"No se pudo leer secretos globales para fingerprint: {e}")
+
+    payload = f"{raw_settings}||{'|'.join(secret_parts)}"
+    return hashlib.sha256(payload.encode("utf-8", errors="ignore")).hexdigest()
+
+
+async def ensure_global_llms_fresh(db: AsyncSession) -> None:
+    """Recarga los LLMs globales en este worker si la configuración en DB cambió."""
+    global _global_llm_fingerprint
+    try:
+        current_fp = await _compute_global_llm_fingerprint(db)
+        if current_fp != _global_llm_fingerprint:
+            logger.info(
+                "🔄 Detectado cambio en global_llm_settings o secretos globales en DB; "
+                "reinicializando LLMs globales en este worker."
+            )
+            await initialize_llms()
+    except Exception as e:
+        logger.warning(f"No se pudo verificar frescura de LLMs globales: {e}")
+
+
 # Asegúrate de que litellm elimine parámetros no soportados globalmente
 litellm.drop_params = True
 
@@ -132,6 +307,10 @@ def detect_provider_from_model(model_name: str) -> str:
         return "openai"
 
     model_lower = model_name.lower()
+
+    # Modelos de Antigravity (comprobar antes de gemini/google para evitar falsos positivos)
+    if "antigravity" in model_lower:
+        return "antigravity"
 
     # Modelos de Gemini/Google
     if any(x in model_lower for x in ["gemini", "google"]):
@@ -219,6 +398,7 @@ def get_provider_from_model_or_fallback(
         prefix = model_name.split("/")[0].lower()
         # Validar que sea un proveedor conocido
         known_providers = [
+            "antigravity",
             "gemini",
             "google",
             "openai",
@@ -394,18 +574,49 @@ def clear_user_llm_cache(account_id: Union[str, uuid.UUID]):
 
 
 def get_main_llm() -> Optional[ChatLiteLLM]:  # More specific return type
-    """Returns the initialized main agent LLM instance."""
-    return _main_agent_llm_instance
+    """Returns the initialized main agent LLM instance, prioritizing the active user model."""
+    acc_id = current_active_account_id.get()
+    if acc_id and (acc_id, "main") in _llm_cache:
+        instance, ts = _llm_cache[(acc_id, "main")]
+        if time.time() - ts < _LLM_CACHE_TTL:
+            return wrap_llm_with_cache(instance, account_id=acc_id)
+    return wrap_llm_with_cache(_main_agent_llm_instance, account_id=acc_id)
 
 
 def get_fast_llm() -> Optional[ChatLiteLLM]:  # More specific return type
-    """Returns the initialized fast task LLM instance, or the main one as a fallback."""
-    return _fast_task_llm_instance or _main_agent_llm_instance
+    """Returns the initialized fast task LLM instance, prioritizing the active user model."""
+    acc_id = current_active_account_id.get()
+    if acc_id:
+        if (acc_id, "fast") in _llm_cache:
+            instance, ts = _llm_cache[(acc_id, "fast")]
+            if time.time() - ts < _LLM_CACHE_TTL:
+                return wrap_llm_with_cache(instance, account_id=acc_id)
+        if (acc_id, "main") in _llm_cache:
+            instance, ts = _llm_cache[(acc_id, "main")]
+            if time.time() - ts < _LLM_CACHE_TTL:
+                return wrap_llm_with_cache(instance, account_id=acc_id)
+    return wrap_llm_with_cache(
+        _fast_task_llm_instance or _main_agent_llm_instance,
+        account_id=acc_id,
+    )
 
 
 def get_vision_llm() -> Optional[ChatLiteLLM]:
-    """Returns the initialized vision LLM instance for multimodal tasks."""
-    return _vision_llm_instance or _main_agent_llm_instance
+    """Returns the initialized vision LLM instance, prioritizing the active user model."""
+    acc_id = current_active_account_id.get()
+    if acc_id:
+        if (acc_id, "vision") in _llm_cache:
+            instance, ts = _llm_cache[(acc_id, "vision")]
+            if time.time() - ts < _LLM_CACHE_TTL:
+                return wrap_llm_with_cache(instance, account_id=acc_id)
+        if (acc_id, "main") in _llm_cache:
+            instance, ts = _llm_cache[(acc_id, "main")]
+            if time.time() - ts < _LLM_CACHE_TTL:
+                return wrap_llm_with_cache(instance, account_id=acc_id)
+    return wrap_llm_with_cache(
+        _vision_llm_instance or _main_agent_llm_instance,
+        account_id=acc_id,
+    )
 
 
 def _get_llm_signature(
@@ -584,30 +795,82 @@ def _sanitize_llm_kwargs(kwargs: dict) -> dict:
 
 
 async def get_llm_for_user(
-    account_id: str, purpose: str = "main"
+    account_id: Optional[str] = None, purpose: str = "main"
 ) -> Optional[ChatLiteLLM]:
     """
     Returns a customized LLM instance for a specific user based on their settings.
     If the user has no custom settings, returns the global default instance.
     """
-    if not account_id:
-        return get_main_llm()
+    # 0. Si hay sobreescritura directa de LLM del cliente en el contexto activo
+    client_override = current_client_llm_override.get()
+    client_api_key = None
+    account = None
+    if client_override:
+        ov_model = None
+        ov_provider = None
+        if purpose == "fast" and client_override.get("fast_llm_model"):
+            ov_model = client_override.get("fast_llm_model")
+            ov_provider = client_override.get("fast_llm_provider")
+        elif client_override.get("llm_model") or client_override.get("model"):
+            ov_model = client_override.get("llm_model") or client_override.get("model")
+            ov_provider = client_override.get("llm_provider") or client_override.get("provider")
 
-    # Check cache first to avoid repeated DB queries
-    cache_key = (account_id, purpose)
-    if cache_key in _llm_cache:
+        if ov_model:
+            logger.info(f"🎯 Usando LLM del cliente provisto en contexto: {ov_model} ({ov_provider or 'auto'}) [propósito: {purpose}]")
+            account = DynamicClientAccount(
+                llm_model=ov_model,
+                llm_provider=ov_provider or detect_provider_from_model(ov_model),
+                fast_llm_model=client_override.get("fast_llm_model"),
+                fast_llm_provider=client_override.get("fast_llm_provider"),
+                llm_api_base=client_override.get("api_base"),
+                llm_temperature=client_override.get("temperature"),
+            )
+            client_api_key = client_override.get("api_key")
+
+    eff_account_id = account_id or get_active_account_id() or os.environ.get("KOGNITO_ACCOUNT_ID")
+    if eff_account_id == "api_user":
+        eff_account_id = os.environ.get("KOGNITO_ACCOUNT_ID") or get_active_account_id()
+
+    account_uuid: Optional[uuid.UUID] = None
+    if eff_account_id and eff_account_id != "api_user":
+        try:
+            account_uuid = uuid.UUID(str(eff_account_id))
+        except (ValueError, AttributeError):
+            account_uuid = None
+
+    # Check cache first to avoid repeated DB queries (solo si no es dynamic override)
+    cache_account_id = (
+        str(account_uuid or eff_account_id)
+        if (account_uuid or (eff_account_id and eff_account_id != "api_user"))
+        else None
+    )
+    cache_key = (str(account_uuid or eff_account_id or "default_client"), purpose)
+    if not account and cache_key in _llm_cache:
         instance, ts = _llm_cache[cache_key]
         if time.time() - ts < _LLM_CACHE_TTL:
-            return instance
+            return wrap_llm_with_cache(instance, account_id=cache_account_id)
         else:
             del _llm_cache[cache_key]
 
     try:
         async with SessionLocal() as db:
-            # 1. Obtener ajustes del usuario
-            account = await db.get(Account, uuid.UUID(account_id))
+            # 1. Obtener ajustes del usuario si no fueron inyectados por DynamicClientAccount
             if not account:
-                return get_main_llm()
+                if account_uuid:
+                    account = await db.get(Account, account_uuid)
+
+                # Si no se encontró cuenta por UUID o se pasó "api_user", buscar la cuenta de cliente real (no sistema)
+                if not account:
+                    res = await db.execute(
+                        select(Account)
+                        .where(Account.id != SYSTEM_ACCOUNT_ID)
+                        .order_by(Account.created_at.asc())
+                    )
+                    account = res.scalars().first()
+
+                if not account:
+                    await ensure_global_llms_fresh(db)
+                    return get_main_llm()
 
             # Determinar qué modelo y proveedor usar
             model_target = account.llm_model
@@ -623,6 +886,17 @@ async def get_llm_for_user(
                     model_target = account.vision_llm_model
                 if account.vision_llm_provider:
                     provider_target = account.vision_llm_provider
+
+            # Auto-detección de proveedor Antigravity por prefijo de modelo
+            if (
+                model_target
+                and (model_target.startswith("antigravity/") or "antigravity" in (provider_target or "").lower())
+                and provider_target != "antigravity"
+            ):
+                logger.info(
+                    f"Detectado modelo Antigravity: {model_target}. Forzando provider a 'antigravity'."
+                )
+                provider_target = "antigravity"
 
             # Auto-detección de proveedor Kilocode por prefijo de modelo
             if (
@@ -655,6 +929,7 @@ async def get_llm_for_user(
 
             # Si el usuario no tiene proveedor o modelo configurado, usar global
             if not provider_target or not model_target:
+                await ensure_global_llms_fresh(db)
                 if purpose == "fast":
                     return get_fast_llm()
                 if purpose == "vision":
@@ -662,6 +937,7 @@ async def get_llm_for_user(
                 return get_main_llm()
 
             # 2. Obtener API Key de los secretos
+            api_key = client_api_key
             secret_repo = SecretRepository(db)
             api_key_name = None
             if provider_target.lower().replace("_", "-") in ["gemini", "google"]:
@@ -673,11 +949,12 @@ async def get_llm_for_user(
                 api_key_name or f"{provider_target.upper().replace('-', '_')}_API_KEY"
             )
 
-            # Intentar obtener la API key del usuario
-            api_key = await secret_repo.get_decrypted_secret(account.id, key_to_search)
+            # Intentar obtener la API key del usuario si no fue provista por el cliente
+            if not api_key:
+                api_key = await secret_repo.get_decrypted_secret(account.id, key_to_search)
             if api_key:
                 logger.info(
-                    f"🔑 Clave encontrada para {key_to_search}: {api_key[:4]}...{api_key[-4:] if len(api_key) > 8 else ''}"
+                    f"🔑 Clave encontrada para {key_to_search}"
                 )
             else:
                 # Si no está en el usuario, intentar en los secretos globales del sistema
@@ -687,7 +964,7 @@ async def get_llm_for_user(
                 )
                 if api_key:
                     logger.info(
-                        f"🔑 Clave GLOBAL encontrada para {key_to_search}: {api_key[:4]}...{api_key[-4:] if len(api_key) > 8 else ''}"
+                        f"🔑 Clave GLOBAL encontrada para {key_to_search}"
                     )
                 else:
                     logger.warning(
@@ -767,10 +1044,12 @@ async def get_llm_for_user(
                     f"⚠️ El modelo configurado por el usuario '{model_target}' (proveedor '{provider_target}') "
                     f"requiere API Key pero no se encontró ninguna disponible. Usando automáticamente el modelo configurado por el administrador."
                 )
+                await ensure_global_llms_fresh(db)
                 admin_llm = _get_global_llm_for_purpose(purpose)
                 if admin_llm:
-                    _llm_cache[cache_key] = (admin_llm, time.time())
-                    return admin_llm
+                    wrapped_admin = wrap_llm_with_cache(admin_llm, account_id=cache_account_id)
+                    _llm_cache[cache_key] = (wrapped_admin, time.time())
+                    return wrapped_admin
 
             # 3. Construir instancia personalizada
             llm_kwargs = {
@@ -790,14 +1069,21 @@ async def get_llm_for_user(
                 llm_kwargs["api_key"] = api_key
 
             # --- FIX: Manejo específico para OpenRouter ---
+            # NOTA: No fijar api_base manualmente. LiteLLM ya routea
+            # "openrouter/..." al endpoint correcto y elimina el prefijo
+            # al enviar el model ID a OpenRouter. Fijar api_base lo trata
+            # como endpoint OpenAI genérico y envía el prefijo verbatim,
+            # lo que OpenRouter rechaza con "is not a valid model ID".
             if provider_target.lower() == "openrouter":
-                llm_kwargs["api_base"] = "https://openrouter.ai/api/v1"
-
                 # Paso 1: Obtener el ID real del modelo
                 actual_id = normalize_openrouter_model_name(model_target)
 
                 # Paso 2: Añadir prefijo openrouter/ para LiteLLM
                 llm_kwargs["model_name"] = f"openrouter/{actual_id}"
+                if "custom_llm_provider" in llm_kwargs:
+                    del llm_kwargs["custom_llm_provider"]
+                # Asegurar que no se herede un api_base de otro proveedor
+                llm_kwargs.pop("api_base", None)
 
                 # No forzar provider=openai para que LiteLLM reconozca openrouter/ y elimine el prefijo al enviar
                 if "provider" in llm_kwargs:
@@ -827,8 +1113,13 @@ async def get_llm_for_user(
                 # LiteLLM requiere una api_key aunque el servidor no la necesite
                 if not llm_kwargs.get("api_key"):
                     llm_kwargs["api_key"] = "local-key"
-                if account.llm_api_base:
-                    llm_kwargs["api_base"] = account.llm_api_base.rstrip("/")
+                validated_base = _user_api_base(account.llm_api_base, provider_target)
+                if validated_base:
+                    llm_kwargs["api_base"] = validated_base
+                elif account.llm_api_base:
+                    raise UnsafeLlmApiBaseError(
+                        "api_base no permitida para openai-compatible."
+                    )
                 else:
                     logger.warning(
                         "openai-compatible requiere una API Base URL pero no está configurada."
@@ -841,104 +1132,75 @@ async def get_llm_for_user(
                 )
 
             elif provider_target.lower().replace("_", "-") == "ollama-cloud":
-                # Ollama Cloud: https://docs.ollama.com/cloud
-                # API base: https://api.ollama.com/v1 (o la personalizada del usuario)
+                from core.ollama_direct import OllamaDirectChatModel, normalize_ollama_base_url
 
-                api_base_str = account.llm_api_base
-                if api_base_str:
-                    if not api_base_str.startswith("http"):
-                        # Si no tiene protocolo, detectar si es local o público
-                        is_likely_local = any(
-                            x in api_base_str.lower()
-                            for x in [
-                                "localhost",
-                                "127.0.0.1",
-                                "host.docker.internal",
-                                "192.168.",
-                                "10.",
-                                "172.",
-                            ]
-                        )
-                        protocol = "http" if is_likely_local else "https"
-                        api_base_str = f"{protocol}://{api_base_str}"
-                    api_base_str = api_base_str.rstrip("/")
-
-                    logger.info(f"☁️ Ollama URL final: {api_base_str}")
-
-                    llm_kwargs["api_base"] = api_base_str
-                else:
-                    llm_kwargs["api_base"] = "https://api.ollama.com/v1"
-
-                # Autenticación: Bearer token en header
-                if api_key:
-                    llm_kwargs["headers"] = {"Authorization": f"Bearer {api_key}"}
-                    logger.info(
-                        f"☁️ Ollama Cloud: API Key configurada (len={len(api_key)})"
-                    )
-                else:
-                    logger.warning("☁️ Ollama Cloud: SIN API Key!")
-
-                # Usar ollama_chat/ para forzar endpoint /api/chat
-                # Pero el modelo real debe enviarse en el campo "model"
+                api_base_str = normalize_ollama_base_url(
+                    _user_api_base(account.llm_api_base, "ollama-cloud")
+                    or "https://api.ollama.com"
+                )
                 actual_model = model_target.split("/")[-1].strip()
-                llm_kwargs["model_name"] = f"ollama_chat/{actual_model}"
-                llm_kwargs["custom_llm_provider"] = "ollama"
-                # Forzar que el modelo real se envíe a Ollama
-                llm_kwargs["extra_body"] = {"model": actual_model}
 
                 logger.info(
-                    f"☁️ Ollama Cloud: model={llm_kwargs['model_name']}, actual={actual_model}, base={llm_kwargs.get('api_base')}"
+                    f"☁️ Ollama Cloud (Direct): model={actual_model}, base={api_base_str}"
                 )
 
-            elif "ollama" in provider_target.lower():
-                # Usar la URL configurada en settings como fallback para ollama local
-                logger.info(
-                    f"DEBUG OLLAMA: account.llm_api_base={account.llm_api_base}, settings.ollama_api_url={settings.ollama_api_url}"
+                llm_instance = wrap_llm_with_cache(
+                    OllamaDirectChatModel(
+                        model_name=actual_model,
+                        base_url=api_base_str,
+                        fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                        api_key=api_key,
+                        timeout=settings.llm_request_timeout,
+                    ),
+                    account_id=cache_account_id,
                 )
-                api_base_str = (
-                    account.llm_api_base
+                _llm_cache[cache_key] = (llm_instance, time.time())
+                return llm_instance
+
+            elif "ollama" in provider_target.lower() or "ollama" in model_target.lower():
+                from core.ollama_direct import OllamaDirectChatModel, normalize_ollama_base_url
+
+                api_base_str = normalize_ollama_base_url(
+                    _user_api_base(account.llm_api_base, "ollama")
                     or settings.ollama_api_url
                     or "http://host.docker.internal:11434"
                 )
-
-                if api_base_str and not api_base_str.startswith("http"):
-                    # Si no tiene protocolo, detectar si es local o público
-                    is_likely_local = any(
-                        x in api_base_str.lower()
-                        for x in [
-                            "localhost",
-                            "127.0.0.1",
-                            "host.docker.internal",
-                            "192.168.",
-                            "10.",
-                            "172.",
-                        ]
-                    )
-                    protocol = "http" if is_likely_local else "https"
-                    api_base_str = f"{protocol}://{api_base_str}"
-
-                api_base_str = api_base_str.rstrip("/")
-
-                logger.info(f"☁️ Ollama Local URL: {api_base_str}")
-
-                llm_kwargs["api_base"] = api_base_str
-
-                # Usar ollama_chat/ para forzar endpoint /api/chat
                 actual_model = model_target.split("/")[-1].strip()
-                llm_kwargs["model_name"] = f"ollama_chat/{actual_model}"
-                llm_kwargs["custom_llm_provider"] = "ollama"
-                # Forzar que el modelo real se envíe a Ollama
-                llm_kwargs["extra_body"] = {"model": actual_model}
 
                 logger.info(
-                    f"☁️ Ollama Local URL: {api_base_str}, model: {llm_kwargs['model_name']}, actual: {actual_model}"
+                    f"☁️ Ollama Local (Direct): model={actual_model}, base={api_base_str}"
                 )
 
-                # Si el usuario NO está usando ollama-cloud pero proporcionó una API Key,
-                # a veces es mejor NO enviarla si es local para evitar errores de 401.
-                if api_key:
-                    logger.info("ℹ️ Ignorando API Key para Ollama local.")
-                    llm_kwargs.pop("api_key", None)
+                llm_instance = wrap_llm_with_cache(
+                    OllamaDirectChatModel(
+                        model_name=actual_model,
+                        base_url=api_base_str,
+                        fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                        timeout=settings.llm_request_timeout,
+                    ),
+                    account_id=cache_account_id,
+                )
+                _llm_cache[cache_key] = (llm_instance, time.time())
+                return llm_instance
+
+            elif "antigravity" in provider_target.lower() or "antigravity" in model_target.lower():
+                from core.antigravity_direct import AntigravityChatModel
+
+                actual_model = model_target.strip()
+                logger.info(
+                    f"🛸 Google Antigravity (Direct): model={actual_model}"
+                )
+
+                llm_instance = wrap_llm_with_cache(
+                    AntigravityChatModel(
+                        model_name=actual_model,
+                        temperature=account.llm_temperature if account and hasattr(account, "llm_temperature") else None,
+                        timeout=settings.llm_request_timeout,
+                    ),
+                    account_id=cache_account_id,
+                )
+                _llm_cache[cache_key] = (llm_instance, time.time())
+                return llm_instance
 
             elif provider_target.lower() == "kilocode":
                 # Kilocode Gateway - API unificada de IA (OpenAI-compatible)
@@ -966,9 +1228,32 @@ async def get_llm_for_user(
                     f"🚀 Kilocode Gateway configurado: {llm_kwargs['model_name']} en {llm_kwargs['api_base']}"
                 )
 
+            elif provider_target.lower() == "inceptionlabs":
+                llm_kwargs["api_base"] = "https://api.inceptionlabs.ai/v1"
+
+                if api_key:
+                    llm_kwargs["api_key"] = api_key
+
+                actual_model = model_target
+                if actual_model.startswith("inceptionlabs/"):
+                    actual_model = actual_model[len("inceptionlabs/") :]
+
+                llm_kwargs["model_name"] = f"openai/{actual_model}"
+                llm_kwargs["custom_llm_provider"] = "openai"
+
+                if "provider" in llm_kwargs:
+                    del llm_kwargs["provider"]
+
+                logger.info(
+                    f"🔮 InceptionLabs configurado: {llm_kwargs['model_name']} en {llm_kwargs['api_base']}"
+                )
+
             elif provider_target.lower() == "nvidia":
                 # NVIDIA AI Catalog / NIM API (OpenAI-compatible)
-                llm_kwargs["api_base"] = account.llm_api_base or "https://integrate.api.nvidia.com/v1"
+                llm_kwargs["api_base"] = (
+                    _user_api_base(account.llm_api_base, "nvidia")
+                    or "https://integrate.api.nvidia.com/v1"
+                )
 
                 if api_key:
                     llm_kwargs["api_key"] = api_key
@@ -999,9 +1284,13 @@ async def get_llm_for_user(
                 )
 
             elif account.llm_api_base and ("http" in account.llm_api_base):
-                # Solo usar api_base si parece una URL válida (contiene http)
-                # Esto previene el uso de valores accidentales como correos electrónicos
-                llm_kwargs["api_base"] = account.llm_api_base
+                validated_base = _user_api_base(account.llm_api_base, provider_target)
+                if validated_base:
+                    llm_kwargs["api_base"] = validated_base
+                else:
+                    raise UnsafeLlmApiBaseError(
+                        f"api_base no permitida para {provider_target}."
+                    )
 
             # Configuraciones específicas por proveedor (LiteLLM)
             if (
@@ -1038,8 +1327,7 @@ async def get_llm_for_user(
             llm_instance = ChatLiteLLM(**llm_kwargs)
             if "custom_llm_provider" in llm_kwargs:
                 llm_instance.custom_llm_provider = llm_kwargs["custom_llm_provider"]
-            elif provider_target.lower() == "openrouter":
-                llm_instance.custom_llm_provider = "openrouter"
+            llm_instance = wrap_llm_with_cache(llm_instance, account_id=cache_account_id)
             # Cache the instance for future calls
             _llm_cache[cache_key] = (llm_instance, time.time())
             return llm_instance
@@ -1050,6 +1338,45 @@ async def get_llm_for_user(
             exc_info=True,
         )
         return _get_global_llm_for_purpose(purpose)
+
+
+async def get_llm(
+    account_id: Optional[str] = None,
+    purpose: str = "main",
+    model: Optional[str] = None,
+    provider: Optional[str] = None,
+    api_key: Optional[str] = None,
+    api_base: Optional[str] = None,
+    temperature: Optional[float] = None,
+    **kwargs: Any,
+) -> Optional[ChatLiteLLM]:
+    """
+    Obtiene la instancia de LLM para el cliente.
+
+    1. Si se proporcionan parámetros específicos del cliente (model, provider, etc.),
+       establece la sobreescritura y construye la instancia dinámicamente.
+    2. Si se proporciona `account_id` (o se resuelve la cuenta activa/cliente predeterminado),
+       obtiene el modelo configurado por el usuario en la base de datos.
+    3. Si no hay configuración disponible, recurre al modelo predeterminado del sistema según el propósito.
+    """
+    if model:
+        override = {
+            "llm_model": model,
+            "llm_provider": provider or detect_provider_from_model(model),
+            "fast_llm_model": kwargs.get("fast_llm_model"),
+            "fast_llm_provider": kwargs.get("fast_llm_provider"),
+            "api_key": api_key,
+            "api_base": api_base,
+            "temperature": temperature,
+        }
+        token = set_client_llm_override(override)
+        try:
+            return await get_llm_for_user(account_id=account_id, purpose=purpose)
+        finally:
+            current_client_llm_override.reset(token)
+
+    return await get_llm_for_user(account_id=account_id, purpose=purpose)
+
 
 
 async def get_configured_fallback_llm(
@@ -1107,6 +1434,145 @@ async def get_configured_fallback_llm(
     return None
 
 
+BETA_KILOCODE_API_BASE = "https://api.kilo.ai/api/gateway"
+
+
+def _beta_provider() -> str:
+    """Proveedor FIJO del gateway público beta: Kilo Code (B3).
+
+    Se ignora cualquier override (p. ej. BETA_LLM_PROVIDER=gemini): la ruta
+    pública beta jamás construye un LLM Gemini/Google ni usa la clave
+    global de Google. El BYOK interno (get_llm_for_user) no pasa por aquí.
+    """
+    return "kilocode"
+
+
+def _build_beta_llm(model: str, api_key: str) -> Optional[ChatLiteLLM]:
+    """Construye el LLM del gateway beta para (modelo, clave) ya resueltos.
+
+    Proveedor FIJO Kilo Code (B3): replica el patrón interno de
+    get_llm_for_user para kilocode — api_base del gateway Kilo, modelo
+    ``openai/<id-sin-prefijo>`` y custom_llm_provider=openai. Nunca
+    construye un LLM Gemini/Google, un LLM global ni lee el modelo global.
+    """
+    model_id = str(model or "").strip()
+    if not model_id or not api_key:
+        return None
+    # Kilo Code (fijo): quitar prefijo kilocode/ y servir como openai/<id>.
+    bare = model_id[len("kilocode/"):] if model_id.lower().startswith("kilocode/") else model_id
+    return ChatLiteLLM(
+        model_name=f"openai/{bare}",
+        api_base=BETA_KILOCODE_API_BASE,
+        api_key=_sanitize_ascii(api_key),
+        custom_llm_provider="openai",
+        temperature=settings.llm_temperature,
+        streaming=True,
+        verbose=False,
+        max_retries=0,
+        timeout=settings.llm_request_timeout,
+    )
+
+
+def get_beta_llm() -> Optional[ChatLiteLLM]:
+    """LLM del gateway público beta desde configuración de entorno (sync).
+
+    Fail-closed: usa SOLO la clave beta dedicada y el modelo beta
+    configurado (BETA_LLM_MODEL / BETA_ALLOWED_MODELS). Nunca lee secretos
+    de cuentas, nunca cae a la clave global de Google ni a los LLM
+    globales. Devuelve None si falta algo; el caller responde 503.
+
+    La ruta HTTP usa get_beta_llm_for_admin(), que además resuelve la
+    cuenta administradora (Kilo ya configurado por Sebastián).
+    """
+    # B3: proveedor fijo Kilo; jamás la clave beta Google ni la global.
+    api_key = _sanitize_ascii(getattr(settings, "beta_kilocode_api_key", None))
+    # Candado 5 (T3): solo el modelo beta explícito y aprobado por la
+    # allowlist. Nunca el modelo global (llm_model) como fallback.
+    try:
+        from core.beta_model_allowlist import resolve_beta_model
+
+        model = resolve_beta_model(
+            getattr(settings, "beta_llm_model", None),
+            allowed_models=getattr(settings, "beta_allowed_models", None),
+            configured_model=getattr(settings, "beta_llm_model", None),
+        )
+    except Exception:
+        return None
+    if not api_key or not model:
+        return None
+    return _build_beta_llm(model, api_key)
+
+
+async def get_beta_llm_for_admin(db, config=None) -> Optional[ChatLiteLLM]:
+    """LLM del gateway beta alineado a la cuenta administradora (Kilo).
+
+    Orden de resolución (fail-closed en cada paso, sin fallback a Google):
+    1. Modelo: BETA_LLM_MODEL explícito > llm_model de la cuenta admin
+       activa cuyo proveedor sea kilocode (o modelo con prefijo kilocode/).
+    2. Allowlist: BETA_ALLOWED_MODELS explícita > solo ese modelo.
+       Si el modelo resuelto no está en la allowlist efectiva -> None (503).
+    3. Clave: BETA_KILOCODE_API_KEY dedicada > KILOCODE_API_KEY guardada
+       en la cuenta administradora. Nunca la clave global de Google.
+    Devuelve None si falta modelo, allowlist o clave (caller -> 503).
+    """
+    provider = _beta_provider()
+    # Fast-path: config efectiva ya resuelta por el endpoint (DB > env > admin).
+    # Evita una segunda lectura de DB y garantiza que el modelo servido es
+    # exactamente el aprobado por la allowlist del paso 0.
+    if config is not None:
+        _cfg_model = str(getattr(config, "llm_model", "") or "").strip()
+        _cfg_key = _sanitize_ascii(getattr(config, "api_key", None))
+        if not _cfg_key:
+            return None
+        # Sin lista blanca en beta: si el endpoint ya resolvió un
+        # modelo pedido concreto (served_model), se honra tal cual.
+        _served = str(getattr(config, "served_model", "") or "").strip()
+        _model = _served or _cfg_model
+        if not _model:
+            return None
+        return _build_beta_llm(_model, _cfg_key)
+    try:
+        from core.beta_model_allowlist import (
+            normalize_beta_model_id,
+            parse_beta_allowed_models,
+            resolve_beta_model,
+        )
+
+        explicit_model = normalize_beta_model_id(getattr(settings, "beta_llm_model", None))
+        admin_account = None
+        admin_model = ""
+        admin_key = None
+        if db is not None:
+            result = await db.execute(
+                select(Account)
+                .where(Account.is_admin == True, Account.is_active == True)  # noqa: E712
+                .order_by(Account.created_at.asc())
+            )
+            for cand in result.scalars().all():
+                cand_provider = str(getattr(cand, "llm_provider", "") or "").strip().lower()
+                cand_model = str(getattr(cand, "llm_model", "") or "").strip()
+                if cand_provider == provider or cand_model.lower().startswith(f"{provider}/"):
+                    admin_account = cand
+                    admin_model = cand_model
+                    break
+            if admin_account is not None:
+                repo = SecretRepository(db)
+                # B3: solo la clave Kilo de la cuenta admin; nunca GEMINI/GOOGLE.
+                admin_key = await repo.get_decrypted_secret(admin_account.id, "KILOCODE_API_KEY")
+
+        configured = explicit_model or normalize_beta_model_id(admin_model)
+        allowed = parse_beta_allowed_models(getattr(settings, "beta_allowed_models", None)) or parse_beta_allowed_models(configured)
+        model = resolve_beta_model(configured, allowed_models=allowed, configured_model=configured)
+    except Exception:
+        return None
+
+    # B3: clave dedicada Kilo > clave Kilo de la cuenta admin. Nunca Google.
+    api_key = _sanitize_ascii(getattr(settings, "beta_kilocode_api_key", None)) or _sanitize_ascii(admin_key)
+    if not api_key or not model:
+        return None
+    return _build_beta_llm(model, api_key)
+
+
 def get_fallback_llm() -> Optional[ChatLiteLLM]:
     """Returns a global fallback LLM without forcing a provider not configured."""
     try:
@@ -1139,7 +1605,8 @@ async def _invoke_llm_cached(
             "El prompt debe ser una cadena o una lista de objetos BaseMessage."
         )
 
-    return await llm.ainvoke(messages)
+    cached_llm = wrap_llm_with_cache(llm)
+    return await cached_llm.ainvoke(messages)
 
 
 async def initialize_llms():
@@ -1147,7 +1614,8 @@ async def initialize_llms():
     Initializes the global instances of the LLMs (main and fast task)
     with a compliant rate limiter.
     """
-    global _main_agent_llm_instance, _fast_task_llm_instance, _vision_llm_instance
+    global _main_agent_llm_instance, _fast_task_llm_instance, _vision_llm_instance, _global_llm_fingerprint
+    _llm_cache.clear()
 
     # Detectar si hay una GPU disponible
     use_gpu = torch.cuda.is_available() if torch is not None else False
@@ -1170,6 +1638,8 @@ async def initialize_llms():
     try:
         async with SessionLocal() as db:
             db_settings = await get_global_llm_settings(db)
+            _global_llm_fingerprint = await _compute_global_llm_fingerprint(db)
+            await sync_global_tool_secrets_to_runtime(db)
             global_llm_provider = db_settings.get("llm_provider")
             global_llm_model = db_settings.get("llm_model")
             global_llm_temperature = db_settings.get("llm_temperature")
@@ -1193,16 +1663,28 @@ async def initialize_llms():
         if global_llm_temperature is not None
         else settings.llm_temperature
     )
-    eff_llm_api_base = global_llm_api_base or settings.llm_api_base
+    if global_llm_api_base:
+        provider_for_base = eff_llm_provider or detect_provider_from_model(
+            eff_llm_model or "openai"
+        )
+        eff_llm_api_base = require_safe_llm_api_base(
+            global_llm_api_base, provider_for_base
+        )
+    else:
+        eff_llm_api_base = settings.llm_api_base
 
-    eff_fast_llm_model = global_fast_llm_model or settings.fast_llm_model
+    eff_fast_llm_model = (
+        global_fast_llm_model or global_llm_model or settings.fast_llm_model
+    )
     eff_fast_llm_provider = get_provider_from_model_or_fallback(
-        eff_fast_llm_model, global_fast_llm_provider
+        eff_fast_llm_model, global_fast_llm_provider or global_llm_provider
     )
 
-    eff_vision_llm_model = global_vision_llm_model or settings.vision_model
+    eff_vision_llm_model = (
+        global_vision_llm_model or global_llm_model or settings.vision_model
+    )
     eff_vision_llm_provider = get_provider_from_model_or_fallback(
-        eff_vision_llm_model, global_vision_llm_provider
+        eff_vision_llm_model, global_vision_llm_provider or global_llm_provider
     )
 
     # 2. Cargar API Keys globales desde los secretos de la base de datos
@@ -1290,225 +1772,270 @@ async def initialize_llms():
     vision_api_key = _sanitize_ascii(vision_api_key) if vision_api_key else None
 
     # --- INICIALIZACIÓN DE MODELOS ---
+    providers_requiring_key = [
+        "gemini",
+        "google",
+        "google_ai_studio",
+        "openai",
+        "openrouter",
+        "anthropic",
+        "groq",
+        "deepseek",
+        "mistral",
+        "cerebras",
+        "kilocode",
+        "nvidia",
+        "ollama-cloud",
+    ]
+
     try:
-        logger.info(f"Inicializando LLM Principal: {eff_llm_model}")
-
-        llm_kwargs = {
-            "model_name": eff_llm_model,
-            "temperature": eff_llm_temperature,
-            "streaming": True,
-            "verbose": False,
-            "max_retries": 0,  # We handle rate limiting, so disable litellm's retries for this
-            "rate_limiter": gemini_rate_limiter,  # Pass the compliant rate limiter
-            "max_tokens": settings.deep_research_max_tokens,  # Allow for massive reports
-            "timeout": settings.llm_request_timeout,
-        }
-
-        if use_gpu:
-            llm_kwargs["device"] = "cuda"
-            llm_kwargs["force_redownload"] = (
-                True  # Forzar la descarga para asegurar la compatibilidad de la GPU
+        if not eff_llm_model:
+            logger.info("ℹ️ No hay modelo LLM principal configurado globalmente.")
+            _main_agent_llm_instance = None
+        elif not main_api_key and (eff_llm_provider or "").lower() in providers_requiring_key:
+            logger.warning(
+                f"⚠️ El modelo global '{eff_llm_model}' (proveedor '{eff_llm_provider}') "
+                f"requiere API Key pero no se encontró ninguna disponible. No se inicializará el LLM global."
             )
+            _main_agent_llm_instance = None
+        else:
+            logger.info(f"Inicializando LLM Principal: {eff_llm_model}")
+            llm_kwargs = {
+                "model_name": eff_llm_model,
+                "temperature": eff_llm_temperature,
+                "streaming": True,
+                "verbose": False,
+                "max_retries": 0,
+                "rate_limiter": gemini_rate_limiter,
+                "max_tokens": settings.deep_research_max_tokens,
+                "timeout": settings.llm_request_timeout,
+            }
 
-        if eff_llm_api_base:
-            llm_kwargs["api_base"] = eff_llm_api_base
+            if use_gpu:
+                llm_kwargs["device"] = "cuda"
+                llm_kwargs["force_redownload"] = True
 
-        if main_api_key:
-            llm_kwargs["api_key"] = main_api_key
+            if eff_llm_api_base:
+                llm_kwargs["api_base"] = eff_llm_api_base
 
-        # Configurar proveedor específico según el formato del modelo
-        model_lower = eff_llm_model.lower()
-
-        if "openrouter" in model_lower:
-            logger.info("🔧 Applying OpenRouter specific config for main LLM.")
-            llm_kwargs["api_base"] = "https://openrouter.ai/api/v1"
-
-            # Normalizar el nombre del modelo - eliminar prefijo openrouter/ para evitar duplicados
-            actual_id = normalize_openrouter_model_name(eff_llm_model)
-
-            # Configurar el nombre del modelo con el prefijo openrouter/ necesario para LiteLLM
-            llm_kwargs["model_name"] = f"openrouter/{actual_id}"
-
-            # No forzar provider=openai para que LiteLLM reconozca openrouter/ y elimine el prefijo al enviar
-            if "provider" in llm_kwargs:
-                del llm_kwargs["provider"]
-
-            # Aplicar lógica de adaptador universal según el modelo
-            apply_openrouter_model_specific_logic(actual_id, llm_kwargs)
-
-            # Headers recomendados por OpenRouter para mejor soporte y visibilidad
-            if "extra_headers" not in llm_kwargs:
-                llm_kwargs["extra_headers"] = {}
-            llm_kwargs["extra_headers"]["HTTP-Referer"] = (
-                "https://kognito.ai"  # Identificador de la app
-            )
-            llm_kwargs["extra_headers"]["X-Title"] = "Kognito AI"
-        elif "anthropic" in model_lower:
-            logger.info("🔧 Applying Anthropic specific config.")
-            llm_kwargs["provider"] = "anthropic"
-        elif "groq" in model_lower:
-            logger.info("🔧 Applying Groq specific config.")
-            llm_kwargs["provider"] = "groq"
-        elif "deepseek" in model_lower:
-            logger.info("🔧 Applying DeepSeek specific config.")
-            llm_kwargs["provider"] = "deepseek"
-        elif "mistral" in model_lower:
-            logger.info("🔧 Applying Mistral specific config.")
-            llm_kwargs["provider"] = "mistral"
-        elif "cerebras" in model_lower:
-            logger.info("🔧 Applying Cerebras specific config.")
-            llm_kwargs["provider"] = "cerebras"
-        elif "vertex" in model_lower or "google_vertex" in model_lower:
-            logger.info("🔧 Applying Vertex AI specific config.")
-            llm_kwargs["provider"] = "vertex_ai"
-            if settings.google_project_id:
-                llm_kwargs["vertex_project_id"] = settings.google_project_id
-        elif "azure" in model_lower:
-            logger.info("🔧 Applying Azure OpenAI specific config.")
-            llm_kwargs["provider"] = "azure"
-        elif "gemini" in model_lower:
-            logger.info("🔧 Applying Gemini specific config.")
-            llm_kwargs["provider"] = "google_ai_studio"
-            llm_kwargs["api_base"] = "https://generativelanguage.googleapis.com/v1beta"
-            llm_kwargs.pop("vertex_project_id", None)
-            llm_kwargs.pop("vertex_location", None)
-            if not llm_kwargs["model_name"].startswith("gemini/"):
-                llm_kwargs["model_name"] = f"gemini/{llm_kwargs['model_name']}"
-            logger.info(
-                f"🔧 Google AI Studio: endpoint forzado, modelo={llm_kwargs['model_name']}"
-            )
-
-        elif "openai" in model_lower or "gpt" in model_lower:
-            logger.info("🔧 Applying OpenAI/GPT specific config.")
-        elif "kilocode" in model_lower:
-            logger.info("🔧 Applying Kilocode Gateway specific config for main LLM.")
-            kilocode_base = "https://api.kilo.ai/api/gateway"
-            llm_kwargs["api_base"] = kilocode_base
-
-            # Autenticación: Usar API key
             if main_api_key:
                 llm_kwargs["api_key"] = main_api_key
 
-            # Normalizar el nombre del modelo
-            actual_model = eff_llm_model
-            if actual_model.startswith("kilocode/"):
-                actual_model = actual_model[len("kilocode/") :]
+            model_lower = eff_llm_model.lower()
+            eff_provider_str = (eff_llm_provider or "").lower()
+            if "openrouter" in model_lower or eff_provider_str == "openrouter":
+                logger.info("🔧 Applying OpenRouter specific config for main LLM.")
+                llm_kwargs.pop("api_base", None)
+                actual_id = normalize_openrouter_model_name(eff_llm_model)
+                llm_kwargs["model_name"] = f"openrouter/{actual_id}"
+                if "custom_llm_provider" in llm_kwargs:
+                    del llm_kwargs["custom_llm_provider"]
+                if "provider" in llm_kwargs:
+                    del llm_kwargs["provider"]
+                apply_openrouter_model_specific_logic(actual_id, llm_kwargs)
+                if "extra_headers" not in llm_kwargs:
+                    llm_kwargs["extra_headers"] = {}
+                llm_kwargs["extra_headers"]["HTTP-Referer"] = "https://kognito.ai"
+                llm_kwargs["extra_headers"]["X-Title"] = "Kognito AI"
+            elif "kilocode" in model_lower or eff_provider_str == "kilocode":
+                logger.info("🔧 Applying Kilocode Gateway specific config for main LLM.")
+                kilocode_base = "https://api.kilo.ai/api/gateway"
+                llm_kwargs["api_base"] = kilocode_base
+                if main_api_key:
+                    llm_kwargs["api_key"] = main_api_key
+                actual_model = eff_llm_model
+                if actual_model.startswith("kilocode/"):
+                    actual_model = actual_model[len("kilocode/") :]
+                llm_kwargs["model_name"] = f"openai/{actual_model}"
+                llm_kwargs["custom_llm_provider"] = "openai"
+            elif "anthropic" in model_lower:
+                logger.info("🔧 Applying Anthropic specific config.")
+                llm_kwargs["provider"] = "anthropic"
+            elif "groq" in model_lower:
+                logger.info("🔧 Applying Groq specific config.")
+                llm_kwargs["provider"] = "groq"
+            elif "deepseek" in model_lower:
+                logger.info("🔧 Applying DeepSeek specific config.")
+                llm_kwargs["provider"] = "deepseek"
+            elif "mistral" in model_lower:
+                logger.info("🔧 Applying Mistral specific config.")
+                llm_kwargs["provider"] = "mistral"
+            elif "cerebras" in model_lower:
+                logger.info("🔧 Applying Cerebras specific config.")
+                llm_kwargs["provider"] = "cerebras"
+            elif "vertex" in model_lower or "google_vertex" in model_lower:
+                logger.info("🔧 Applying Vertex AI specific config.")
+                llm_kwargs["provider"] = "vertex_ai"
+                if settings.google_project_id:
+                    llm_kwargs["vertex_project_id"] = settings.google_project_id
+            elif "azure" in model_lower:
+                logger.info("🔧 Applying Azure OpenAI specific config.")
+                llm_kwargs["provider"] = "azure"
+            elif "gemini" in model_lower:
+                logger.info("🔧 Applying Gemini specific config.")
+                llm_kwargs["provider"] = "google_ai_studio"
+                llm_kwargs["api_base"] = "https://generativelanguage.googleapis.com/v1beta"
+                llm_kwargs.pop("vertex_project_id", None)
+                llm_kwargs.pop("vertex_location", None)
+                if not llm_kwargs["model_name"].startswith("gemini/"):
+                    llm_kwargs["model_name"] = f"gemini/{llm_kwargs['model_name']}"
+                logger.info(
+                    f"🔧 Google AI Studio: endpoint forzado, modelo={llm_kwargs['model_name']}"
+                )
+            elif "openai" in model_lower or "gpt" in model_lower:
+                logger.info("🔧 Applying OpenAI/GPT specific config.")
 
-            # Asegurarnos de que el model_name tenga prefijo openai/ para LiteLLM
-            llm_kwargs["model_name"] = f"openai/{actual_model}"
-            llm_kwargs["custom_llm_provider"] = "openai"
-
-        # --- FIX: Sanitize kwargs to prevent UnicodeEncodeError in headers ---
-        llm_kwargs = _sanitize_llm_kwargs(llm_kwargs)
-
-        main_llm = ChatLiteLLM(**llm_kwargs)
-        # Patch the instance explicitly if LiteLLM didn't pick it up
-        if hasattr(main_llm, "custom_llm_provider") and llm_kwargs.get(
-            "custom_llm_provider"
-        ):
-            main_llm.custom_llm_provider = llm_kwargs["custom_llm_provider"]
-        elif "openrouter" in model_lower:
-            main_llm.custom_llm_provider = "openrouter"
-        _main_agent_llm_instance = main_llm
-        logger.info("Modelo LLM Principal listo.")
-
+            if "antigravity" in model_lower or "antigravity" in eff_provider_str:
+                logger.info("🔧 Applying Antigravity specific config for main LLM (Direct).")
+                from core.antigravity_direct import AntigravityChatModel
+                _main_agent_llm_instance = AntigravityChatModel(
+                    model_name=eff_llm_model,
+                    temperature=eff_llm_temperature,
+                    timeout=settings.llm_request_timeout,
+                )
+                logger.info(f"Modelo LLM Principal (Antigravity Direct) listo: {eff_llm_model}")
+            elif "ollama" in model_lower or "ollama" in eff_provider_str:
+                logger.info("🔧 Applying Ollama specific config for main LLM (Direct).")
+                from core.ollama_direct import OllamaDirectChatModel, normalize_ollama_base_url
+                actual_model = eff_llm_model.split("/")[-1].strip()
+                api_base_str = (
+                    eff_llm_api_base
+                    or settings.ollama_api_url
+                    or "http://host.docker.internal:11434"
+                )
+                api_base_str = normalize_ollama_base_url(api_base_str)
+                _main_agent_llm_instance = OllamaDirectChatModel(
+                    model_name=actual_model,
+                    base_url=api_base_str,
+                    fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                    timeout=settings.llm_request_timeout,
+                )
+                logger.info(f"Modelo LLM Principal (Ollama Direct) listo: {actual_model} en {api_base_str}")
+            else:
+                llm_kwargs = _sanitize_llm_kwargs(llm_kwargs)
+                main_llm = ChatLiteLLM(**llm_kwargs)
+                if hasattr(main_llm, "custom_llm_provider") and llm_kwargs.get("custom_llm_provider"):
+                    main_llm.custom_llm_provider = llm_kwargs["custom_llm_provider"]
+                elif "openrouter" in model_lower:
+                    main_llm.custom_llm_provider = "openrouter"
+                _main_agent_llm_instance = main_llm
+                logger.info("Modelo LLM Principal listo.")
     except Exception as e:
         logger.error(f"❌ FATAL: Failed to initialize the main LLM: {e}", exc_info=True)
         raise
 
     try:
-        logger.info(f"Inicializando LLM Rápido: {eff_fast_llm_model}")
-        fast_llm_kwargs = {
-            "model_name": eff_fast_llm_model,
-            "temperature": 0.0,
-            "streaming": True,
-            "verbose": False,
-            "max_retries": 0,
-            "rate_limiter": gemini_rate_limiter,  # Use the same rate limiter instance
-            "timeout": settings.llm_request_timeout,
-        }
-
-        if use_gpu:
-            fast_llm_kwargs["device"] = "cuda"
-
-        if eff_llm_api_base:
-            fast_llm_kwargs["api_base"] = eff_llm_api_base
-
-        if fast_api_key:
-            fast_llm_kwargs["api_key"] = fast_api_key
-
-        # Configurar proveedor específico según el formato del modelo
-        fast_model_lower = eff_fast_llm_model.lower()
-
-        if "openrouter" in fast_model_lower:
-            logger.info("🔧 Applying OpenRouter specific config for fast LLM.")
-            fast_llm_kwargs["api_base"] = "https://openrouter.ai/api/v1"
-            actual_id = normalize_openrouter_model_name(eff_fast_llm_model)
-            fast_llm_kwargs["model_name"] = f"openrouter/{actual_id}"
-            if "provider" in fast_llm_kwargs:
-                del fast_llm_kwargs["provider"]
-            apply_openrouter_model_specific_logic(actual_id, fast_llm_kwargs)
-        elif "anthropic" in fast_model_lower:
-            logger.info("🔧 Applying Anthropic specific config for fast LLM.")
-            fast_llm_kwargs["provider"] = "anthropic"
-        elif "groq" in fast_model_lower:
-            logger.info("🔧 Applying Groq specific config for fast LLM.")
-            fast_llm_kwargs["provider"] = "groq"
-        elif "deepseek" in fast_model_lower:
-            logger.info("🔧 Applying DeepSeek specific config for fast LLM.")
-            fast_llm_kwargs["provider"] = "deepseek"
-        elif "mistral" in fast_model_lower:
-            logger.info("🔧 Applying Mistral specific config for fast LLM.")
-            fast_llm_kwargs["provider"] = "mistral"
-        elif "gemini" in fast_model_lower:
-            logger.info("🔧 Applying Gemini specific config for fast LLM.")
-            fast_llm_kwargs["provider"] = "google_ai_studio"
-            fast_llm_kwargs["api_base"] = (
-                "https://generativelanguage.googleapis.com/v1beta"
+        if not eff_fast_llm_model:
+            logger.info("ℹ️ No hay modelo LLM rápido configurado globalmente.")
+            _fast_task_llm_instance = None
+        elif not fast_api_key and (eff_fast_llm_provider or "").lower() in providers_requiring_key:
+            logger.warning(
+                f"⚠️ El modelo rápido global '{eff_fast_llm_model}' (proveedor '{eff_fast_llm_provider}') "
+                f"requiere API Key pero no se encontró ninguna disponible. No se inicializará el LLM rápido global."
             )
-            fast_llm_kwargs.pop("vertex_project_id", None)
-            fast_llm_kwargs.pop("vertex_location", None)
-            if not fast_llm_kwargs["model_name"].startswith("gemini/"):
-                fast_llm_kwargs["model_name"] = (
-                    f"gemini/{fast_llm_kwargs['model_name']}"
-                )
-            logger.info(
-                f"🔧 Google AI Studio (fast): endpoint forzado, modelo={fast_llm_kwargs['model_name']}"
-            )
-
-        elif "openai" in fast_model_lower or "gpt" in fast_model_lower:
-            logger.info("🔧 Applying OpenAI/GPT specific config for fast LLM.")
-        elif "kilocode" in fast_model_lower:
-            logger.info("🔧 Applying Kilocode Gateway specific config for fast LLM.")
-            kilocode_base = "https://api.kilo.ai/api/gateway"
-            fast_llm_kwargs["api_base"] = kilocode_base
-
-            # Autenticación
+            _fast_task_llm_instance = None
+        else:
+            logger.info(f"Inicializando LLM Rápido: {eff_fast_llm_model}")
+            fast_llm_kwargs = {
+                "model_name": eff_fast_llm_model,
+                "temperature": 0.0,
+                "streaming": True,
+                "verbose": False,
+                "max_retries": 0,
+                "rate_limiter": gemini_rate_limiter,
+                "timeout": settings.llm_request_timeout,
+            }
+            if use_gpu:
+                fast_llm_kwargs["device"] = "cuda"
+            if eff_llm_api_base:
+                fast_llm_kwargs["api_base"] = eff_llm_api_base
             if fast_api_key:
                 fast_llm_kwargs["api_key"] = fast_api_key
 
-            # Normalizar el nombre del modelo
-            actual_model = eff_fast_llm_model
-            if actual_model.startswith("kilocode/"):
-                actual_model = actual_model[len("kilocode/") :]
+            fast_model_lower = eff_fast_llm_model.lower()
+            eff_fast_provider_str = (eff_fast_llm_provider or "").lower()
+            if "openrouter" in fast_model_lower or eff_fast_provider_str == "openrouter":
+                logger.info("🔧 Applying OpenRouter specific config for fast LLM.")
+                fast_llm_kwargs.pop("api_base", None)
+                actual_id = normalize_openrouter_model_name(eff_fast_llm_model)
+                fast_llm_kwargs["model_name"] = f"openrouter/{actual_id}"
+                if "custom_llm_provider" in fast_llm_kwargs:
+                    del fast_llm_kwargs["custom_llm_provider"]
+                if "provider" in fast_llm_kwargs:
+                    del fast_llm_kwargs["provider"]
+                apply_openrouter_model_specific_logic(actual_id, fast_llm_kwargs)
+            elif "kilocode" in fast_model_lower or eff_fast_provider_str == "kilocode":
+                logger.info("🔧 Applying Kilocode Gateway specific config for fast LLM.")
+                kilocode_base = "https://api.kilo.ai/api/gateway"
+                fast_llm_kwargs["api_base"] = kilocode_base
+                if fast_api_key:
+                    fast_llm_kwargs["api_key"] = fast_api_key
+                actual_model = eff_fast_llm_model
+                if actual_model.startswith("kilocode/"):
+                    actual_model = actual_model[len("kilocode/") :]
+                fast_llm_kwargs["model_name"] = f"openai/{actual_model}"
+                fast_llm_kwargs["custom_llm_provider"] = "openai"
+            elif "anthropic" in fast_model_lower:
+                logger.info("🔧 Applying Anthropic specific config for fast LLM.")
+                fast_llm_kwargs["provider"] = "anthropic"
+            elif "groq" in fast_model_lower:
+                logger.info("🔧 Applying Groq specific config for fast LLM.")
+                fast_llm_kwargs["provider"] = "groq"
+            elif "deepseek" in fast_model_lower:
+                logger.info("🔧 Applying DeepSeek specific config for fast LLM.")
+                fast_llm_kwargs["provider"] = "deepseek"
+            elif "mistral" in fast_model_lower:
+                logger.info("🔧 Applying Mistral specific config for fast LLM.")
+                fast_llm_kwargs["provider"] = "mistral"
+            elif "gemini" in fast_model_lower:
+                logger.info("🔧 Applying Gemini specific config for fast LLM.")
+                fast_llm_kwargs["provider"] = "google_ai_studio"
+                fast_llm_kwargs["api_base"] = "https://generativelanguage.googleapis.com/v1beta"
+                fast_llm_kwargs.pop("vertex_project_id", None)
+                fast_llm_kwargs.pop("vertex_location", None)
+                if not fast_llm_kwargs["model_name"].startswith("gemini/"):
+                    fast_llm_kwargs["model_name"] = f"gemini/{fast_llm_kwargs['model_name']}"
+                logger.info(
+                    f"🔧 Google AI Studio (fast): endpoint forzado, modelo={fast_llm_kwargs['model_name']}"
+                )
+            elif "openai" in fast_model_lower or "gpt" in fast_model_lower:
+                logger.info("🔧 Applying OpenAI/GPT specific config for fast LLM.")
 
-            # Asegurarnos de que el model_name tenga prefijo openai/ para LiteLLM
-            fast_llm_kwargs["model_name"] = f"openai/{actual_model}"
-            fast_llm_kwargs["custom_llm_provider"] = "openai"
-
-        # --- FIX: Sanitize kwargs to prevent UnicodeEncodeError in headers ---
-        fast_llm_kwargs = _sanitize_llm_kwargs(fast_llm_kwargs)
-
-        fast_llm = ChatLiteLLM(**fast_llm_kwargs)
-        # Patch the instance explicitly if LiteLLM didn't pick it up
-        if hasattr(fast_llm, "custom_llm_provider") and fast_llm_kwargs.get(
-            "custom_llm_provider"
-        ):
-            fast_llm.custom_llm_provider = fast_llm_kwargs["custom_llm_provider"]
-        elif "openrouter" in fast_model_lower:
-            fast_llm.custom_llm_provider = "openrouter"
-        _fast_task_llm_instance = fast_llm
-        logger.info("Modelo LLM Rápido listo.")
+            if "antigravity" in fast_model_lower or "antigravity" in eff_fast_provider_str:
+                logger.info("🔧 Applying Antigravity specific config for fast LLM (Direct).")
+                from core.antigravity_direct import AntigravityChatModel
+                _fast_task_llm_instance = AntigravityChatModel(
+                    model_name=eff_fast_llm_model,
+                    temperature=0.0,
+                    timeout=settings.llm_request_timeout,
+                )
+                logger.info(f"Modelo LLM Rápido (Antigravity Direct) listo: {eff_fast_llm_model}")
+            elif "ollama" in fast_model_lower or "ollama" in eff_fast_provider_str:
+                logger.info("🔧 Applying Ollama specific config for fast LLM (Direct).")
+                from core.ollama_direct import OllamaDirectChatModel, normalize_ollama_base_url
+                actual_model = eff_fast_llm_model.split("/")[-1].strip()
+                api_base_str = (
+                    eff_llm_api_base
+                    or settings.ollama_api_url
+                    or "http://host.docker.internal:11434"
+                )
+                api_base_str = normalize_ollama_base_url(api_base_str)
+                _fast_task_llm_instance = OllamaDirectChatModel(
+                    model_name=actual_model,
+                    base_url=api_base_str,
+                    fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                    timeout=settings.llm_request_timeout,
+                )
+                logger.info(f"Modelo LLM Rápido (Ollama Direct) listo: {actual_model} en {api_base_str}")
+            else:
+                fast_llm_kwargs = _sanitize_llm_kwargs(fast_llm_kwargs)
+                fast_llm = ChatLiteLLM(**fast_llm_kwargs)
+                if hasattr(fast_llm, "custom_llm_provider") and fast_llm_kwargs.get("custom_llm_provider"):
+                    fast_llm.custom_llm_provider = fast_llm_kwargs["custom_llm_provider"]
+                elif "openrouter" in fast_model_lower:
+                    fast_llm.custom_llm_provider = "openrouter"
+                _fast_task_llm_instance = fast_llm
+                logger.info("Modelo LLM Rápido listo.")
     except Exception as e:
         logger.warning(
             f"⚠️ Failed to initialize the fast task LLM. The main LLM will be used as a fallback: {e}"
@@ -1516,89 +2043,109 @@ async def initialize_llms():
         _fast_task_llm_instance = _main_agent_llm_instance
 
     try:
-        logger.info(f"Inicializando LLM Visión: {eff_vision_llm_model}")
-        vision_llm_kwargs = {
-            "model_name": eff_vision_llm_model,
-            "temperature": 0.0,
-            "streaming": True,
-            "verbose": False,
-            "max_retries": 0,
-            "rate_limiter": gemini_rate_limiter,
-            "timeout": settings.llm_request_timeout,
-        }
-
-        if use_gpu:
-            vision_llm_kwargs["device"] = "cuda"
-
-        if vision_api_key:
-            vision_llm_kwargs["api_key"] = vision_api_key
-
-        # Configurar proveedor específico según el formato del modelo
-        vision_model_lower = eff_vision_llm_model.lower()
-
-        if "openrouter" in vision_model_lower:
-            logger.info("🔧 Applying OpenRouter specific config for vision LLM.")
-            vision_llm_kwargs["api_base"] = "https://openrouter.ai/api/v1"
-            actual_id = normalize_openrouter_model_name(eff_vision_llm_model)
-            vision_llm_kwargs["model_name"] = f"openrouter/{actual_id}"
-            if "provider" in vision_llm_kwargs:
-                del vision_llm_kwargs["provider"]
-            apply_openrouter_model_specific_logic(actual_id, vision_llm_kwargs)
-        elif "anthropic" in vision_model_lower:
-            logger.info("🔧 Applying Anthropic specific config for vision LLM.")
-            vision_llm_kwargs["provider"] = "anthropic"
-        elif "groq" in vision_model_lower:
-            logger.info("🔧 Applying Groq specific config for vision LLM.")
-            vision_llm_kwargs["provider"] = "groq"
-        elif "gemini" in vision_model_lower:
-            logger.info("🔧 Applying Gemini specific config for vision LLM.")
-            vision_llm_kwargs["provider"] = "google_ai_studio"
-            vision_llm_kwargs["api_base"] = (
-                "https://generativelanguage.googleapis.com/v1beta"
+        if not eff_vision_llm_model:
+            logger.info("ℹ️ No hay modelo LLM visión configurado globalmente.")
+            _vision_llm_instance = None
+        elif not vision_api_key and (eff_vision_llm_provider or "").lower() in providers_requiring_key:
+            logger.warning(
+                f"⚠️ El modelo visión global '{eff_vision_llm_model}' (proveedor '{eff_vision_llm_provider}') "
+                f"requiere API Key pero no se encontró ninguna disponible. No se inicializará el LLM visión global."
             )
-            vision_llm_kwargs.pop("vertex_project_id", None)
-            vision_llm_kwargs.pop("vertex_location", None)
-            if not vision_llm_kwargs["model_name"].startswith("gemini/"):
-                vision_llm_kwargs["model_name"] = (
-                    f"gemini/{vision_llm_kwargs['model_name']}"
-                )
-            logger.info(
-                f"🔧 Google AI Studio (vision): endpoint forzado, modelo={vision_llm_kwargs['model_name']}"
-            )
-
-        elif "openai" in vision_model_lower or "gpt" in vision_model_lower:
-            logger.info("🔧 Applying OpenAI/GPT specific config for vision LLM.")
-        elif "kilocode" in vision_model_lower:
-            logger.info("🔧 Applying Kilocode Gateway specific config for vision LLM.")
-            kilocode_base = "https://api.kilo.ai/api/gateway"
-            vision_llm_kwargs["api_base"] = kilocode_base
-
-            # Autenticación
+            _vision_llm_instance = None
+        else:
+            logger.info(f"Inicializando LLM Visión: {eff_vision_llm_model}")
+            vision_llm_kwargs = {
+                "model_name": eff_vision_llm_model,
+                "temperature": 0.0,
+                "streaming": True,
+                "verbose": False,
+                "max_retries": 0,
+                "rate_limiter": gemini_rate_limiter,
+                "timeout": settings.llm_request_timeout,
+            }
+            if use_gpu:
+                vision_llm_kwargs["device"] = "cuda"
             if vision_api_key:
                 vision_llm_kwargs["api_key"] = vision_api_key
 
-            # Normalizar el nombre del modelo
-            actual_model = eff_vision_llm_model
-            if actual_model.startswith("kilocode/"):
-                actual_model = actual_model[len("kilocode/") :]
+            vision_model_lower = eff_vision_llm_model.lower()
+            eff_vision_provider_str = (eff_vision_llm_provider or "").lower()
+            if "openrouter" in vision_model_lower or eff_vision_provider_str == "openrouter":
+                logger.info("🔧 Applying OpenRouter specific config for vision LLM.")
+                vision_llm_kwargs.pop("api_base", None)
+                actual_id = normalize_openrouter_model_name(eff_vision_llm_model)
+                vision_llm_kwargs["model_name"] = f"openrouter/{actual_id}"
+                if "custom_llm_provider" in vision_llm_kwargs:
+                    del vision_llm_kwargs["custom_llm_provider"]
+                if "provider" in vision_llm_kwargs:
+                    del vision_llm_kwargs["provider"]
+                apply_openrouter_model_specific_logic(actual_id, vision_llm_kwargs)
+            elif "kilocode" in vision_model_lower or eff_vision_provider_str == "kilocode":
+                logger.info("🔧 Applying Kilocode Gateway specific config for vision LLM.")
+                kilocode_base = "https://api.kilo.ai/api/gateway"
+                vision_llm_kwargs["api_base"] = kilocode_base
+                if vision_api_key:
+                    vision_llm_kwargs["api_key"] = vision_api_key
+                actual_model = eff_vision_llm_model
+                if actual_model.startswith("kilocode/"):
+                    actual_model = actual_model[len("kilocode/") :]
+                vision_llm_kwargs["model_name"] = f"openai/{actual_model}"
+                vision_llm_kwargs["custom_llm_provider"] = "openai"
+            elif "anthropic" in vision_model_lower:
+                logger.info("🔧 Applying Anthropic specific config for vision LLM.")
+                vision_llm_kwargs["provider"] = "anthropic"
+            elif "groq" in vision_model_lower:
+                logger.info("🔧 Applying Groq specific config for vision LLM.")
+                vision_llm_kwargs["provider"] = "groq"
+            elif "gemini" in vision_model_lower:
+                logger.info("🔧 Applying Gemini specific config for vision LLM.")
+                vision_llm_kwargs["provider"] = "google_ai_studio"
+                vision_llm_kwargs["api_base"] = "https://generativelanguage.googleapis.com/v1beta"
+                vision_llm_kwargs.pop("vertex_project_id", None)
+                vision_llm_kwargs.pop("vertex_location", None)
+                if not vision_llm_kwargs["model_name"].startswith("gemini/"):
+                    vision_llm_kwargs["model_name"] = f"gemini/{vision_llm_kwargs['model_name']}"
+                logger.info(
+                    f"🔧 Google AI Studio (vision): endpoint forzado, modelo={vision_llm_kwargs['model_name']}"
+                )
+            elif "openai" in vision_model_lower or "gpt" in vision_model_lower:
+                logger.info("🔧 Applying OpenAI/GPT specific config for vision LLM.")
 
-            # Asegurarnos de que el model_name tenga prefijo openai/ para LiteLLM
-            vision_llm_kwargs["model_name"] = f"openai/{actual_model}"
-            vision_llm_kwargs["custom_llm_provider"] = "openai"
-
-        # --- FIX: Sanitize kwargs to prevent UnicodeEncodeError in headers ---
-        vision_llm_kwargs = _sanitize_llm_kwargs(vision_llm_kwargs)
-
-        vision_llm = ChatLiteLLM(**vision_llm_kwargs)
-        # Patch the instance explicitly if LiteLLM didn't pick it up
-        if hasattr(vision_llm, "custom_llm_provider") and vision_llm_kwargs.get(
-            "custom_llm_provider"
-        ):
-            vision_llm.custom_llm_provider = vision_llm_kwargs["custom_llm_provider"]
-        elif "openrouter" in vision_model_lower:
-            vision_llm.custom_llm_provider = "openrouter"
-        _vision_llm_instance = vision_llm
-        logger.info("Modelo LLM Visión listo.")
+            if "antigravity" in vision_model_lower or "antigravity" in eff_vision_provider_str:
+                logger.info("🔧 Applying Antigravity specific config for vision LLM (Direct).")
+                from core.antigravity_direct import AntigravityChatModel
+                _vision_llm_instance = AntigravityChatModel(
+                    model_name=eff_vision_llm_model,
+                    temperature=0.0,
+                    timeout=settings.llm_request_timeout,
+                )
+                logger.info(f"Modelo LLM Visión (Antigravity Direct) listo: {eff_vision_llm_model}")
+            elif "ollama" in vision_model_lower or "ollama" in eff_vision_provider_str:
+                logger.info("🔧 Applying Ollama specific config for vision LLM (Direct).")
+                from core.ollama_direct import OllamaDirectChatModel, normalize_ollama_base_url
+                actual_model = eff_vision_llm_model.split("/")[-1].strip()
+                api_base_str = (
+                    eff_llm_api_base
+                    or settings.ollama_api_url
+                    or "http://host.docker.internal:11434"
+                )
+                api_base_str = normalize_ollama_base_url(api_base_str)
+                _vision_llm_instance = OllamaDirectChatModel(
+                    model_name=actual_model,
+                    base_url=api_base_str,
+                    fallback_base_url=getattr(settings, "ollama_direct_api_url", None),
+                    timeout=settings.llm_request_timeout,
+                )
+                logger.info(f"Modelo LLM Visión (Ollama Direct) listo: {actual_model} en {api_base_str}")
+            else:
+                vision_llm_kwargs = _sanitize_llm_kwargs(vision_llm_kwargs)
+                vision_llm = ChatLiteLLM(**vision_llm_kwargs)
+                if hasattr(vision_llm, "custom_llm_provider") and vision_llm_kwargs.get("custom_llm_provider"):
+                    vision_llm.custom_llm_provider = vision_llm_kwargs["custom_llm_provider"]
+                elif "openrouter" in vision_model_lower:
+                    vision_llm.custom_llm_provider = "openrouter"
+                _vision_llm_instance = vision_llm
+                logger.info("Modelo LLM Visión listo.")
     except Exception as e:
         logger.warning(
             f"⚠️ Failed to initialize the vision LLM. The main LLM will be used as a fallback: {e}"

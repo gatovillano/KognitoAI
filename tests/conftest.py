@@ -52,20 +52,39 @@ class MockLoader(Loader):
 
 class SafeAutoMockFinder(MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
+        top_name = fullname.split(".")[0]
+        if hasattr(sys, "stdlib_module_names") and top_name in sys.stdlib_module_names:
+            return None
+        if top_name in sys.builtin_module_names:
+            return None
         allowed_prefixes = (
-            "api", "core", "utils", "tests", "extensions", "config",
+            "api", "core", "utils", "tests", "extensions", "config", "skills",
+            "docx", "openpyxl", "pptx", "lxml", "numpy", "et_xmlfile",
             "fastapi", "starlette", "pydantic", "pydantic_core",
             "sqlalchemy", "asyncpg", "jwt", "passlib", "slowapi", "limits",
             "pytest", "unittest", "asyncio", "typing", "dataclasses",
-            "os", "sys", "uuid", "datetime", "logging", "json", "hashlib",
-            "hmac", "re", "math", "time", "contextlib", "inspect", "langchain",
+            "langchain", "langchain_core", "langchain_community",
             "openai", "aiofiles", "psycopg", "psycopg_pool", "psycopg_binary",
             "pgvector", "bleach", "xml", "bcrypt", "types", "importlib", "collections",
-            "python_multipart", "multipart", "httpx", "greenlet", "_greenlet", "secrets", "test_"
+            "python_multipart", "multipart", "httpx", "httpcore", "h11", "anyio", "sniffio",
+            "idna", "certifi", "typing_extensions", "annotated_types",
+            "cryptography", "cffi", "_cffi_backend",
+            "greenlet", "_greenlet", "secrets", "test_", "opentelemetry",
+            # pytz is a real dependency used by schedule/calendar logic.
+            "pytz",
+            # PIL must stay real: the auto-mock finder would otherwise replace
+            # Image.open with a MagicMock and any image assertion would pass
+            # vacuously (or fail confusingly).
+            "PIL",
+            # redis must stay real so llm_cache integration tests talk to kognito_redis
+            "redis",
         )
         if any(fullname == p or fullname.startswith(p + ".") or fullname.startswith("test") for p in allowed_prefixes):
             return None
         return ModuleSpec(fullname, MockLoader(), is_package=True)
+
+import cryptography  # noqa: F401 - ensure real cryptography loads before SafeAutoMockFinder
+import opentelemetry  # noqa: F401 - ensure real opentelemetry loads before SafeAutoMockFinder
 
 sys.meta_path.insert(0, SafeAutoMockFinder())
 

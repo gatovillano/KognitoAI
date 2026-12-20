@@ -1,13 +1,27 @@
-from extensions.jitsi_meet.backend.router import router as jitsi_meet_router
+import sys
+import os
+sys_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if sys_root not in sys.path:
+    sys.path.insert(0, sys_root)
+try:
+    from extensions.jitsi_meet.backend.router import router as jitsi_meet_router
+    jitsi_meet_router_available = True
+except ImportError:
+    # El paquete extensions/ vive en el repositorio KognitoAI-extensions,
+    # por lo que puede no estar presente en todos los entornos de ejecución.
+    jitsi_meet_router = None
+    jitsi_meet_router_available = False
+except Exception:
+    jitsi_meet_router = None
+    jitsi_meet_router_available = False
 import logging
 import asyncio # Added
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Request, status, Depends
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, FileResponse
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 from core.middleware.audit import AuditMiddleware
 import json
 import os
@@ -17,9 +31,12 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from utils.limiter import limiter
-
+from core.utils.log_redaction import install_log_redaction
+from core.mvp_modules import is_mvp_module_disabled
 # Aplicar parches de estabilidad antes de cualquier otra cosa
 apply_patches()
+
+
 
 
 from api.auth import router as auth_router
@@ -39,6 +56,7 @@ from api.note_search import router as note_search_router # Importar el router de
 from api.tables import router as tables_router
 from api.extensions import router as extensions_router # Importar router de la tienda de extensiones
 from api.feedback import router as feedback_router # Importar router de beta feedback
+from api.cli_installer import router as cli_installer_router # Instalador curl del CLI kai
 from core.config import settings
 from core.database import create_tables, Account
 from core.llm_manager import initialize_llms
@@ -56,6 +74,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func # Importar func
 from sqlalchemy.ext.asyncio import AsyncSession
+from prometheus_client import Counter, Histogram, Gauge, generate_latest, REGISTRY
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -117,15 +136,27 @@ app.add_middleware(AuditMiddleware)
 allowed_origins = [
     "http://localhost:3000",
     "http://localhost:3001",
+    "http://localhost:3002",
     "http://127.0.0.1:3000",
     "http://127.0.0.1:3001",
+    "http://127.0.0.1:3002",
     "http://192.168.1.7:3000",
     "http://192.168.1.7:3001",
     "https://kognito.gatoslibres.art",
     "https://apibase.gatoslibres.art",
     "https://apibase.cuerpolibre.cl",
+    "https://cuerpolibre.cl",
+    "https://www.cuerpolibre.cl",
+    "https://kognito.cuerpolibre.cl",
+    "https://webapp.cuerpolibre.cl",
+    "https://webapp3.cuerpolibre.cl",
     "https://kognitoai.digital",
+    "https://www.kognitoai.digital",
+    "https://app.kognitoai.digital",
     "https://kognitoai.cloud",
+    "https://www.kognitoai.cloud",
+    "https://app.kognitoai.cloud",
+    "https://api.kognitoai.cloud",
     "https://webapp.kognitoai.cloud",
     "http://localhost:8081",
     "http://localhost:8885",
@@ -145,6 +176,7 @@ logger.info(f"CORS allowed_origins: {allowed_origins}")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=r"^https?://([a-zA-Z0-9.-]+\.)?(kognitoai\.cloud|kognitoai\.digital|cuerpolibre\.cl|gatoslibres\.art)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],
@@ -154,7 +186,7 @@ app.add_middleware(
 
 from api.galleries import router as galleries_router, MEDIA_ROOT, THUMBNAIL_ROOT
 from api.gallery_selection_panel.router import router as gallery_selection_extension_router
-from api.email_management.router import router as email_extension_router
+from api.email_management.router import router as email_native_router
 
 app.mount("/media", StaticFiles(directory=MEDIA_ROOT), name="media")
 
@@ -168,6 +200,8 @@ app.mount("/tmp/pollinations_images", StaticFiles(directory="/tmp/pollinations_i
 @app.on_event("startup")
 async def startup_event():
     """Se ejecuta una vez al arrancar el servidor. Inicializa recursos críticos."""
+    # Re-instalar redacción tras inicialización de Uvicorn (cubre arranque directo por CLI)
+    install_log_redaction()
     print_startup_logo("1.0.0")
     logger.info("El servidor central está arrancando...")
     if not settings.jwt_secret_key:
@@ -176,6 +210,23 @@ async def startup_event():
     try:
         await create_tables()
         logger.info("Metadatos de tablas de LangChain inicializados.")
+        # Gateway beta (Candados 3 y 5): recargar en runtime la configuración
+        # guardada por un administrador (DB) sobre el entorno (.env).
+        # Fail-closed: si no hay clave/modelo/allowlist, el gateway sigue 503.
+        try:
+            from core.database import SessionLocal
+            from core.beta_gateway_config import refresh_beta_gateway_config
+
+            async with SessionLocal() as _beta_db:
+                _beta_cfg = await refresh_beta_gateway_config(_beta_db)
+            logger.info(
+                "Gateway beta: configurado=%s fuente=%s faltantes=%s",
+                _beta_cfg.is_configured,
+                _beta_cfg.source,
+                ",".join(_beta_cfg.missing) or "ninguno",
+            )
+        except Exception as _beta_err:
+            logger.warning("No se pudo recargar la configuración beta desde DB: %s", _beta_err)
         await initialize_llms()
         logger.info("Modelos de Lenguaje (LLMs) inicializados.")
         await initialize_embeddings()
@@ -193,7 +244,14 @@ async def startup_event():
             cleanup_old_generated_files()
         except Exception as e:
             logger.error(f"Error en la limpieza inicial de archivos: {e}")
-            
+
+        # 🔄 Auto-actualizador de complementos e instaladores
+        try:
+            from core.extension_updater import start_extension_auto_updater
+            await start_extension_auto_updater()
+        except Exception as e:
+            logger.warning(f"No se pudo iniciar el auto-actualizador de complementos: {e}")
+
         logger.info("Servidor listo para aceptar peticiones.")
     except Exception as e:
         logger.error(f"ERROR FATAL DURANTE EL ARRANQUE: {e}", exc_info=True)
@@ -202,6 +260,16 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """Se ejecuta al apagar el servidor."""
+    try:
+        from core.extension_updater import stop_extension_auto_updater
+        await stop_extension_auto_updater()
+    except Exception as e:
+        logger.warning(f"Error deteniendo auto-actualizador de complementos en shutdown: {e}")
+    try:
+        from core.agent_engines import shutdown_acp_pool
+        await shutdown_acp_pool()
+    except Exception as e:
+        logger.warning(f"Error cerrando procesos ACP en shutdown: {e}")
     await ws_shutdown()
     tool_scheduler.shutdown() # Detener el scheduler de APScheduler
 
@@ -262,6 +330,18 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
 
 from utils.audio_transcriber import StreamingTranscriber, get_whisper_model # Importar aquí
 
+@app.websocket("/api/mcp-bridge/ws")
+async def mcp_bridge_ws(websocket: WebSocket):
+    """Puente MCP local: el agente en la PC del usuario ejecuta stdio ahí.
+
+    El servidor nunca lanza el comando del usuario; solo reenvía mensajes
+    MCP tipados por esta conexión saliente autenticada con el JWT de la
+    cuenta. Ver core/mcp_bridge.py.
+    """
+    from core.mcp_bridge import handle_bridge_websocket
+    await handle_bridge_websocket(websocket)
+
+
 @app.websocket("/ws/audio/transcribe/{account_id}")
 async def websocket_transcribe(websocket: WebSocket, account_id: str):
     """Endpoint para manejar conexiones WebSocket de transcripción con autenticación."""
@@ -302,7 +382,13 @@ async def websocket_transcribe(websocket: WebSocket, account_id: str):
         await websocket.send_json({"type": "error", "message": "Modelo de transcripción no disponible."})
         return
 
-    transcriber = StreamingTranscriber(whisper_model)
+    language = websocket.query_params.get('language', 'es')
+    try:
+        chunk_length_s = float(websocket.query_params.get('chunk_length', '2.0'))
+    except ValueError:
+        chunk_length_s = 2.0
+
+    transcriber = StreamingTranscriber(whisper_model, language=language, chunk_length_s=chunk_length_s)
     try:
         await transcriber.start_transcription_session(websocket)
     except Exception as e:
@@ -335,8 +421,22 @@ app.include_router(chat_share_router, prefix="/api/chat/share", tags=["chat-shar
 app.include_router(auth_router, prefix="/api", tags=["auth"])
 app.include_router(users_router, prefix="/api", tags=["users"])
 app.include_router(documents_router, prefix="/api/documents", tags=["documents"])
+# Alias de compatibilidad hacia atrás para endpoints invocados sin prefijo /documents
+from api.documents import (
+    list_documents_endpoint,
+    upload_document_endpoint,
+    delete_document_endpoint,
+    list_all_user_documents_endpoint,
+)
+app.add_api_route("/api/list-documents", list_documents_endpoint, methods=["GET", "POST"], include_in_schema=False)
+app.add_api_route("/api/upload-document", upload_document_endpoint, methods=["POST"], include_in_schema=False)
+app.add_api_route("/api/delete-document", delete_document_endpoint, methods=["POST"], include_in_schema=False)
+app.add_api_route("/api/list-all-user-documents", list_all_user_documents_endpoint, methods=["POST"], include_in_schema=False)
+
 app.include_router(note_search_router, prefix="/api", tags=["note-search"]) # Mover arriba para prioridad sobre {note_id}
 app.include_router(notes_router, prefix="/api", tags=["notes"])
+from api.notes import list_notes_endpoint
+app.add_api_route("/api/list-notes", list_notes_endpoint, methods=["POST"], include_in_schema=False)
 app.include_router(agenda_router, prefix="/api", tags=["agenda"])
 from api.workspaces import router as workspaces_router
 from api.contact_profiles import router as contact_profiles_router
@@ -359,6 +459,9 @@ from api.tasks import router as tasks_router # Importar el router de tasks
 from api.caldav import router as caldav_router # Importar el router de caldav
 from api.llm import router as llm_router # Importar el router de llm
 from api.admin_llm import router as admin_llm_router
+from api.admin_beta_gateway import router as admin_beta_gateway_router
+from api.invitations import router as invitations_router
+from api.admin_beta_requests import router as admin_beta_requests_router
 from api.admin_pipeline import router as admin_pipeline_router
 
 from api.galleries import router as galleries_router, MEDIA_ROOT
@@ -377,15 +480,24 @@ app.include_router(scheduled_tools_router, prefix="/api", tags=["scheduled-tools
 app.include_router(tasks_router, prefix="/api", tags=["tasks"]) # Incluir el router de tasks
 app.include_router(caldav_router, prefix="/api", tags=["caldav"]) # Incluir el router de caldav
 app.include_router(llm_router, prefix="/api", tags=["llm"]) # Incluir el router de llm
+from api.agent_engines import router as agent_engines_router
+app.include_router(agent_engines_router, prefix="/api/agent-engines", tags=["agent-engines"])
 app.include_router(admin_llm_router, prefix="/api", tags=["admin-llm"])
+app.include_router(admin_beta_gateway_router, prefix="/api", tags=["admin-beta-gateway"])
+app.include_router(invitations_router, prefix="/api", tags=["admin-invitations"])
+app.include_router(admin_beta_requests_router, prefix="/api", tags=["admin-beta-requests"])
 app.include_router(admin_pipeline_router, prefix="/api", tags=["admin-pipeline"])
 app.include_router(knowledge_graph_router, prefix="/api/knowledge-graph", tags=["knowledge-graph"])
 app.include_router(graph_router, prefix="/api", tags=["graph"])
 app.include_router(search_router, prefix="/api", tags=["search"])
 app.include_router(galleries_router, prefix="/api/galleries", tags=["galleries"])
-app.include_router(gallery_selection_extension_router)
-app.include_router(jitsi_meet_router)
-app.include_router(email_extension_router)
+if not is_mvp_module_disabled("extensions_runtime"):
+    app.include_router(gallery_selection_extension_router)
+if jitsi_meet_router is not None and not is_mvp_module_disabled("extensions_runtime"):
+    app.include_router(jitsi_meet_router)
+# Módulo nativo de Correo (KogniMail): debe montarse antes de api.email (email_router)
+# para mantener precedencia en POST /api/email/send usado por EmailComposeModal.tsx
+app.include_router(email_native_router)
 app.include_router(forms_router, prefix="/api", tags=["forms"])
 app.include_router(collections_router, prefix="/api", tags=["collections"])
 app.include_router(universal_search_router, prefix="/api", tags=["universal-search"])
@@ -412,6 +524,7 @@ from skills.media_and_generation_skill.scripts.html_generator_tool import HTMLGe
 from utils.security import get_current_account_id # Importar get_current_account_id
 
 app.include_router(terminal_router, tags=["terminal"])  # PTY terminal interactiva (WS)
+app.include_router(cli_installer_router, tags=["cli-installer"])  # Instalador curl del CLI kai
 app.include_router(skills_router, prefix="/api/skills", tags=["skills"])
 app.include_router(skills_router, prefix="/api/tools", tags=["skills"]) # Alias para retrocompatibilidad
 if onlyoffice_router:
@@ -431,18 +544,15 @@ except ImportError:
 app.include_router(extensions_router)
 app.include_router(feedback_router)
 
-# Extensiones
-try:
-    from extensions.fediverso.backend.router import router as fediverso_router
-    app.include_router(fediverso_router)
-except Exception as e:
-    logger.warning(f"No se pudo cargar el router de fediverso: {e}")
+# Extensiones (registro declarativo)
+if not is_mvp_module_disabled("extensions_runtime"):
+    try:
+        from extensions.registry import iter_extension_routers
 
-try:
-    from extensions.kognito_chat.backend.router import router as kognito_chat_router
-    app.include_router(kognito_chat_router)
-except Exception as e:
-    logger.warning(f"No se pudo cargar el router de kognito_chat: {e}")
+        for _ext_manifest, _ext_router in iter_extension_routers():
+            app.include_router(_ext_router)
+    except Exception as e:
+        logger.warning(f"No se pudieron cargar los routers de extensiones: {e}")
 
 
 
@@ -553,6 +663,18 @@ async def manual_cleanup_files(
 @app.get("/test-connection")
 async def test_connection():
     return {"message": "Connection successful!"}
+
+# Métricas Prometheus
+http_requests_total = Counter('http_requests_total', 'Total de peticiones HTTP', ['method', 'endpoint', 'status'])
+http_request_duration_seconds = Histogram('http_request_duration_seconds', 'Duración de las peticiones HTTP', ['method', 'endpoint'])
+active_users = Gauge('active_users', 'Usuarios activos en el sistema')
+scheduled_tools_total = Gauge('scheduled_tools_total', 'Total de herramientas programadas')
+active_scheduled_tools = Gauge('active_scheduled_tools', 'Herramientas programadas activas')
+
+@app.get("/metrics")
+async def prometheus_metrics():
+    """Endpoint de métricas en formato Prometheus."""
+    return Response(content=generate_latest(REGISTRY), media_type="text/plain")
 
 if __name__ == "__main__":
     import uvicorn

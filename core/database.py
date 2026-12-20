@@ -277,6 +277,51 @@ class Account(Base):
     def __repr__(self):
         return f"<Account(id={self.id}, name='{self.name}')>"
 
+# ------------------------------------------------------------------------------
+# Registro de modelos ORM definidos en módulos externos
+# ------------------------------------------------------------------------------
+# Algunos modelos (p.ej. ApiKey) viven fuera de este archivo pero declaran
+# relaciones string contra Account ("ApiKey"). Si el módulo no se importa antes
+# de configurar los mappers, SQLAlchemy falla con:
+#   expression 'ApiKey' failed to locate a name ('ApiKey')
+# Importamos aquí (al final, con Base ya definido) para registrar el mapper.
+try:
+    import core.api_key_model  # noqa: F401
+except Exception:
+    # No romper la importación de core.database si el módulo opcional falla;
+    # el error real de mapeo aparecerá solo si se usa la relación.
+    pass
+
+
+
+# --- Primera cuenta real = administradora (sin asistente de instalación) ---
+# La cuenta interna de sistema (SYSTEM_ACCOUNT_ID) no es una persona: tiene
+# is_admin=True e is_active=False y se crea sola para guardar secretos
+# globales. Por eso "primera cuenta" siempre excluye ese UUID.
+SYSTEM_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
+FIRST_REAL_ACCOUNT_LOCK_KEY = 4242424242424242
+
+
+async def is_first_real_account(db_session) -> bool:
+    """True si aún no existe ninguna cuenta real (distinta de la de sistema).
+
+    Debe llamarse dentro de la misma transacción que crea la cuenta y antes
+    del commit. El advisory lock transaccional de Postgres serializa las
+    altas concurrentes: dos registros simultáneos en una base vacía no
+    pueden ganar ambos la condición de primera cuenta. El lock se libera
+    solo al commit/rollback, así que el conteo y la inserción quedan en la
+    misma sección crítica.
+    """
+    await db_session.execute(
+        text("SELECT pg_advisory_xact_lock(:lock_key)"),
+        {"lock_key": FIRST_REAL_ACCOUNT_LOCK_KEY},
+    )
+    result = await db_session.execute(
+        select(func.count(Account.id)).where(Account.id != SYSTEM_ACCOUNT_ID)
+    )
+    count = result.scalar_one_or_none() or 0
+    return count == 0
+
 
 
 class PlatformIdentity(Base):
@@ -313,10 +358,12 @@ class MCPServer(Base):
     account_id = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=False, index=True)
     name = Column(String(255), nullable=False, comment="Nombre amigable para el servidor MCP")
     status = Column(String(50), default="disconnected", nullable=False, comment="connected, disconnected, error")
-    transport_type = Column(String(50), nullable=False, comment="stdio, sse")
+    transport_type = Column(String(50), nullable=False, comment="stdio, sse, http/streamable-http")
     command = Column(String(512), nullable=True, comment="Comando a ejecutar para transporte stdio")
     args = Column(JSONB, nullable=True, comment="Argumentos JSON para el comando stdio")
-    url = Column(String(512), nullable=True, comment="URL para transporte SSE")
+    url = Column(String(512), nullable=True, comment="URL para transporte SSE/HTTP")
+    env = Column(JSONB, nullable=True, comment="Variables de entorno JSON para el proceso stdio (ej. WP_URL, API keys)")
+    headers = Column(JSONB, nullable=True, comment="Headers HTTP JSON para transporte sse/http (ej. Authorization)")
     
     created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"))
     updated_at = Column(DateTime(timezone=True), default=text("CURRENT_TIMESTAMP"), onupdate=text("CURRENT_TIMESTAMP"))
@@ -352,6 +399,29 @@ class BetaFeedback(Base):
 
     def __repr__(self):
         return f"<BetaFeedback(id={self.id}, type='{self.feedback_type}', status='{self.status}')>"
+
+
+class InvitationToken(Base):
+    """
+    Invitación single-use para registro en beta cerrada.
+
+    Solo se persiste el hash SHA-256 del token (nunca el plaintext).
+    El consumo es atómico en api/invitations.py:redeem_invitation.
+    """
+    __tablename__ = "invitation_tokens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(255), nullable=False, index=True, comment="Email invitado (normalizado en minúsculas al crear y al consumir).")
+    token_hash = Column(String(64), unique=True, nullable=False, index=True, comment="SHA-256 hex del token opaco; nunca el plaintext.")
+    created_by = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=False, comment="Admin que creó la invitación.")
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    used_by = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"))
+
+    def __repr__(self):
+        return f"<InvitationToken(id={self.id}, email='{self.email}', used={self.used_at is not None})>"
 
 
 # --- Modelo de Espacio de Trabajo ---
@@ -452,11 +522,13 @@ class LangchainPgEmbedding(Base):
     telegram_id = Column(BigInteger, nullable=True, index=True) # ⭐ COLUMNA DIRECTA
     thread_id = Column(UUID(as_uuid=True), nullable=True, index=True) # ⭐ COLUMNA DIRECTA
     text_search_vector = Column(TSVECTOR, nullable=True) # ⭐ COLUMNA DIRECTA para FTS
+    is_graph_processed = Column(Boolean, default=False, nullable=False, server_default=text("false")) # ⭐ Flag para Knowledge Graph
 
     # Índices adicionales para las columnas directas
     __table_args__ = (
         Index('idx_langchain_pg_embedding_account_id', account_id),
         Index('idx_langchain_pg_embedding_workspace_id', workspace_id),
+        Index('idx_langchain_pg_embedding_is_graph_proc', account_id, is_graph_processed),
         Index('ix_cmetadata_gin', cmetadata, postgresql_using="gin"),
     )
 
@@ -821,8 +893,12 @@ class AgendaEvent(Base):
 
     def to_dict(self, timezone_str: str | None = "UTC") -> Dict[str, Any]:
         """Convierte el objeto a un diccionario para su uso en APIs."""
-        user_tz = pytz.timezone(timezone_str) if timezone_str else pytz.utc
+        try:
+            user_tz = pytz.timezone(timezone_str) if timezone_str else pytz.utc
+        except pytz.UnknownTimeZoneError:
+            user_tz = pytz.utc
         local_datetime = self.event_datetime_utc.astimezone(user_tz)
+        local_end_datetime = self.end_date.astimezone(user_tz) if self.end_date else None
         
         workspace_name = None
         workspace_color = None
@@ -846,7 +922,7 @@ class AgendaEvent(Base):
             "location": self.location,
             "event_datetime_utc": self.event_datetime_utc.isoformat(),
             "event_datetime_local": local_datetime.isoformat(),
-            "end_date": self.end_date.isoformat() if self.end_date else None,
+            "end_date": local_end_datetime.isoformat() if local_end_datetime else None,
             "user_timezone": str(user_tz),
             "is_active": self.is_active,
             "is_private": self.is_private, # Nuevo campo
@@ -1103,6 +1179,17 @@ class Task(Base):
         back_populates="tasks"
     )
 
+    @property
+    def workspace_name(self):
+        # Solo si la relación ya está cargada: evita lazy-load (peligroso en async).
+        workspace = self.__dict__.get("workspace")
+        return workspace.name if workspace else None
+
+    @property
+    def workspace_color(self):
+        workspace = self.__dict__.get("workspace")
+        return workspace.color if workspace else None
+
     def __repr__(self):
         return f"<Task(id={self.id}, description='{self.description[:50]}...', is_completed={self.is_completed})>"
 
@@ -1348,7 +1435,7 @@ class OnlyOfficeDocumentShare(Base):
 
     created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
 
-    document = relationship("Document", backref="share_entries")
+    document = relationship("Document", backref=backref("share_entries", cascade="all, delete-orphan", passive_deletes=True))
     owner_account = relationship("Account", foreign_keys=[owner_account_id])
     shared_with_account = relationship("Account", foreign_keys=[shared_with_account_id])
 
@@ -1374,7 +1461,7 @@ class OnlyOfficeFolderShare(Base):
 
     created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
 
-    folder = relationship("DocumentFolder", backref=backref("share_entries", cascade="all, delete-orphan"))
+    folder = relationship("DocumentFolder", backref=backref("share_entries", cascade="all, delete-orphan", passive_deletes=True))
     owner_account = relationship("Account", foreign_keys=[owner_account_id])
     shared_with_account = relationship("Account", foreign_keys=[shared_with_account_id])
 
@@ -1395,7 +1482,7 @@ class OnlyOfficeDocumentChat(Base):
     thread_id = Column(UUID(as_uuid=True), ForeignKey("chat_threads.id", ondelete='CASCADE'), nullable=False, unique=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
 
-    document = relationship("Document", backref=backref("document_chat", passive_deletes=True))
+    document = relationship("Document", backref=backref("document_chat", cascade="all, delete-orphan", passive_deletes=True))
     thread = relationship("ChatThread")
 
 
@@ -1417,10 +1504,14 @@ async def create_tables():
         try:
             logger.info(f"Verificando y creando tablas (intento {attempt + 1}/{max_retries})...")
             async with engine.begin() as conn:
-                # Asegura que la extensión de pgvector esté habilitada
+                # Asegura que las extensiones de pgvector y pgcrypto estén habilitadas
                 await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-                logger.info("Extensión pgvector verificada/creada.")
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+                logger.info("Extensiones pgvector y pgcrypto verificadas/creadas.")
                 
+                # Asegura que los modelos de módulos nativos estén registrados en Base.metadata
+                import api.email_management.models  # noqa: F401
+
                 # Crea todas las tablas que heredan de Base
                 await conn.run_sync(Base.metadata.create_all)
                 logger.info("✅ Tablas de la base de datos verificadas/creadas exitosamente.")
@@ -1429,6 +1520,50 @@ async def create_tables():
                 migrations = [
                     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS cloud_storage_path VARCHAR",
                     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS local_base_path VARCHAR",
+                    "ALTER TABLE langchain_pg_embedding ADD COLUMN IF NOT EXISTS is_graph_processed BOOLEAN NOT NULL DEFAULT false",
+                    "UPDATE accounts SET installed_extensions = installed_extensions - 'email_management' WHERE installed_extensions ? 'email_management'",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid()",
+                    "UPDATE user_email_configs SET id = gen_random_uuid() WHERE id IS NULL",
+                    "ALTER TABLE user_email_configs ALTER COLUMN id SET NOT NULL",
+                    """
+                    DO $$
+                    DECLARE
+                        pk_name TEXT;
+                        pk_cols TEXT;
+                    BEGIN
+                        SELECT c.conname, string_agg(a.attname, ',' ORDER BY a.attnum)
+                        INTO pk_name, pk_cols
+                        FROM pg_constraint c
+                        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                        WHERE c.conrelid = 'user_email_configs'::regclass AND c.contype = 'p'
+                        GROUP BY c.conname;
+
+                        IF pk_name IS NOT NULL AND pk_cols = 'account_id' THEN
+                            EXECUTE format('ALTER TABLE user_email_configs DROP CONSTRAINT %I', pk_name);
+                            ALTER TABLE user_email_configs ADD PRIMARY KEY (id);
+                        ELSIF pk_name IS NULL THEN
+                            ALTER TABLE user_email_configs ADD PRIMARY KEY (id);
+                        END IF;
+                    END $$;
+                    """,
+                    "CREATE INDEX IF NOT EXISTS ix_user_email_configs_account_id ON user_email_configs (account_id)",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS label VARCHAR(100) NOT NULL DEFAULT 'Principal'",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS color VARCHAR(20) NOT NULL DEFAULT '#6366f1'",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT false",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS allow_agent_autonomous_send BOOLEAN NOT NULL DEFAULT false",
+                    "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS autonomous_send_authorized_at TIMESTAMPTZ",
+                    """
+                    UPDATE user_email_configs u
+                    SET is_default = true
+                    WHERE u.id IN (
+                        SELECT DISTINCT ON (account_id) id
+                        FROM user_email_configs
+                        WHERE account_id NOT IN (
+                            SELECT account_id FROM user_email_configs WHERE is_default = true
+                        )
+                        ORDER BY account_id, created_at ASC
+                    )
+                    """,
                 ]
                 for migration_sql in migrations:
                     try:
@@ -1437,10 +1572,11 @@ async def create_tables():
                         logger.warning(f"⚠️ Migración omitida (ya existe o error): {migration_err}")
                 logger.info("✅ Migraciones de esquema verificadas/aplicadas.")
 
-                # Crear índices manualmente para AnalyzedPair con IF NOT EXISTS
+                # Crear índices manualmente con IF NOT EXISTS
                 await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_analyzed_pairs_account_id ON analyzed_pairs (account_id)"))
                 await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_analyzed_pairs_document_ids ON analyzed_pairs (document_id_a, document_id_b)"))
-                logger.info("✅ Índices de 'analyzed_pairs' verificados/creados exitosamente.")
+                await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_langchain_pg_embedding_is_graph_proc ON langchain_pg_embedding (account_id, is_graph_processed)"))
+                logger.info("✅ Índices verificados/creados exitosamente.")
 
                 return  # Salir de la función si tiene éxito
         except Exception as e:
@@ -1584,8 +1720,24 @@ async def get_or_create_account_from_platform_id(
                     await db_session.commit()
                 return (identity.account, False)
 
-            # Crear nueva cuenta
-            new_account = Account(name=first_name, username=username)
+            # Crear nueva cuenta. Si es la primera cuenta real del sistema,
+            # nace administradora (sin asistente de instalación).
+            is_first = await is_first_real_account(db_session)
+            # Fail-closed (beta cerrada): sin registro abierto, una identidad
+            # de plataforma nunca crea cuentas; debe enlazarse a una cuenta
+            # creada con correo + invitación. La primera cuenta real es la
+            # única excepción (bootstrap administradora).
+            try:
+                from core.config import settings as _settings
+                _open_registration = bool(getattr(_settings, "allow_open_registration", False))
+            except Exception:
+                _open_registration = False
+            if not _open_registration and not is_first:
+                logger.warning("Alta por plataforma bloqueada: registro cerrado (fail-closed).")
+                return None
+            new_account = Account(
+                name=first_name, username=username, is_admin=is_first
+            )
             db_session.add(new_account)
             await db_session.flush()
 
@@ -1785,8 +1937,6 @@ class EmailAccount(Base):
 
     __table_args__ = (
         UniqueConstraint('account_id', 'email_address', name='_account_email_uc'),
-        Index('ix_email_accounts_account_id', account_id),
-        Index('ix_email_accounts_email_address', email_address),
     )
 
     def __repr__(self):
@@ -1827,8 +1977,6 @@ class EmailFolder(Base):
 
     __table_args__ = (
         UniqueConstraint('email_account_id', 'imap_name', name='_account_folder_imap_name_uc'),
-        Index('ix_email_folders_account_id', email_account_id),
-        Index('ix_email_folders_parent_id', parent_id),
     )
 
     def __repr__(self):
@@ -1903,10 +2051,6 @@ class Email(Base):
     __table_args__ = (
         UniqueConstraint('email_account_id', 'imap_uid', name='_account_imap_uid_uc'),
         Index('ix_emails_account_folder', email_account_id, folder_id),
-        Index('ix_emails_date_sent', date_sent),
-        Index('ix_emails_thread_id', thread_id),
-        Index('ix_emails_is_read', is_read),
-        Index('ix_emails_message_id', message_id),
     )
 
     def __repr__(self):
@@ -1944,7 +2088,6 @@ class EmailAttachment(Base):
     email = relationship("Email", back_populates="attachments")
 
     __table_args__ = (
-        Index('ix_email_attachments_email_id', email_id),
         Index('ix_email_attachments_content_hash', content_hash),
     )
 
@@ -1955,8 +2098,9 @@ class EmailAttachment(Base):
 # Import models defined in separate files at the bottom to ensure they are registered with SQLAlchemy
 # --- Al final del archivo, asegúrate de que todos los modelos estén definidos antes de exportar ---
 
-# Importar modelos adicionales para relaciones
-from core.api_key_model import ApiKey
+# ApiKey se registra importando core.api_key_model explicitamente
+# (api/public_api.py, core/api_key_service.py, scripts/seed_beta_qa.py).
+# No importar aqui: api_key_model -> database -> api_key_model es circular.
 
 
 class EpisodicMemory(Base):
@@ -2011,3 +2155,53 @@ class PTYAuditLog(Base):
         return f"<PTYAuditLog(id={self.id}, user_id={self.user_id}, command={self.command[:30]})>"
 
 
+
+
+# ==============================================================================
+# MODELO: BetaLead (Candado 4 - Persistencia de formulario de postulación)
+# ==============================================================================
+class BetaLead(Base):
+    """
+    Registro de postulación a la beta cerrada de Kognito AI.
+    Persiste en Postgres (tabla beta_leads creada por migración c4d5e6f7a8b9).
+    Nunca almacena secretos ni claves API.
+    """
+    __tablename__ = "beta_leads"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    nombre = Column(String(255), nullable=False, comment="Nombre completo del postulante.")
+    organizacion = Column(String(255), nullable=False, default="", comment="Organización o empresa del postulante.")
+    email = Column(String(255), nullable=False, index=True, comment="Email de contacto del postulante.")
+    categoria = Column(String(100), nullable=False, default="beta_tester", comment="Categoría del postulante (beta_tester, estudio_juridico, consultora, etc.).")
+    mensaje = Column(Text, nullable=False, default="", comment="Mensaje libre del postulante.")
+    dark_social_source = Column(String(255), nullable=False, default="", comment="Fuente de descubrimiento (Instagram, LinkedIn, boca a boca, etc.).")
+    utm_source = Column(String(255), nullable=False, default="")
+    utm_medium = Column(String(255), nullable=False, default="")
+    utm_campaign = Column(String(255), nullable=False, default="")
+    utm_content = Column(String(255), nullable=False, default="")
+    utm_term = Column(String(255), nullable=False, default="")
+    referrer = Column(String(500), nullable=False, default="", comment="URL de referencia.")
+    consent_accepted = Column(Boolean, nullable=False, comment="El postulante aceptó los términos y política de privacidad.")
+    policy_version = Column(String(50), nullable=False, comment="Versión de la política de privacidad aceptada.")
+    accepted_at = Column(DateTime(timezone=True), nullable=False, comment="Fecha y hora de aceptación del consentimiento.")
+    created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
+    # Revisión administrativa / invitación beta (migración a7b8c9d0e1f2).
+    status = Column(String(20), nullable=False, default="pending", server_default=text("'pending'"), comment="pending | approved | rejected")
+    admin_notes = Column(Text, nullable=True, comment="Notas internas del administrador; nunca se envían al postulante.")
+    reviewed_by = Column(UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=True, comment="Admin que aprobó o rechazó la solicitud.")
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    invitation_token_id = Column(UUID(as_uuid=True), ForeignKey("invitation_tokens.id"), nullable=True, comment="Invitación single-use emitida al aprobar.")
+    email_status = Column(String(20), nullable=True, comment="pending | sent | failed")
+    email_sent_at = Column(DateTime(timezone=True), nullable=True)
+    email_error = Column(String(255), nullable=True, comment="Código de error sanitizado del envío; nunca incluye secretos.")
+    updated_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), onupdate=text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (
+        Index("ix_beta_leads_email", "email"),
+        Index("ix_beta_leads_created_at", "created_at"),
+        Index("ix_beta_leads_status_created_at", "status", "created_at"),
+        Index("ix_beta_leads_invitation_token_id", "invitation_token_id"),
+    )
+
+    def __repr__(self):
+        return f"<BetaLead(id={self.id}, email='{self.email}', nombre='{self.nombre}')>"

@@ -9,12 +9,17 @@ from typing import Tuple, List, Dict, Any, Optional, cast # Importar cast
 import logging # Importar logging si no está ya
 import uuid # Importar uuid
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Importaciones del proyecto
 from core.database import SessionLocal, Account, AgendaEvent, ContactProfile, Workspace, WorkspacePermission, Task
+from core.schedule_guard import (
+    build_conflict_message,
+    find_conflicts,
+    find_free_slots,
+)
 from utils.db_session import DBSession
 # from fastapi import HTTPException # Eliminado, ya no es necesario aquí
 from core.dependencies import check_workspace_permission # Importar check_workspace_permission desde core.dependencies
@@ -131,6 +136,52 @@ async def schedule_event(
             
             if end_datetime_utc and end_datetime_utc < event_datetime_utc:
                 return False, "La fecha de finalización no puede ser anterior a la fecha de inicio.", None
+
+            # Barrera dura anti-superposición: se comprueban tareas y eventos de
+            # TODOS los workspaces accesibles, no solo el workspace actual.
+            guard_duration = max(
+                1,
+                int(
+                    (
+                        (end_datetime_utc or (event_datetime_utc + timedelta(minutes=int(duration_minutes or 60))))
+                        - event_datetime_utc
+                    ).total_seconds()
+                    // 60
+                ),
+            )
+            guard_end_utc = end_datetime_utc or (
+                event_datetime_utc + timedelta(minutes=int(duration_minutes or 60))
+            )
+            conflicts = await find_conflicts(
+                db,
+                account_id,
+                event_datetime_utc,
+                guard_end_utc,
+                exclude_event_id=str(event_id) if event_id is not None else None,
+                include_all_workspaces=True,
+            )
+            if conflicts:
+                try:
+                    suggested = await find_free_slots(
+                        db,
+                        account_id,
+                        event_datetime_utc.astimezone(user_tz).date(),
+                        days=7,
+                        duration_minutes=guard_duration,
+                        tz_name=user_tz_str,
+                        include_all_workspaces=True,
+                        max_slots=5,
+                        not_before=now_utc,
+                    )
+                except Exception:
+                    suggested = []
+                message = build_conflict_message(
+                    conflicts=conflicts,
+                    tz_name=user_tz_str,
+                    free_slots=suggested,
+                    prefix="❌ SUPERPOSICIÓN DETECTADA: el evento no se guardó.",
+                )
+                return False, message, None
 
             new_event = AgendaEvent(
                 id=event_id, # Usar el ID proporcionado o dejar que la base de datos lo genere
@@ -266,7 +317,13 @@ async def remove_attendees_from_event(account_id: str, event_id: int, attendee_i
             return False, "Ocurrió un error inesperado al remover asistentes."
 
 
-async def get_agenda_for_period(account_id: str, period_type: str, target_date: str, workspace_id: Optional[str] = None) -> str:
+async def get_agenda_for_period(
+    account_id: str,
+    period_type: str,
+    target_date: str,
+    workspace_id: Optional[str] = None,
+    include_all_workspaces: bool = False,
+) -> str:
     """
     Obtiene los eventos de un usuario o workspace para un período específico (día, semana, mes)
     y los formatea como texto.
@@ -277,6 +334,8 @@ async def get_agenda_for_period(account_id: str, period_type: str, target_date: 
         period_type: El tipo de período a consultar ('day', 'week', 'month').
         target_date: Una cadena en lenguaje natural que representa la fecha o período a consultar.
         workspace_id: El ID del workspace (UUID en formato string) para filtrar eventos del workspace, si aplica.
+        include_all_workspaces: Si es True, ignora workspace_id y muestra tareas/eventos
+            de todos los workspaces accesibles por la cuenta.
 
     Returns:
         Una cadena de texto formateada con la lista de eventos.
@@ -295,8 +354,8 @@ async def get_agenda_for_period(account_id: str, period_type: str, target_date: 
         if not parsed_date_obj:
             return f"No entendí la fecha o período '{target_date}'. Por favor, intenta de nuevo."
         
-        # Verificar permisos de workspace si se proporciona uno
-        if workspace_id:
+        # Verificar permisos de workspace si se proporciona uno (salvo vista global)
+        if workspace_id and not include_all_workspaces:
             try:
                 await check_workspace_permission(db=db, workspace_id=_to_uuid(workspace_id), account_id=_to_uuid(account_id), required_roles=['owner', 'editor', 'viewer'])
             except HTTPException as e:
@@ -328,56 +387,87 @@ async def get_agenda_for_period(account_id: str, period_type: str, target_date: 
         start_period_utc = start_period.astimezone(pytz.utc)
         end_period_utc = end_period.astimezone(pytz.utc)
 
-        # Consultar Eventos
+        account_uuid = _to_uuid(account_id)
+
+        # Consultar Eventos y Tareas que se solapan con el período (intervalos semiabiertos)
+        effective_event_end = func.coalesce(AgendaEvent.end_date, AgendaEvent.event_datetime_utc)
         events_stmt = (
             select(AgendaEvent)
+            .options(selectinload(AgendaEvent.workspace))
             .where(
                 AgendaEvent.is_active == True,
-                AgendaEvent.event_datetime_utc >= start_period_utc,
-                AgendaEvent.event_datetime_utc <= end_period_utc
-            )
-        )
-        
-        # Consultar Tareas que vencen o comienzan en el período
-        tasks_stmt = (
-            select(Task)
-            .where(
-                or_(
-                    or_(
-                        Task.start_date >= start_period_utc,
-                        Task.start_date <= end_period_utc
-                    ),
-                    or_(
-                        Task.end_date >= start_period_utc,
-                        Task.end_date <= end_period_utc
-                    )
-                )
+                AgendaEvent.event_datetime_utc <= end_period_utc,
+                effective_event_end >= start_period_utc,
             )
         )
 
-        if workspace_id:
+        effective_task_start = func.coalesce(Task.start_date, Task.due_date, Task.end_date)
+        effective_task_end = func.coalesce(Task.end_date, Task.due_date, Task.start_date)
+        tasks_stmt = (
+            select(Task)
+            .options(selectinload(Task.workspace))
+            .where(
+                effective_task_start.isnot(None),
+                effective_task_start <= end_period_utc,
+                effective_task_end >= start_period_utc,
+            )
+        )
+
+        if include_all_workspaces:
+            # Todos los workspaces accesibles (propios y compartidos), sin filtrar por el actual.
+            ws_res = await db.execute(
+                select(WorkspacePermission.workspace_id).where(
+                    WorkspacePermission.account_id == account_uuid
+                )
+            )
+            accessible_ids = {row[0] for row in ws_res.fetchall()}
+            own_res = await db.execute(
+                select(Workspace.id).where(Workspace.account_id == account_uuid)
+            )
+            accessible_ids.update(row[0] for row in own_res.fetchall())
+            accessible_ids_list = list(accessible_ids) or [account_uuid]
+
+            event_scope = [
+                AgendaEvent.account_id == account_uuid,
+                AgendaEvent.workspace_id.in_(accessible_ids_list),
+                AgendaEvent.attendees.any(Account.id == account_uuid),
+            ]
+            task_scope = [
+                Task.account_id == account_uuid,
+                Task.workspace_id.in_(accessible_ids_list),
+            ]
+            events_stmt = events_stmt.where(or_(*event_scope))
+            tasks_stmt = tasks_stmt.where(or_(*task_scope))
+        elif workspace_id:
             events_stmt = events_stmt.where(AgendaEvent.workspace_id == _to_uuid(workspace_id))
             tasks_stmt = tasks_stmt.where(Task.workspace_id == _to_uuid(workspace_id))
         else:
-            accessible_workspaces_stmt = select(WorkspacePermission.workspace_id).where(WorkspacePermission.account_id == _to_uuid(account_id))
+            accessible_workspaces_stmt = select(WorkspacePermission.workspace_id).where(WorkspacePermission.account_id == account_uuid)
             result = await db.execute(accessible_workspaces_stmt)
             accessible_workspace_ids = [row[0] for row in result.fetchall()]
-            
+            own_res = await db.execute(
+                select(Workspace.id).where(Workspace.account_id == account_uuid)
+            )
+            accessible_workspace_ids.extend(row[0] for row in own_res.fetchall())
+            if not accessible_workspace_ids:
+                accessible_workspace_ids = [account_uuid]
+
             events_stmt = events_stmt.where(
                 or_(
-                    AgendaEvent.workspace_id.is_(None),
-                    AgendaEvent.workspace_id.in_(accessible_workspace_ids)
+                    AgendaEvent.account_id == account_uuid,
+                    AgendaEvent.workspace_id.in_(accessible_workspace_ids),
+                    AgendaEvent.attendees.any(Account.id == account_uuid),
                 )
             )
             tasks_stmt = tasks_stmt.where(
                 or_(
-                    Task.account_id == _to_uuid(account_id),
-                    Task.workspace_id.in_(accessible_workspace_ids)
+                    Task.account_id == account_uuid,
+                    Task.workspace_id.in_(accessible_workspace_ids),
                 )
             )
 
         events_stmt = events_stmt.order_by(AgendaEvent.event_datetime_utc)
-        tasks_stmt = tasks_stmt.order_by(Task.end_date)
+        tasks_stmt = tasks_stmt.order_by(effective_task_end)
         
         events_result = await db.execute(events_stmt)
         events = events_result.scalars().all()
@@ -388,23 +478,37 @@ async def get_agenda_for_period(account_id: str, period_type: str, target_date: 
         if not events and not tasks:
             return f"No tienes eventos ni tareas programadas para {period_description}."
 
-        agenda_output = [f"📅 Tu agenda para {period_description}:"]
+        header = (
+            f"📅 Tu agenda (TODOS los workspaces) para {period_description}:"
+            if include_all_workspaces
+            else f"📅 Tu agenda para {period_description}:"
+        )
+        agenda_output = [header]
         
         if events:
             agenda_output.append("\n📌 **Eventos:**")
             for event in events:
                 local_time = event.event_datetime_utc.astimezone(user_tz)
-                agenda_output.append(f"- ID {event.id}: {event.summary} a las {local_time.strftime('%H:%M del %d-%m-%Y')}")
+                ws = getattr(event, "workspace", None)
+                ws_label = f" [Workspace: {ws.name}]" if ws is not None and ws.name else ""
+                agenda_output.append(
+                    f"- ID {event.id}: {event.summary} a las {local_time.strftime('%H:%M del %d-%m-%Y')}{ws_label}"
+                )
         
         if tasks:
             agenda_output.append("\n✅ **Tareas:**")
             for task in tasks:
                 status_icon = "[x]" if task.is_completed else "[ ]"
                 due_info = ""
-                if task.end_date:
-                    local_due = task.end_date.astimezone(user_tz)
+                deadline = task.end_date or task.due_date or task.start_date
+                if deadline:
+                    local_due = deadline.astimezone(user_tz)
                     due_info = f" (Vence: {local_due.strftime('%H:%M del %d-%m-%Y')})"
-                agenda_output.append(f"- {status_icon} ID {task.id}: {task.description}{due_info}")
+                ws = getattr(task, "workspace", None)
+                ws_label = f" [Workspace: {ws.name}]" if ws is not None and ws.name else ""
+                agenda_output.append(
+                    f"- {status_icon} ID {task.id}: {task.description}{due_info}{ws_label}"
+                )
         
         return "\n".join(agenda_output)
 
@@ -461,6 +565,10 @@ async def update_event_db(
         if not event:
             return None
         event = cast(AgendaEvent, event)
+        timing_changed = any(
+            value is not None
+            for value in (event_datetime_utc, end_date, duration_minutes)
+        )
 
         # Actualizar campos básicos
         if summary is not None:
@@ -498,7 +606,40 @@ async def update_event_db(
             event.external_attendees = external_attendees
         if caldav_uid is not None:
             event.caldav_uid = caldav_uid
-        
+
+        # Si el evento cambia de horario, validar que no se superponga con
+        # tareas/eventos de ningún workspace accesible.
+        if timing_changed and event.event_datetime_utc is not None:
+            guard_start = event.event_datetime_utc
+            guard_end = event.end_date
+            if guard_end is None or guard_end <= guard_start:
+                minutes = event.duration_minutes or 60
+                try:
+                    guard_end = guard_start + timedelta(minutes=max(1, int(minutes)))
+                except (TypeError, ValueError):
+                    guard_end = guard_start + timedelta(minutes=60)
+            try:
+                conflicts = await find_conflicts(
+                    db,
+                    account_id,
+                    guard_start,
+                    guard_end,
+                    exclude_event_id=str(event.id),
+                    include_all_workspaces=True,
+                )
+            except Exception as e:
+                logger.error(f"Error validando conflictos del evento {event_id}: {e}", exc_info=True)
+                await db.rollback()
+                return None
+            if conflicts:
+                logger.warning(
+                    "Evento %s rechazado por superposición con %d elemento(s).",
+                    event_id,
+                    len(conflicts),
+                )
+                await db.rollback()
+                return None
+
         try:
             await db.commit()
             await db.refresh(event)

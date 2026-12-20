@@ -12,12 +12,31 @@ sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(__file__), '..'
 from core.database import Base
 from core.config import settings
 
+# Registrar modelos de extensiones first-party en Base.metadata para Alembic
+try:
+    from extensions.registry import load_all_extension_models
+
+    load_all_extension_models()
+except Exception:
+    pass
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
 
-# Set the sqlalchemy.url dynamically from the application settings
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# Use synchronous driver for Alembic (not asyncpg).
+# DATABASE_URL puede venir como postgresql+asyncpg:// (app) o postgresql://;
+# Alembic sync necesita psycopg. Fail-closed sin credenciales por defecto.
+_db_url = os.environ.get("DATABASE_URL", "").strip().strip('"').strip("'")
+if not _db_url:
+    raise RuntimeError(
+        "DATABASE_URL no definida: Alembic requiere la URL de conexión por entorno (sin credenciales por defecto)."
+    )
+for _prefix in ("postgresql+asyncpg://", "postgresql+psycopg2://", "postgres://", "postgresql://"):
+    if _db_url.startswith(_prefix):
+        _db_url = "postgresql+psycopg://" + _db_url[len(_prefix):]
+        break
+config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

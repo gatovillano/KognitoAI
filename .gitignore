@@ -75,11 +75,42 @@ core/agents/*_backup.py
 *.gif
 kokoro_service/models/extensions/
 
-# Extension symlinks
-/extensions/
+# Extension runtime state
+extensions/**/.elevenlabs_usage.json
 # Package lock file (local changes, don't track)
 package-lock.json
 SECURITY_AUDIT_REPORT_2025.md
 .kogniterm/
 .worktrees/
+
+bandit_report.json
+
+# Large binaries / foreign assets (exceed GitHub's 100 MB limit)
+Kontakt 8/
+
+# Real credentials / env backups
+.env.bak.*
+.env.disroot
+
+# Local temp sessions / nested mobile app (do not version binaries)
+.kognito_tmp/
+kogninotes-eink/
+
+# Embedded third-party repos (versioned separately / submodules)
+cyberpunk-neon-cursors/
+docker/jitsi/
+mcp/zotero-mcp/
+
+# Produccion VPS: nunca commitear secretos ni overrides locales
+.env.prod
+.env.prod.*
+!.env.prod.example
+.env.beta-local
+!.env.beta-local.example
+docker-compose.override.yml
+certs/
+
+# Dumps y respaldos operativos locales (nunca versionar)
+backups_c1_gate/
+*.dump
 

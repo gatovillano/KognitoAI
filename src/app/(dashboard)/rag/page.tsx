@@ -416,17 +416,44 @@ export default function RagCollectionsPage() {
 
       const response = await apiClient.post('/api/knowledge-graph/process-anthropologically', payload);
       if (response.data?.success) {
-        const counts = response.data?.data || {};
+        const taskId = response.data?.data?.task_id;
         toast.success(
-          `Procesamiento antropológico completado: ${counts.quotes?.length || 0} citas, ${counts.codes?.length || 0} códigos, ${counts.categories?.length || 0} categorías`,
-          { id: toastId }
+          "⚡ Análisis antropológico iniciado en segundo plano. Puedes continuar usando la plataforma normalmente.",
+          { id: toastId, duration: 5000 }
         );
         updateAnalysisTask(tempTaskId, {
-          phase: 'completed',
-          is_complete: true,
-          progress_percent: 100,
-          message: 'Procesamiento antropológico completado'
+          phase: 'processing',
+          is_complete: false,
+          progress_percent: 15,
+          message: 'Análisis antropológico en ejecución en segundo plano'
         });
+
+        if (taskId) {
+          const pollInterval = setInterval(async () => {
+            try {
+              const statusRes = await apiClient.get(`/api/knowledge-graph/progress/${taskId}`);
+              if (statusRes.data?.success && statusRes.data?.data) {
+                const prog = statusRes.data.data;
+                updateAnalysisTask(tempTaskId, {
+                  phase: prog.phase,
+                  is_complete: prog.is_complete,
+                  progress_percent: prog.progress_percent,
+                  message: prog.message
+                });
+
+                if (prog.is_complete) {
+                  clearInterval(pollInterval);
+                  toast.success("🎉 Grafo antropológico completado y persistido en Neo4j con éxito.");
+                } else if (prog.has_error) {
+                  clearInterval(pollInterval);
+                  toast.error(`❌ Error en procesamiento antropológico: ${prog.error}`);
+                }
+              }
+            } catch (err) {
+              console.error("Error al verificar progreso antropológico:", err);
+            }
+          }, 3000);
+        }
       } else {
         throw new Error(response.data?.error || 'Respuesta sin éxito del servidor');
       }
@@ -751,14 +778,14 @@ export default function RagCollectionsPage() {
         onOpenChange={setIsDatasetDialogOpen}
         onConfirm={handleConfirmProcessGraph}
         defaultTopic={processingTopic}
-        workspaceId={collections.length > 0 ? collections[0].workspace_id : undefined}
+        workspaceId={processingWorkspaceId || undefined}
       />
       <AnthropologicalProcessDialog
         isOpen={isAnthroDialogOpen}
         onOpenChange={setIsAnthroDialogOpen}
         onConfirm={handleConfirmAnthropologicalProcess}
         defaultTopic={processingTopic}
-        workspaceId={collections.length > 0 ? collections[0].workspace_id : undefined}
+        workspaceId={processingWorkspaceId || undefined}
       />
 
       {/* {linkingCollection && (
@@ -793,6 +820,13 @@ export default function RagCollectionsPage() {
               <h3 className="text-sm font-bold uppercase tracking-wider text-primary">¿Qué es el RAG en Kognito?</h3>
               <p className="text-sm text-muted-foreground leading-relaxed">
                 RAG (Generación Aumentada por Recuperación) permite que el Agente consulte tus documentos personales o corporativos antes de responderte. Es como darle una <strong>biblioteca privada</strong> que solo él puede leer para darte respuestas exactas y citadas.
+              </p>
+            </section>
+
+            <section className="space-y-3">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-primary">¿En qué se diferencia de Documentos?</h3>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                <strong>Documentos</strong> es tu gestor de archivos: allí guardas, organizas y editas tus archivos (Word, Excel, PPT, etc.) en su formato original. <strong>Conocimientos</strong>, en cambio, es la memoria de largo plazo del agente: aquí subes contenido para que se indexe y procese (RAG), de modo que el agente pueda buscarlo semánticamente y usarlo para responder tus preguntas con base en él. Un mismo archivo puede vivir en Documentos para su edición y, además, indexarse en Conocimientos para que el agente lo &quot;conozca&quot;.
               </p>
             </section>
 

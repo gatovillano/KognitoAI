@@ -14,10 +14,12 @@ interface UserSettings {
   notifications_email: boolean;
   notifications_push: boolean;
   language: string;
+  timezone: string;
   privacy_data_sharing: boolean;
   // Campos de LLM
   llm_provider: string;
   llm_model: string;
+  effective_llm_model?: string | null;
   llm_temperature: number;
   llm_api_base: string;
   fast_llm_model: string;

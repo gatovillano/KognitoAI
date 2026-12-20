@@ -18,12 +18,12 @@ async def main():
         # Check API key presence and length
         api_key = getattr(llm, 'api_key', None)
         if api_key:
-            print(f"API Key present: length={len(api_key)}, first/last={api_key[:4]}...{api_key[-4:] if len(api_key) > 8 else ''}")
+            print(f"API Key present: length={len(api_key)}")
         else:
             print("API Key: None")
             
         # Check custom_llm_provider or provider logic
-        print(f"Instance dict: {llm.__dict__}")
+        print(f"Instance dict keys: {sorted(llm.__dict__.keys())}")
 
 if __name__ == "__main__":
     asyncio.run(main())

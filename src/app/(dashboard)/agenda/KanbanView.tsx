@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { AgendaEvent, TaskResponse } from './types';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { toast } from 'sonner';
+import { formatTimeInTimeZone, toZonedWallDate } from '@/lib/timezone';
 
 const ItemTypes = {
   ITEM: 'item',
@@ -55,7 +56,14 @@ const KanbanCard = ({ item, moveCard, isSelected, onToggleSelect }: KanbanCardPr
   return (
     <Card
       ref={ref}
-      style={{ opacity: isDragging ? 0.5 : 1 }}
+      style={{
+        opacity: isDragging ? 0.5 : 1,
+        ...(item.workspace_color ? {
+          borderColor: `${item.workspace_color}40`,
+          borderLeftColor: item.workspace_color,
+          backgroundColor: `${item.workspace_color}12`
+        } : {})
+      }}
       className={cn(
         "mb-4 cursor-grab active:cursor-grabbing hover:shadow-xl transition-all duration-300 border-l-4 rounded-2xl overflow-hidden bg-card/40 backdrop-blur-md",
         item.type === 'task' ? "border-l-primary" : "border-l-secondary",
@@ -232,10 +240,14 @@ const KanbanColumn = ({
 
 export function KanbanView({ 
   onCreateEvent, 
-  onCreateTask 
+  onCreateTask,
+  timeZone = 'UTC',
+  workspaceId,
 }: { 
   onCreateEvent?: (status: KanbanStatus) => void;
   onCreateTask?: (status: KanbanStatus) => void;
+  timeZone?: string;
+  workspaceId?: string;
 }) {
   const [items, setItems] = useState<KanbanItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -252,23 +264,33 @@ export function KanbanView({
   const fetchItems = useCallback(async () => {
     setIsLoading(true);
     try {
+      const eventsPayload: { include_past: boolean; workspace_id?: string } = { include_past: true };
+      const tasksParams: { workspace_id?: string } = {};
+      if (workspaceId) {
+        eventsPayload.workspace_id = workspaceId;
+        tasksParams.workspace_id = workspaceId;
+      }
+
       const [eventsResponse, tasksResponse] = await Promise.all([
-        apiClient.post('/api/list-events', { include_past: true }),
-        apiClient.get('/api/tasks')
+        apiClient.post('/api/list-events', eventsPayload),
+        apiClient.get('/api/tasks', { params: tasksParams })
       ]);
 
-      const mappedEvents: KanbanItem[] = eventsResponse.data.map((event: AgendaEvent) => ({
-        id: event.id,
-        type: 'event',
-        title: event.summary,
-        status: (event.status as KanbanStatus) || 'Pendiente',
-        date: new Date(event.event_datetime_local).toLocaleDateString(),
-        time: new Date(event.event_datetime_local).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        location: event.location,
-        workspace_id: event.workspace_id,
-        workspace_name: event.workspace_name,
-        workspace_color: event.workspace_color,
-      }));
+      const mappedEvents: KanbanItem[] = eventsResponse.data.map((event: AgendaEvent) => {
+        const eventIso = event.event_datetime_utc || event.event_datetime_local;
+        return {
+          id: event.id,
+          type: 'event',
+          title: event.summary,
+          status: (event.status as KanbanStatus) || 'Pendiente',
+          date: toZonedWallDate(eventIso, timeZone).toLocaleDateString('es-ES'),
+          time: formatTimeInTimeZone(eventIso, timeZone),
+          location: event.location,
+          workspace_id: event.workspace_id,
+          workspace_name: event.workspace_name,
+          workspace_color: event.workspace_color,
+        };
+      });
 
       const mappedTasks: KanbanItem[] = tasksResponse.data.map((task: TaskResponse) => {
         let status: KanbanStatus = (task.status as KanbanStatus) || 'Pendiente';
@@ -279,8 +301,10 @@ export function KanbanView({
           type: 'task',
           title: task.description,
           status,
-          date: task.end_date ? new Date(task.end_date).toLocaleDateString() : undefined,
+          date: task.end_date ? toZonedWallDate(task.end_date, timeZone).toLocaleDateString('es-ES') : undefined,
           workspace_id: task.workspace_id,
+          workspace_name: task.workspace_name,
+          workspace_color: task.workspace_color,
         };
       });
 
@@ -291,7 +315,7 @@ export function KanbanView({
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [timeZone, workspaceId]);
 
   useEffect(() => {
     fetchItems();

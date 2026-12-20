@@ -13,13 +13,14 @@ sqlalchemy[asyncio]>=2.0.0
 psycopg[async]>=3.1.0
 psycopg2-binary>=2.9.0
 pgvector>=0.2.0
+redis>=5.0.0
 alembic>=1.12.0
 
 # === PYDANTIC Y VALIDACIÓN ===
 pydantic[email]>=2.0.0
 email-validator>=2.0.0
 slowapi==0.1.9
-bleach==6.1.0
+bleach>=6.3  # 6.1.0 is incompatible with Python 3.13+ (typing.TextType removed)
 
 # === LANGCHAIN Y LÓGICA DE IA ===
 # Sincronizado para ecosistema LangChain 0.3.x + LiteLLM Universal
@@ -71,6 +72,10 @@ paramiko>=3.0.0
 faster-whisper>=0.9.0
 PyMuPDF>=1.23.0
 python-docx>=1.1.0
+rapidocr-onnxruntime>=1.2.0
+onnxruntime-gpu>=1.18.0
+
+
 
 # === PROCESAMIENTO DE TEXTO Y NLP ===
 spacy>=3.7.0
@@ -91,7 +96,7 @@ Pillow>=10.0.0
 neo4j>=5.15.0
 
 # === CIENTÍFICAS Y ML ===
-numpy<2
+numpy>=1.24  # >=2 required for Python 3.14 support (wheels for cp314)
 pandas>=2.0.0
 tabulate>=0.9.0
 scikit-learn>=1.3.0
@@ -107,6 +112,7 @@ WeasyPrint>=59.0
 fpdf2
 psutil
 pydub
+audioop-lts>=0.2; python_version >= "3.13"  # audioop was removed from the stdlib in Python 3.13+; pydub needs it
 playwright
 protego
 ddgs
@@ -136,3 +142,6 @@ python-pptx>=1.0.0
 odfpy>=1.4.1
 
 # Force cache invalidation 2026-02-13
+
+# === MONITORING ===
+prometheus-client>=0.19.0

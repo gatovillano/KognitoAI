@@ -38,6 +38,7 @@ import {
   Link2,
   UserPlus,
   FolderOutput,
+  FolderPlus,
   Eye,
   FileImage,
   FileSpreadsheet,
@@ -46,7 +47,8 @@ import {
   FileAudio,
   FileVideo,
   FileCode,
-  File
+  File,
+  Brain,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -178,6 +180,16 @@ export default function DocumentsPage() {
   const [privateSuggestions, setPrivateSuggestions] = useState<ShareUserSuggestion[]>([]);
   const [selectedPrivateUser, setSelectedPrivateUser] = useState<ShareUserSuggestion | null>(null);
   const [shareCanEdit, setShareCanEdit] = useState(true);
+  
+  // Save As / Convert Modal states
+  const [isSaveAsDialogOpen, setIsSaveAsDialogOpen] = useState(false);
+  const [saveAsSourceUrl, setSaveAsSourceUrl] = useState<string | null>(null);
+  const [saveAsDocId, setSaveAsDocId] = useState<string | null>(null);
+  const [saveAsFilename, setSaveAsFilename] = useState("");
+  const [saveAsTargetExtension, setSaveAsTargetExtension] = useState("pdf");
+  const [saveAsTargetFolderId, setSaveAsTargetFolderId] = useState("null");
+  const [saveAsTargetWorkspaceId, setSaveAsTargetWorkspaceId] = useState("none");
+  const [isSavingAs, setIsSavingAs] = useState(false);
   const [isChatSidebarOpen, setIsChatSidebarOpen] = useState(false);
   const [currentChatThreadId, setCurrentChatThreadId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(450);
@@ -266,14 +278,16 @@ export default function DocumentsPage() {
     }
   }, [currentFolderId, currentWorkspaceId]);
 
-  const fetchAllFolders = async () => {
+  // Memoizado: su identidad cambia en cada render y arrastra a initEditor/openEditor/
+  // handleOpenItem, lo que dispara el efecto de apertura por URL en cada render.
+  const fetchAllFolders = useCallback(async () => {
     try {
       const response = await apiClient.get('/api/onlyoffice/folders');
       setAllFolders(response.data);
     } catch (error) {
       console.error('Error fetching all folders:', error);
     }
-  };
+  }, []);
 
   const fetchDocuments = useCallback(async () => {
     setIsLoading(true);
@@ -638,12 +652,25 @@ export default function DocumentsPage() {
   };
 
   const handleVectorize = async (doc: OnlyOfficeDoc) => {
-    const toastId = toast.loading(`Vectorizando e indexando "${doc.filename}"...`);
+    const toastId = toast.loading(`Añadiendo "${doc.filename}" a la memoria...`);
     try {
-      await apiClient.post(`/api/onlyoffice/${doc.id}/vectorize`);
-      toast.success(`Documento "${doc.filename}" indexado correctamente para el RAG`, { id: toastId });
+      const response = await apiClient.post(`/api/onlyoffice/${doc.id}/vectorize`);
+      const msg = response?.data?.message || `Documento "${doc.filename}" añadido a la memoria correctamente`;
+      toast.success(msg, { id: toastId });
     } catch (error: any) {
-      const errorMessage = error?.response?.data?.detail || 'Error al vectorizar el documento';
+      const errorMessage = error?.response?.data?.detail || 'Error al añadir el documento a la memoria';
+      toast.error(errorMessage, { id: toastId });
+    }
+  };
+
+  const handleVectorizeFolder = async (folder: OnlyOfficeFolder) => {
+    const toastId = toast.loading(`Añadiendo carpeta "${folder.name}" a la memoria...`);
+    try {
+      const response = await apiClient.post(`/api/onlyoffice/folders/${folder.id}/vectorize`);
+      const msg = response?.data?.message || `Carpeta "${folder.name}" añadida a la memoria correctamente`;
+      toast.success(msg, { id: toastId });
+    } catch (error: any) {
+      const errorMessage = error?.response?.data?.detail || 'Error al añadir la carpeta a la memoria';
       toast.error(errorMessage, { id: toastId });
     }
   };
@@ -799,6 +826,61 @@ export default function DocumentsPage() {
     }
   };
 
+  const handleAnalyzeDocument = async (doc: OnlyOfficeDoc) => {
+    try {
+      const response = await apiClient.post('/api/start-document-analysis', {
+        file_name: doc.filename,
+        workspace_id: doc.workspace_id || undefined,
+      });
+      toast.success(`Análisis iniciado para "${doc.filename}"`, {
+        description: `Tarea: ${response.data?.task_id || 'en cola'}`,
+      });
+    } catch (error: any) {
+      console.error('Error starting document analysis:', error);
+      toast.error(error?.response?.data?.detail || 'No se pudo iniciar el análisis del documento');
+    }
+  };
+
+  const handleSummarizeDocument = async (doc: OnlyOfficeDoc) => {
+    try {
+      const response = await apiClient.post('/api/start-document-summary', {
+        file_name: doc.filename,
+        workspace_id: doc.workspace_id || undefined,
+      });
+      toast.success(`Resumen iniciado para "${doc.filename}"`, {
+        description: `Tarea: ${response.data?.task_id || 'en cola'}`,
+      });
+    } catch (error: any) {
+      console.error('Error starting document summary:', error);
+      toast.error(error?.response?.data?.detail || 'No se pudo iniciar el resumen del documento');
+    }
+  };
+
+  const handleAnalyzeFolderScope = async (folder: OnlyOfficeFolder | null) => {
+    try {
+      const params: any = {};
+      if (folder?.id) params.folder_id = folder.id;
+      if (!folder?.id && currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      const topicRes = await apiClient.get('/api/onlyoffice/rag-topic', { params });
+      const topic = topicRes.data?.topic;
+      const label = topicRes.data?.label || folder?.name || 'General (sin carpeta)';
+      if (!topic) {
+        toast.error('No se pudo resolver el topic RAG de la carpeta');
+        return;
+      }
+      const response = await apiClient.post('/api/start-collection-analysis', {
+        topic,
+        workspace_id: (folder?.workspace_id ?? currentWorkspaceId) || undefined,
+      });
+      toast.success(`Análisis de carpeta iniciado: "${label}"`, {
+        description: `Tarea: ${response.data?.task_id || 'en cola'}`,
+      });
+    } catch (error: any) {
+      console.error('Error starting folder analysis:', error);
+      toast.error(error?.response?.data?.detail || 'No se pudo iniciar el análisis de la carpeta');
+    }
+  };
+
   const handleOpenDocumentChat = async (doc: OnlyOfficeDoc) => {
     if (isChatSidebarOpen && currentChatThreadId) {
       setIsChatSidebarOpen(false);
@@ -871,20 +953,143 @@ export default function DocumentsPage() {
     }
   };
 
+  const openSaveAsModalForDoc = (doc: OnlyOfficeDoc) => {
+    setSaveAsSourceUrl(null);
+    setSaveAsDocId(doc.id);
+    const baseName = doc.filename.lastIndexOf('.') > 0 
+      ? doc.filename.substring(0, doc.filename.lastIndexOf('.')) 
+      : doc.filename;
+    setSaveAsFilename(baseName);
+    setSaveAsTargetExtension(doc.extension.toLowerCase() === 'docx' ? 'pdf' : doc.extension.toLowerCase());
+    setSaveAsTargetFolderId(doc.folder_id || "null");
+    setSaveAsTargetWorkspaceId(doc.workspace_id || "none");
+    setIsSaveAsDialogOpen(true);
+    fetchAllFolders();
+  };
+
+  const handleSaveAsSubmit = async () => {
+    if (!saveAsFilename.trim()) {
+      toast.error("Por favor ingresa un nombre para el archivo");
+      return;
+    }
+    setIsSavingAs(true);
+    try {
+      const payload: any = {
+        filename: saveAsFilename.trim(),
+        target_extension: saveAsTargetExtension,
+        folder_id: saveAsTargetFolderId === "null" ? null : saveAsTargetFolderId,
+        workspace_id: saveAsTargetWorkspaceId === "none" ? null : saveAsTargetWorkspaceId,
+      };
+
+      if (saveAsSourceUrl) {
+        payload.source_url = saveAsSourceUrl;
+      }
+      if (saveAsDocId) {
+        payload.document_id = saveAsDocId;
+      }
+
+      await apiClient.post("/api/onlyoffice/save-as-copy", payload);
+      toast.success("Documento guardado exitosamente en la carpeta seleccionada");
+      setIsSaveAsDialogOpen(false);
+      fetchDocuments();
+      fetchAllFolders();
+    } catch (error: any) {
+      console.error("Error al guardar como copia:", error);
+      const detail = error.response?.data?.detail || "Error al guardar el documento";
+      toast.error(detail);
+    } finally {
+      setIsSavingAs(false);
+    }
+  };
+
+  const handleCreateFolderInSaveAs = async (folderName: string) => {
+    try {
+      const formData = new FormData();
+      formData.append("name", folderName);
+      if (saveAsTargetFolderId && saveAsTargetFolderId !== "null") {
+        formData.append("parent_id", saveAsTargetFolderId);
+      }
+      if (saveAsTargetWorkspaceId && saveAsTargetWorkspaceId !== "none") {
+        formData.append("workspace_id", saveAsTargetWorkspaceId);
+      }
+      const response = await apiClient.post('/api/onlyoffice/folders', formData);
+      toast.success(`Carpeta "${folderName}" creada`);
+      await fetchAllFolders();
+      if (response.data?.id) {
+        setSaveAsTargetFolderId(response.data.id);
+      }
+    } catch (error) {
+      toast.error("Error al crear la carpeta");
+    }
+  };
+
   const initEditor = useCallback((config: any) => {
     try {
+      const placeholder = document.getElementById("onlyoffice-placeholder");
+      if (!placeholder) {
+        setTimeout(() => initEditor(config), 100);
+        return;
+      }
+
+      const fullConfig = {
+        ...config,
+        events: {
+          ...(config.events || {}),
+          onAppReady: () => {
+            setIsOpeningEditor(false);
+          },
+          onError: (event: any) => {
+            console.error("OnlyOffice error:", event);
+            const detail = event?.data?.errorDescription || "Error de inicialización en OnlyOffice";
+            toast.error(detail);
+            setIsOpeningEditor(false);
+          },
+          onRequestSaveAs: (event: any) => {
+            if (event?.data?.url) {
+              setSaveAsSourceUrl(event.data.url);
+              setSaveAsDocId(editingDoc?.id || null);
+              const title = event.data.title || editingDoc?.filename || "documento_copia";
+              const ext = title.split('.').pop()?.toLowerCase() || "pdf";
+              const baseName = title.lastIndexOf('.') > 0 
+                ? title.substring(0, title.lastIndexOf('.')) 
+                : title;
+              setSaveAsFilename(baseName);
+              setSaveAsTargetExtension(ext);
+              setIsSaveAsDialogOpen(true);
+              fetchAllFolders();
+            }
+          }
+        }
+      };
       // @ts-ignore
-      editorRef.current = new window.DocsAPI.DocEditor("onlyoffice-placeholder", config);
-      setIsOpeningEditor(false);
+      editorRef.current = new window.DocsAPI.DocEditor("onlyoffice-placeholder", fullConfig);
+      // Fallback por si el evento onAppReady tarda o no se dispara
+      setTimeout(() => {
+        setIsOpeningEditor(false);
+      }, 3500);
     } catch (err) {
       console.error("Editor init failed", err);
       toast.error("Error al inicializar el editor de OnlyOffice");
       setIsOpeningEditor(false);
     }
-  }, []);
+  }, [editingDoc, fetchAllFolders]);
 
   const openEditor = useCallback(async (doc: OnlyOfficeDoc) => {
     setIsOpeningEditor(true);
+    let isCancelled = false;
+
+    const timeoutId = setTimeout(() => {
+      if (!isCancelled) {
+        setIsOpeningEditor((prev) => {
+          if (prev) {
+            toast.error("Tiempo de espera agotado al conectar con el servidor OnlyOffice.");
+            return false;
+          }
+          return false;
+        });
+      }
+    }, 15000);
+
     try {
       const response = await apiClient.get(`/api/onlyoffice/config/${doc.id}`);
       const { config, onlyoffice_url } = response.data;
@@ -892,52 +1097,128 @@ export default function DocumentsPage() {
       setEditingDoc(doc);
       
       if (!(window as any).DocsAPI) {
+        const oldScript = document.getElementById('onlyoffice-api-script');
+        if (oldScript) {
+          oldScript.remove();
+        }
+
         const script = document.createElement('script');
         script.src = `${onlyoffice_url}/web-apps/apps/api/documents/api.js`;
         script.id = 'onlyoffice-api-script';
-        script.onload = () => initEditor(config);
+        script.onload = () => {
+          clearTimeout(timeoutId);
+          initEditor(config);
+        };
+        script.onerror = () => {
+          clearTimeout(timeoutId);
+          toast.error("No se pudo cargar el script del editor OnlyOffice desde el servidor.");
+          setIsOpeningEditor(false);
+        };
         document.head.appendChild(script);
       } else {
-        if (editorRef.current) {
-          editorRef.current.destroyEditor();
+        if (editorRef.current && typeof editorRef.current.destroyEditor === 'function') {
+          try {
+            editorRef.current.destroyEditor();
+          } catch (e) {
+            console.warn('Error destroying editor', e);
+          }
+          editorRef.current = null;
         }
-        setTimeout(() => initEditor(config), 100);
+        setTimeout(() => {
+          clearTimeout(timeoutId);
+          initEditor(config);
+        }, 100);
       }
     } catch (error) {
+      clearTimeout(timeoutId);
       toast.error('Error al iniciar el editor');
       setIsOpeningEditor(false);
     }
   }, [initEditor]);
 
-  const handleOpenItem = useCallback((doc: OnlyOfficeDoc) => {
+  const handleOpenItem = useCallback((doc: OnlyOfficeDoc): Promise<void> | void => {
     const ext = doc.extension.toLowerCase();
     const ONLYOFFICE_EXTENSIONS = ['docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'txt', 'csv', 'md', 'pdf'];
     if (ONLYOFFICE_EXTENSIONS.includes(ext)) {
-      openEditor(doc);
+      // Devolvemos la promesa para que quien lo llame pueda saber cuándo el editor
+      // terminó de iniciar (por ejemplo, al limpiar el parámetro ?open= de la URL).
+      return openEditor(doc);
     } else {
       setPreviewDoc(doc);
     }
   }, [openEditor]);
 
+  const lastAutoOpenedDocRef = useRef<string | null>(null);
+
+  // Refs con los valores más recientes. Se usan para que el efecto de apertura por URL
+  // solo dependa del parámetro `open`: si dependiera de `documents`/`handleOpenItem`
+  // (que cambian en cada render), React ejecutaría su cleanup y cancelaría la petición
+  // asíncrona en curso, dejando el parámetro sin abrir nunca.
+  const documentsRef = useRef<OnlyOfficeDoc[]>(documents);
+  const handleOpenItemRef = useRef(handleOpenItem);
   useEffect(() => {
-    if (!hasMounted) return;
-    const openId = searchParams?.get('open');
-    if (openId && documents.length > 0) {
-      const doc = documents.find(d => d.id === openId);
-      if (doc) {
-        handleOpenItem(doc);
-        const newUrl = window.location.pathname;
-        router.replace(newUrl);
-      }
+    documentsRef.current = documents;
+    handleOpenItemRef.current = handleOpenItem;
+  }, [documents, handleOpenItem]);
+
+  const autoOpenId = searchParams?.get('open') || searchParams?.get('doc');
+
+  useEffect(() => {
+    if (!hasMounted || !autoOpenId) {
+      lastAutoOpenedDocRef.current = null;
+      return;
     }
-  }, [searchParams, documents, hasMounted, handleOpenItem, router]);
+    // Evita reintentos duplicados mientras la apertura está en curso o ya se intentó.
+    if (lastAutoOpenedDocRef.current === autoOpenId) return;
+    lastAutoOpenedDocRef.current = autoOpenId;
+
+    let cancelled = false;
+    const clearOpenParam = () => router.replace(window.location.pathname);
+
+    (async () => {
+      try {
+        // 1) Si ya está en la lista actual (carpeta raíz), abrirlo directamente.
+        let doc = documentsRef.current.find(d => d.id === autoOpenId);
+
+        // 2) Si no, consultarlo por ID (funciona también para documentos dentro de
+        //    subcarpetas, de otros espacios de trabajo o compartidos).
+        if (!doc) {
+          const res = await apiClient.get(`/api/onlyoffice/document/${autoOpenId}`);
+          if (cancelled) return;
+          doc = res.data;
+        }
+
+        if (!doc?.id) throw new Error('Documento no encontrado');
+
+        // 3) Iniciar el editor y solo después limpiar la URL.
+        await handleOpenItemRef.current(doc);
+        if (cancelled) return;
+        clearOpenParam();
+      } catch (err) {
+        if (cancelled) return;
+        console.error('No se pudo abrir el documento solicitado por URL:', err);
+        toast.error('No se pudo abrir el documento solicitado.');
+        clearOpenParam();
+      }
+    })();
+
+    // Solo se cancela al desmontar o si cambia el parámetro, nunca por re-renders.
+    return () => {
+      cancelled = true;
+    };
+  }, [hasMounted, autoOpenId, router]);
 
   const closeEditor = () => {
-    if (editorRef.current) {
-      editorRef.current.destroyEditor();
+    if (editorRef.current && typeof editorRef.current.destroyEditor === 'function') {
+      try {
+        editorRef.current.destroyEditor();
+      } catch (e) {
+        console.warn('Error destroying editor', e);
+      }
       editorRef.current = null;
     }
     setEditingDoc(null);
+    setIsOpeningEditor(false);
     setIsChatSidebarOpen(false);
     setCurrentChatThreadId(null);
     fetchDocuments();
@@ -1124,6 +1405,14 @@ export default function DocumentsPage() {
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-background/80 backdrop-blur-sm">
                   <Loader2 className="h-10 w-10 text-primary animate-spin" />
                   <p className="text-muted-foreground font-medium animate-pulse">Iniciando Editor OnlyOffice...</p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={closeEditor}
+                    className="rounded-xl mt-2 text-xs"
+                  >
+                    Cancelar
+                  </Button>
                 </div>
               )}
             </div>
@@ -1189,6 +1478,13 @@ export default function DocumentsPage() {
                   </section>
 
                   <section className="space-y-3">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-primary">¿En qué se diferencia de Conocimientos?</h3>
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                      <strong>Conocimientos</strong> es la memoria inteligente del agente: allí el contenido se indexa (RAG) para que el agente pueda consultarlo semánticamente y responder preguntas basadas en él. <strong>Documentos</strong>, en cambio, es tu gestor de archivos y ofimática en la nube: aquí guardas, organizas y editas tus archivos en su formato original. Un mismo archivo puede estar en Documentos para editarse y, además, añadirse a Conocimientos para que el agente lo aprenda.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
                     <h3 className="text-sm font-bold uppercase tracking-wider text-primary">Interacción con el Agente</h3>
                     <div className="bg-primary/5 rounded-2xl p-4 border border-primary/10 space-y-3">
                       <p className="text-xs font-medium text-primary flex items-center gap-2">
@@ -1235,7 +1531,7 @@ export default function DocumentsPage() {
                 <span className="hidden md:inline">Acciones</span> <MoreHorizontal className="md:ml-2 h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[180px]">
+            <DropdownMenuContent align="end" className="w-[220px]">
               <DropdownMenuItem onClick={() => setIsCreateFolderOpen(true)}>
                 <Folder className="mr-2 h-4 w-4" />
                 Nueva Carpeta
@@ -1251,6 +1547,18 @@ export default function DocumentsPage() {
               <DropdownMenuItem onClick={() => setIsCreateDocOpen(true)}>
                 <FileText className="mr-2 h-4 w-4" />
                 Nuevo Documento
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => {
+                  const currentFolder = currentFolderId
+                    ? ({ id: currentFolderId, name: folderPath[folderPath.length - 1]?.name || 'Carpeta', workspace_id: currentWorkspaceId, parent_id: null, created_at: '' } as OnlyOfficeFolder)
+                    : null;
+                  handleAnalyzeFolderScope(currentFolder);
+                }}
+              >
+                <Brain className="mr-2 h-4 w-4 text-primary" />
+                {currentFolderId ? 'Analizar carpeta actual (RAG)' : 'Analizar raíz (RAG)'}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -1487,6 +1795,10 @@ export default function DocumentsPage() {
                                 <ExternalLink className="h-4 w-4" />
                                 <span>Abrir</span>
                               </DropdownMenuItem>
+                              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleAnalyzeFolderScope(folder); }} className="gap-2 cursor-pointer focus:bg-muted">
+                                <Brain className="h-4 w-4 text-primary" />
+                                <span>Analizar carpeta (RAG)</span>
+                              </DropdownMenuItem>
                               <DropdownMenuItem 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
@@ -1533,6 +1845,16 @@ export default function DocumentsPage() {
                               >
                                 <Share2 className="h-4 w-4" />
                                 <span>Compartir</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem 
+                                onClick={(e) => { 
+                                  e.stopPropagation(); 
+                                  handleVectorizeFolder(folder);
+                                }} 
+                                className="gap-2 cursor-pointer focus:bg-muted"
+                              >
+                                <Brain className="h-4 w-4 text-emerald-500" />
+                                <span className="font-medium text-emerald-500">Añadir a memoria</span>
                               </DropdownMenuItem>
                               <div className="h-px bg-border/40 my-1" />
                               <DropdownMenuItem 
@@ -1674,6 +1996,22 @@ export default function DocumentsPage() {
                                   <span className="font-medium">Previsualizar</span>
                                 </DropdownMenuItem>
                               )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onClick={(e) => { e.stopPropagation(); handleAnalyzeDocument(doc); }}
+                                className="gap-2 cursor-pointer py-2 px-3"
+                              >
+                                <Brain className="h-4 w-4 text-primary" />
+                                <span className="font-medium">Analizar documento (RAG)</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={(e) => { e.stopPropagation(); handleSummarizeDocument(doc); }}
+                                className="gap-2 cursor-pointer py-2 px-3"
+                              >
+                                <FileText className="h-4 w-4 text-primary" />
+                                <span className="font-medium">Resumir documento</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
                               <DropdownMenuItem 
                                 onClick={() => {
                                   setItemToRename({id: doc.id, name: doc.filename, type: 'doc'});
@@ -1727,11 +2065,21 @@ export default function DocumentsPage() {
                                 <span className="font-medium">Duplicar Documento</span>
                               </DropdownMenuItem>
                               <DropdownMenuItem 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSaveAsModalForDoc(doc);
+                                }}
+                                className="gap-2 cursor-pointer py-2 px-3"
+                              >
+                                <FolderOutput className="h-4 w-4 text-blue-500" />
+                                <span className="font-medium text-blue-600 dark:text-blue-400">Guardar como / Convertir...</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem 
                                 onClick={() => handleVectorize(doc)}
                                 className="gap-2 cursor-pointer py-2 px-3"
                               >
-                                <Layers className="h-4 w-4 text-emerald-500" />
-                                <span className="font-medium text-emerald-500">Vectorizar (RAG)</span>
+                                <Brain className="h-4 w-4 text-emerald-500" />
+                                <span className="font-medium text-emerald-500">Añadir a memoria</span>
                               </DropdownMenuItem>
                               <DropdownMenuItem 
                                 onClick={(e) => {
@@ -1948,6 +2296,16 @@ export default function DocumentsPage() {
                           <Share2 className="h-4 w-4" />
                           <span>Compartir</span>
                         </DropdownMenuItem>
+                        <DropdownMenuItem 
+                          onClick={(e) => { 
+                            e.stopPropagation(); 
+                            handleVectorizeFolder(folder);
+                          }} 
+                          className="gap-2 cursor-pointer"
+                        >
+                          <Brain className="h-4 w-4 text-emerald-500" />
+                          <span className="font-medium text-emerald-500">Añadir a memoria</span>
+                        </DropdownMenuItem>
                         <div className="h-px bg-border/40 my-1" />
                         <DropdownMenuItem 
                           onClick={(e) => { e.stopPropagation(); handleDeleteFolder(folder.id, folder.name); }} 
@@ -2078,11 +2436,21 @@ export default function DocumentsPage() {
                             <span className="font-medium">Duplicar Documento</span>
                           </DropdownMenuItem>
                           <DropdownMenuItem 
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSaveAsModalForDoc(doc);
+                            }}
+                            className="gap-2 cursor-pointer py-2 px-3"
+                          >
+                            <FolderOutput className="h-4 w-4 text-blue-500" />
+                            <span className="font-medium text-blue-600 dark:text-blue-400">Guardar como / Convertir...</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem 
                             onClick={(e) => { e.stopPropagation(); handleVectorize(doc); }}
                             className="gap-2 cursor-pointer py-2 px-3"
                           >
-                            <Layers className="h-4 w-4 text-emerald-500" />
-                            <span className="font-medium text-emerald-500">Vectorizar (RAG)</span>
+                            <Brain className="h-4 w-4 text-emerald-500" />
+                            <span className="font-medium text-emerald-500">Añadir a memoria</span>
                           </DropdownMenuItem>
                           <DropdownMenuItem 
                             onClick={(e) => {
@@ -2225,6 +2593,142 @@ export default function DocumentsPage() {
             >
               {isCreatingDoc ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Plus className="h-4 w-4 mr-2" />}
               Crear Documento
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Save As / Convert Modal */}
+      <Dialog open={isSaveAsDialogOpen} onOpenChange={setIsSaveAsDialogOpen}>
+        <DialogContent className="sm:max-w-lg rounded-[2rem] border-primary/10 shadow-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-2xl font-bold flex items-center gap-3">
+              <div className="p-2.5 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                <FolderOutput className="h-6 w-6" />
+              </div>
+              Guardar copia en la nube
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="py-4 space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Elige el nombre, formato y la carpeta de destino donde deseas guardar este documento en tu nube de Documentos.
+            </p>
+
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                Nombre del archivo
+              </label>
+              <Input
+                value={saveAsFilename}
+                onChange={(e) => setSaveAsFilename(e.target.value)}
+                placeholder="Nombre del documento"
+                className="h-12 rounded-xl"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Formato de salida
+                </label>
+                <Select value={saveAsTargetExtension} onValueChange={setSaveAsTargetExtension}>
+                  <SelectTrigger className="h-12 rounded-xl">
+                    <SelectValue placeholder="Formato" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pdf">📄 PDF (.pdf)</SelectItem>
+                    <SelectItem value="docx">📝 Word (.docx)</SelectItem>
+                    <SelectItem value="xlsx">📊 Excel (.xlsx)</SelectItem>
+                    <SelectItem value="pptx">🖥️ PowerPoint (.pptx)</SelectItem>
+                    <SelectItem value="txt">📑 Texto (.txt)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Workspace
+                </label>
+                <Select value={saveAsTargetWorkspaceId} onValueChange={setSaveAsTargetWorkspaceId}>
+                  <SelectTrigger className="h-12 rounded-xl">
+                    <SelectValue placeholder="Workspace" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Sin Workspace</SelectItem>
+                    {workspaces.map((ws: any) => (
+                      <SelectItem key={ws.id} value={ws.id}>
+                        {ws.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Carpeta de Destino
+                </label>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const folderName = prompt("Nombre de la nueva carpeta:");
+                    if (folderName && folderName.trim()) {
+                      handleCreateFolderInSaveAs(folderName.trim());
+                    }
+                  }}
+                  className="h-7 text-xs text-primary gap-1 px-2"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  Nueva Carpeta
+                </Button>
+              </div>
+              <Select value={saveAsTargetFolderId} onValueChange={setSaveAsTargetFolderId}>
+                <SelectTrigger className="h-12 rounded-xl border-primary/20">
+                  <SelectValue placeholder="Carpeta destino" />
+                </SelectTrigger>
+                <SelectContent className="max-h-[250px]">
+                  <SelectItem value="null">
+                    <div className="flex items-center gap-2 font-bold">
+                      <FileBox className="h-4 w-4" />
+                      Inicio (Raíz)
+                    </div>
+                  </SelectItem>
+                  {allFolders.map((f: any) => (
+                    <SelectItem key={f.id} value={f.id}>
+                      <div className="flex items-center gap-2">
+                        <Folder className="h-4 w-4 text-orange-500" />
+                        {f.name}
+                      </div>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <DialogFooter className="sm:justify-end gap-3">
+            <Button
+              variant="ghost"
+              onClick={() => setIsSaveAsDialogOpen(false)}
+              className="rounded-xl h-12 px-6"
+            >
+              Cancelar
+            </Button>
+            <Button
+              onClick={handleSaveAsSubmit}
+              disabled={isSavingAs || !saveAsFilename.trim()}
+              className="rounded-xl h-12 px-8 bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-lg shadow-blue-500/20"
+            >
+              {isSavingAs ? (
+                <Loader2 className="h-4 w-4 animate-spin mr-2" />
+              ) : (
+                <FolderOutput className="h-4 w-4 mr-2" />
+              )}
+              Guardar en Nube
             </Button>
           </DialogFooter>
         </DialogContent>

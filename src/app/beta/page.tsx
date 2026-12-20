@@ -2,26 +2,26 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { motion, AnimatePresence } from "framer-motion";
-import { 
-  Mail, 
-  MessageSquare, 
-  ArrowLeft, 
-  Cpu, 
-  ShieldCheck, 
-  Sparkles, 
-  Copy, 
-  CheckCircle, 
-  Building, 
-  User, 
-  Send,
-  Globe,
-  Users
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import Image from "next/image";
 import { toast } from "sonner";
-import { CircuitBrainLogo } from "@/components/CircuitBrainLogo";
+import { UtmCapture } from "@/components/UtmCapture";
+import { getStoredUtmAttribution } from "@/lib/utm";
+import { LEGAL_POLICY_VERSION } from "@/lib/legal";
+import "./beta.css";
+
+const USE_CASE_CHIPS = [
+  "Buscar en contratos/PDFs",
+  "Ordenar notas y acuerdos",
+  "Probar con mi equipo",
+] as const;
+
+const DARK_SOCIAL_OPTIONS = [
+  "LinkedIn",
+  "WhatsApp",
+  "Correo",
+  "Recomendación",
+  "Otro",
+] as const;
 
 export default function BetaTesterPage() {
   const [formData, setFormData] = useState({
@@ -29,40 +29,77 @@ export default function BetaTesterPage() {
     organizacion: "",
     email: "",
     mensaje: "",
-    categoria: "beta_tester"
+    categoria: "beta_tester",
+    website: "",
   });
-  
+
+  const [darkSocialSource, setDarkSocialSource] = useState("");
+  const [consentAccepted, setConsentAccepted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+  const handleInputChange = (
+    e: React.ChangeEvent<
+      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+    >
+  ) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    setFormData((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleChipSelect = (chip: string) => {
+    setFormData((prev) => {
+      const current = prev.mensaje.trim();
+      if (!current) {
+        return { ...prev, mensaje: chip };
+      }
+      if (current.includes(chip)) {
+        return prev;
+      }
+      return { ...prev, mensaje: `${current} · ${chip}` };
+    });
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.nombre || !formData.email || !formData.mensaje) {
-      toast.error("Por favor completa los campos requeridos.");
+    if (!formData.nombre.trim() || !formData.email.trim()) {
+      toast.error("Por favor completa tu nombre y correo electrónico.");
       return;
     }
-    
+
+    if (!consentAccepted) {
+      toast.error(
+        "Debes aceptar los Términos de la Beta y la Política de Privacidad para continuar."
+      );
+      return;
+    }
+
+    const utm = getStoredUtmAttribution();
+
     setIsSubmitting(true);
     try {
       const res = await fetch("/api/contacto", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          ...formData,
+          dark_social_source: darkSocialSource,
+          ...utm,
+          consent_accepted: true,
+          policy_version: LEGAL_POLICY_VERSION,
+        }),
       });
       if (res.ok) {
         setSubmitted(true);
-        toast.success("¡Solicitud de Beta Tester enviada con éxito!");
+        toast.success("Solicitud enviada con éxito.");
       } else {
-        toast.error("Hubo un problema procesando tu solicitud.");
+        const errData = await res.json().catch(() => null);
+        toast.error(
+          errData?.error || "Hubo un problema procesando tu solicitud."
+        );
       }
-    } catch (error) {
-      console.error("Error al enviar solicitud beta:", error);
+    } catch {
       toast.error("Error de conexión al enviar el formulario.");
     } finally {
       setIsSubmitting(false);
@@ -72,257 +109,556 @@ export default function BetaTesterPage() {
   const copyEmail = () => {
     navigator.clipboard.writeText("contacto@kognitoai.cloud");
     setCopied(true);
-    toast.success("Email oficial copiado al portapapeles.");
+    toast.success("Correo copiado al portapapeles.");
     setTimeout(() => setCopied(false), 3000);
   };
 
   return (
-    <div className="min-h-screen bg-[#020408] text-slate-100 relative overflow-hidden flex flex-col font-sans selection:bg-cyan-500/30 selection:text-cyan-200 py-12 px-4 sm:px-6 lg:px-8">
-      {/* Background Cyber-Space Neón */}
-      <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-        <div className="absolute top-0 left-1/4 w-[600px] h-[600px] bg-cyan-500/10 rounded-full blur-[140px]" />
-        <div className="absolute top-1/3 right-1/4 w-[500px] h-[500px] bg-purple-600/15 rounded-full blur-[150px]" />
-        <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(6,182,212,0.03)_1px,transparent_1px),linear-gradient(to_bottom,rgba(6,182,212,0.03)_1px,transparent_1px)] bg-[size:50px_50px] opacity-70" />
-      </div>
+    <div className="k-beta-root">
+      <UtmCapture />
 
-      <div className="relative z-10 max-w-5xl mx-auto w-full flex flex-col gap-10">
-        
-        {/* Navigation & Header */}
-        <div className="flex flex-col gap-6">
-          <Link 
-            href="/presentacion" 
-            className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 hover:text-cyan-400 w-fit transition-colors group"
+      {/* Header sticky oficial v3 */}
+      <header className="k-header">
+        <div className="k-container k-header-inner">
+          <Link
+            className="k-brand"
+            href="/presentacion"
+            aria-label="Kognito A.I. — Kognito Cloud"
           >
-            <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-            Volver a la Presentación
+            <span className="k-brand-mark">
+              <Image
+                src="/logo-simple.png"
+                alt="Kognito A.I."
+                width={28}
+                height={28}
+                className="object-contain"
+                priority
+              />
+            </span>
+            <span className="k-brand-name">Kognito A.I.</span>
+            <span className="k-brand-pill">Kognito Cloud</span>
           </Link>
 
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-slate-800/80">
-            <div className="flex items-center gap-4">
-              <CircuitBrainLogo size={64} />
-              <div className="flex flex-col">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-400 text-[10px] font-extrabold uppercase tracking-widest w-fit mb-1">
-                  <Sparkles size={12} />
-                  Programa Beta Testers
-                </span>
-                <h1 className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight text-white">
-                  Se <span className="bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-400 bg-clip-text text-transparent">Beta Tester</span>
-                </h1>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1 text-slate-400 text-xs font-mono">
-              <div className="flex items-center gap-2 text-cyan-400">
-                <Globe size={14} />
-                <span>kognitoai.cloud/beta</span>
-              </div>
-              <span>Ayúdanos a construir la IA que realmente necesitamos</span>
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap" }}>
+            <Link className="k-back-link" href="/login">
+              Iniciar sesión
+            </Link>
+            <Link className="k-back-link" href="/presentacion">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="19" y1="12" x2="5" y2="12" />
+                <polyline points="12 19 5 12 12 5" />
+              </svg>
+              Volver al inicio
+            </Link>
           </div>
         </div>
+      </header>
 
-        {/* Content & Form Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          
-          {/* Left Info Panel */}
-          <div className="lg:col-span-5 flex flex-col gap-6">
-            <div className="p-6 rounded-2xl bg-slate-950/80 border border-slate-800/90 shadow-xl flex flex-col gap-4">
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Users className="w-5 h-5 text-cyan-400" />
-                Acceso Anticipado Exclusivo
-              </h3>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Forma parte de la primera cohorte de usuarios que exploran el Exocerebro digital de KognitoAI. 
-                Recibe soporte directo de nuestros ingenieros y co-diseña las funciones clave del sistema.
-              </p>
-            </div>
+      <main className="k-beta-main">
+        <div className="k-container">
+          {/* Intro */}
+          <header className="k-beta-intro">
+            <span className="k-eyebrow-pill">
+              TU EXOCEREBRO DIGITAL &middot; BETA GRATUITA &middot; SIN TARJETA
+            </span>
+            <h1 className="k-beta-title">
+              Solicita acceso a la Beta gratuita.
+            </h1>
+            <p className="k-beta-subtitle">
+              Activa tu Exocerebro Digital en navegador con memoria en 3 capas,
+              cuota diaria renovable y respuestas con cita verificable al
+              archivo fuente.
+            </p>
+          </header>
 
-            {/* Email Direct Channel Card */}
-            <div 
-              onClick={copyEmail}
-              className="flex items-center justify-between p-5 rounded-2xl bg-slate-950/80 border border-slate-800 hover:border-cyan-500/40 transition-all duration-300 cursor-pointer shadow-sm group"
-            >
-              <div className="flex items-center gap-4">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/10 flex items-center justify-center border border-cyan-500/20 text-cyan-400">
-                  <Mail className="w-5 h-5" />
-                </div>
-                <div className="flex flex-col">
-                  <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Correo Directo</span>
-                  <span className="text-xs font-bold text-white group-hover:text-cyan-400 transition-colors">contacto@kognitoai.cloud</span>
-                </div>
-              </div>
-              {copied ? (
-                <CheckCircle className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <Copy className="w-4 h-4 text-slate-500 group-hover:text-slate-200 transition-colors" />
-              )}
-            </div>
-
-            <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl bg-purple-500/10 flex items-center justify-center border border-purple-500/20 text-purple-400">
-                <Cpu className="w-5 h-5" />
-              </div>
-              <div className="flex flex-col">
-                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Soporte Técnico</span>
-                <span className="text-xs font-bold text-slate-200">Canal directo con ingenieros</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Right Form Card */}
-          <div className="lg:col-span-7 p-8 rounded-3xl bg-slate-950/90 border border-slate-800/90 shadow-2xl relative overflow-hidden">
-            <div className="absolute top-0 right-0 w-64 h-64 bg-cyan-500/5 rounded-full blur-3xl pointer-events-none" />
-
-            <AnimatePresence mode="wait">
-              {!submitted ? (
-                <motion.form 
-                  key="form"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  onSubmit={handleFormSubmit}
-                  className="flex flex-col gap-5 relative z-10"
-                >
-                  <div className="flex flex-col gap-1.5 border-b border-slate-800 pb-4 mb-1">
-                    <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                      <Sparkles className="w-5 h-5 text-cyan-400" />
-                      Formulario de Registro Beta
-                    </h3>
-                    <p className="text-slate-400 text-xs">Déjanos tus datos y nos pondremos en contacto contigo de inmediato.</p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="flex flex-col gap-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                        <User className="w-3 h-3 text-cyan-400" />
-                        Nombre Completo *
-                      </label>
-                      <Input
-                        type="text"
-                        name="nombre"
-                        value={formData.nombre}
-                        onChange={handleInputChange}
-                        placeholder="Ej. María González"
-                        required
-                        className="h-11 rounded-xl bg-slate-900 border-slate-800 focus:ring-cyan-500/30 text-xs text-white"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                        <Building className="w-3 h-3 text-purple-400" />
-                        Empresa / Proyecto
-                      </label>
-                      <Input
-                        type="text"
-                        name="organizacion"
-                        value={formData.organizacion}
-                        onChange={handleInputChange}
-                        placeholder="Ej. Acme Research"
-                        className="h-11 rounded-xl bg-slate-900 border-slate-800 focus:ring-cyan-500/30 text-xs text-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                      <Mail className="w-3 h-3 text-cyan-400" />
-                      Correo Electrónico *
-                    </label>
-                    <Input
-                      type="email"
-                      name="email"
-                      value={formData.email}
-                      onChange={handleInputChange}
-                      placeholder="ejemplo@organizacion.cloud"
-                      required
-                      className="h-11 rounded-xl bg-slate-900 border-slate-800 focus:ring-cyan-500/30 text-xs text-white"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Perfil de Caso de Uso
-                    </label>
-                    <select
-                      name="categoria"
-                      value={formData.categoria}
-                      onChange={handleInputChange}
-                      className="h-11 px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs focus:ring-cyan-500/30 text-slate-100"
+          {/* Grilla 12 columnas */}
+          <div className="k-beta-grid">
+            {/* Columna izquierda (5 cols) */}
+            <aside className="k-beta-info-col" aria-label="Detalles de la Beta">
+              <section className="k-info-card">
+                <h2 className="k-info-title">Qué incluye tu acceso Beta</h2>
+                <ul className="k-check-list">
+                  <li className="k-check-item">
+                    <svg
+                      className="k-check-icon"
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
                     >
-                      <option value="beta_tester">Programa Beta Tester / Exocerebro</option>
-                      <option value="personas">Uso Personal / Profesional</option>
-                      <option value="equipos">Equipos / Empresas</option>
-                      <option value="investigadores">Investigadores / Ciencia</option>
-                      <option value="instituciones">Sector Público / Instituciones</option>
-                    </select>
-                  </div>
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                    <span>
+                      Acceso gratuito en navegador, sin instalar nada y sin
+                      tarjeta.
+                    </span>
+                  </li>
+                  <li className="k-check-item">
+                    <svg
+                      className="k-check-icon"
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                    <span>
+                      Cuota diaria renovable para probar Biblioteca, Chat con
+                      KAI, Workspaces, Notas, Agenda y Documentos OnlyOffice.
+                    </span>
+                  </li>
+                  <li className="k-check-item">
+                    <svg
+                      className="k-check-icon"
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                    <span>
+                      Canal directo con el equipo para resolver dudas y recoger
+                      tus comentarios durante la Beta.
+                    </span>
+                  </li>
+                </ul>
+              </section>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                      <MessageSquare className="w-3 h-3 text-purple-400" />
-                      Detalles / Caso de Uso *
-                    </label>
-                    <textarea
-                      name="mensaje"
-                      value={formData.mensaje}
-                      onChange={handleInputChange}
-                      rows={4}
-                      placeholder="Cuéntanos brevemente en qué tipo de proyectos te gustaría probar KognitoAI..."
-                      required
-                      className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 focus:ring-cyan-500/30 text-xs text-white focus:outline-none resize-none"
-                    />
-                  </div>
+              {/* Aviso Beta estilo "La Prueba del No" */}
+              <div className="k-beta-warn-box" role="note">
+                <span className="k-beta-warn-label">
+                  &#9675; RECOMENDACIÓN EN BETA
+                </span>
+                <p className="k-beta-warn-text">
+                  En Beta utiliza únicamente archivos de prueba sin datos
+                  personales ni confidenciales.
+                </p>
+              </div>
 
-                  <button 
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="rounded-xl h-12 bg-slate-950 hover:bg-slate-900 border border-purple-500/70 hover:border-cyan-400 text-white font-bold shadow-[0_0_20px_rgba(168,85,247,0.25)] hover:shadow-[0_0_25px_rgba(6,182,212,0.4)] transition-all mt-2 w-full flex items-center justify-center gap-2 text-xs"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        Procesando Registro...
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4 text-cyan-400" />
-                        Enviar Solicitud a contacto@kognitoai.cloud
-                      </>
-                    )}
-                  </button>
-                </motion.form>
-              ) : (
-                <motion.div 
-                  key="success"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="flex flex-col items-center text-center py-10 gap-6 relative z-10"
+              {/* Canal de correo directo */}
+              <button
+                type="button"
+                onClick={copyEmail}
+                className="k-email-card"
+                aria-label="Copiar correo contacto@kognitoai.cloud"
+              >
+                <span className="k-email-left">
+                  <span className="k-email-icon" aria-hidden="true">
+                    <svg
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect x="2" y="4" width="20" height="16" rx="2" />
+                      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                    </svg>
+                  </span>
+                  <span className="k-email-meta">
+                    <span className="k-email-eyebrow">Correo directo</span>
+                    <span className="k-email-address">
+                      contacto@kognitoai.cloud
+                    </span>
+                  </span>
+                </span>
+
+                <span
+                  className={
+                    copied
+                      ? "k-copy-badge k-copy-badge--copied"
+                      : "k-copy-badge"
+                  }
                 >
-                  <div className="w-16 h-16 rounded-full bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 animate-bounce">
-                    <CheckCircle className="w-8 h-8" />
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <h3 className="text-2xl font-black text-white">¡Solicitud recibida!</h3>
-                    <p className="text-slate-300 text-xs max-w-sm leading-relaxed">
-                      Hemos recibido tu postulación al programa Beta Tester. Te contactaremos en <b>{formData.email}</b> en breve.
+                  {copied ? "Copiado" : "Copiar"}
+                </span>
+              </button>
+            </aside>
+
+            {/* Columna derecha (7 cols) — Formulario */}
+            <section
+              className="k-beta-form-col"
+              aria-labelledby="beta-form-heading"
+            >
+              <div className="k-form-card">
+                {!submitted ? (
+                  <>
+                    <div className="k-form-header">
+                      <h2 id="beta-form-heading" className="k-form-title">
+                        Registro a la Beta gratuita
+                      </h2>
+                      <p className="k-form-desc">
+                        Déjanos tus datos y te enviaremos los pasos de ingreso a
+                        tu correo.
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleFormSubmit} className="k-form">
+                      {/* Campo honeypot invisible anti-spam (humanos nunca lo ven ni completan) */}
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: "absolute",
+                          left: "-9999px",
+                          width: "1px",
+                          height: "1px",
+                          overflow: "hidden",
+                          opacity: 0,
+                          pointerEvents: "none",
+                        }}
+                      >
+                        <label htmlFor="beta-website">Sitio web</label>
+                        <input
+                          id="beta-website"
+                          type="text"
+                          name="website"
+                          value={formData.website}
+                          onChange={handleInputChange}
+                          tabIndex={-1}
+                          autoComplete="off"
+                        />
+                      </div>
+                      <div className="k-form-row">
+                        <div className="k-field">
+                          <label htmlFor="beta-nombre" className="k-label">
+                            Nombre completo{" "}
+                            <span className="k-required">*</span>
+                          </label>
+                          <input
+                            id="beta-nombre"
+                            type="text"
+                            name="nombre"
+                            value={formData.nombre}
+                            onChange={handleInputChange}
+                            placeholder="Ej. María González"
+                            required
+                            className="k-input"
+                          />
+                        </div>
+
+                        <div className="k-field">
+                          <label
+                            htmlFor="beta-organizacion"
+                            className="k-label"
+                          >
+                            Empresa o proyecto{" "}
+                            <span className="k-label-opt">(opcional)</span>
+                          </label>
+                          <input
+                            id="beta-organizacion"
+                            type="text"
+                            name="organizacion"
+                            value={formData.organizacion}
+                            onChange={handleInputChange}
+                            placeholder="Ej. Operaciones Norte"
+                            className="k-input"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="k-field">
+                        <label htmlFor="beta-email" className="k-label">
+                          Correo electrónico{" "}
+                          <span className="k-required">*</span>
+                        </label>
+                        <input
+                          id="beta-email"
+                          type="email"
+                          name="email"
+                          value={formData.email}
+                          onChange={handleInputChange}
+                          placeholder="nombre@organizacion.cl"
+                          required
+                          className="k-input"
+                        />
+                      </div>
+
+                      <div className="k-field">
+                        <label htmlFor="beta-categoria" className="k-label">
+                          Perfil de uso
+                        </label>
+                        <select
+                          id="beta-categoria"
+                          name="categoria"
+                          value={formData.categoria}
+                          onChange={handleInputChange}
+                          className="k-select"
+                        >
+                          <option value="beta_tester">
+                            Beta gratuita en navegador
+                          </option>
+                          <option value="equipos">
+                            Empresas y Equipos Operativos
+                          </option>
+                          <option value="educacion">
+                            Educación / Docencia
+                          </option>
+                          <option value="investigadores">
+                            Investigación y documentación
+                          </option>
+                          <option value="instituciones">Sector Público</option>
+                          <option value="personas">
+                            Uso personal o profesional
+                          </option>
+                        </select>
+                      </div>
+
+                      {/* Campo opcional + 3 chips clicables de 1 clic */}
+                      <div className="k-field">
+                        <label htmlFor="beta-mensaje" className="k-label">
+                          Cuéntanos qué quieres probar{" "}
+                          <span className="k-label-opt">(opcional)</span>
+                        </label>
+                        <div
+                          className="k-chip-row"
+                          role="group"
+                          aria-label="Sugerencias rápidas de uso"
+                        >
+                          {USE_CASE_CHIPS.map((chip) => {
+                            const active = formData.mensaje.includes(chip);
+                            return (
+                              <button
+                                key={chip}
+                                type="button"
+                                onClick={() => handleChipSelect(chip)}
+                                className={
+                                  active
+                                    ? "k-choice-chip k-choice-chip--active"
+                                    : "k-choice-chip"
+                                }
+                              >
+                                {chip}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <textarea
+                          id="beta-mensaje"
+                          name="mensaje"
+                          value={formData.mensaje}
+                          onChange={handleInputChange}
+                          rows={3}
+                          placeholder="Opcional: cuéntanos brevemente qué documentos de prueba te gustaría consultar..."
+                          className="k-textarea"
+                        />
+                      </div>
+
+                      {/* Fila opcional de chips Dark Social */}
+                      <div className="k-field">
+                        <span className="k-label">
+                          ¿Cómo nos conociste?{" "}
+                          <span className="k-label-opt">(opcional)</span>
+                        </span>
+                        <div
+                          className="k-chip-row"
+                          role="group"
+                          aria-label="¿Cómo nos conociste?"
+                        >
+                          {DARK_SOCIAL_OPTIONS.map((option) => {
+                            const active = darkSocialSource === option;
+                            return (
+                              <button
+                                key={option}
+                                type="button"
+                                onClick={() =>
+                                  setDarkSocialSource(active ? "" : option)
+                                }
+                                aria-pressed={active}
+                                className={
+                                  active
+                                    ? "k-choice-chip k-choice-chip--active"
+                                    : "k-choice-chip"
+                                }
+                              >
+                                {option}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Checkbox obligatorio de consentimiento (no pre-marcado) */}
+                      <label className="k-consent-label" htmlFor="beta-consent">
+                        <input
+                          id="beta-consent"
+                          type="checkbox"
+                          checked={consentAccepted}
+                          onChange={(e) => setConsentAccepted(e.target.checked)}
+                          required
+                          className="k-consent-checkbox"
+                        />
+                        <span className="k-consent-text">
+                          Acepto los{" "}
+                          <Link
+                            href="/terminos"
+                            className="k-consent-link"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Términos de la Beta
+                          </Link>{" "}
+                          y la{" "}
+                          <Link
+                            href="/privacidad"
+                            className="k-consent-link"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Política de Privacidad
+                          </Link>
+                          , y declaro que durante la Beta utilizaré únicamente
+                          archivos de prueba sin datos personales ni
+                          confidenciales.
+                        </span>
+                      </label>
+
+                      <button
+                        type="submit"
+                        disabled={isSubmitting}
+                        className="k-cta-submit"
+                      >
+                        {isSubmitting ? (
+                          <>
+                            <span
+                              className="k-spinner"
+                              aria-hidden="true"
+                            />
+                            Enviando solicitud...
+                          </>
+                        ) : (
+                          <>Solicitar acceso a la Beta gratuita &rarr;</>
+                        )}
+                      </button>
+
+                      <p className="k-form-footnote">
+                        Te enviamos tu acceso por correo; una vez dentro, creas
+                        tu espacio en 5 minutos sin instalar nada.
+                      </p>
+                    </form>
+                  </>
+                ) : (
+                  <div className="k-success-box" role="status">
+                    <span className="k-success-icon" aria-hidden="true">
+                      <svg
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    </span>
+                    <h2 className="k-success-title">Solicitud recibida</h2>
+                    <p className="k-success-text">
+                      Registramos tu solicitud de acceso a la Beta gratuita de
+                      Kognito A.I. Te escribiremos a{" "}
+                      <strong>{formData.email}</strong> con los pasos para
+                      ingresar.
                     </p>
+                    <div className="k-success-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubmitted(false);
+                          setConsentAccepted(false);
+                        }}
+                        className="k-btn-secondary"
+                      >
+                        Enviar otra solicitud
+                      </button>
+                      <Link href="/presentacion" className="k-btn-secondary">
+                        Volver al inicio
+                      </Link>
+                    </div>
                   </div>
-                  <Button 
-                    onClick={() => setSubmitted(false)}
-                    variant="outline" 
-                    className="rounded-xl px-6 h-11 border-slate-800 font-semibold text-xs text-slate-200"
-                  >
-                    Enviar otra solicitud
-                  </Button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      {/* Footer sobrio oficial v3 */}
+      <footer className="k-footer">
+        <div className="k-container k-footer-inner">
+          <div className="k-footer-top">
+            <span className="k-footer-brand">Kognito A.I.</span>
+            <span className="k-footer-sep" aria-hidden="true">
+              &middot;
+            </span>
+            <span>Kognito Cloud</span>
+            <span className="k-footer-sep" aria-hidden="true">
+              &middot;
+            </span>
+            <span>Santiago, Chile</span>
+            <span className="k-footer-sep" aria-hidden="true">
+              &middot;
+            </span>
+            <a
+              className="k-footer-link"
+              href="mailto:contacto@kognitoai.cloud"
+            >
+              contacto@kognitoai.cloud
+            </a>
           </div>
 
-        </div>
+          <p className="k-footer-disclaimer">
+            Ejemplos ilustrativos. Kognito A.I. es una herramienta de apoyo
+            documental con IA y no sustituye asesoría profesional. En Beta
+            utiliza únicamente archivos de prueba sin datos personales ni
+            confidenciales.{" "}
+            <Link className="k-footer-link" href="/terminos">
+              Términos de la Beta
+            </Link>{" "}
+            &middot;{" "}
+            <Link className="k-footer-link" href="/privacidad">
+              Política de Privacidad
+            </Link>
+            .
+          </p>
 
-      </div>
+          <div
+            dangerouslySetInnerHTML={{
+              __html:
+                "<!-- legal_entity_footer: vacío hasta cierre de GATE C1 -->",
+            }}
+          />
+        </div>
+      </footer>
     </div>
   );
 }

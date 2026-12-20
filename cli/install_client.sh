@@ -24,14 +24,14 @@ echo "Configurando entorno virtual de Python..."
 python3 -m venv "$INSTALL_DIR/venv"
 source "$INSTALL_DIR/venv/bin/activate"
 
-echo "Instalando paquetes de Python (customtkinter, pystray, watchdog, httpx, pillow)..."
+echo "Instalando paquetes de Python (customtkinter, pystray, watchdog, httpx, pillow, websockets, mcp)..."
 pip install --upgrade pip
-pip install customtkinter pystray watchdog httpx pillow
+pip install customtkinter pystray watchdog httpx pillow websockets mcp
 
 # 4. Copiar código fuente
 echo "Copiando archivos del cliente..."
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
-cp "$DIR/main.py" "$DIR/sync_logic.py" "$DIR/run.sh" "$INSTALL_DIR/"
+cp "$DIR/main.py" "$DIR/sync_logic.py" "$DIR/mcp_bridge_client.py" "$DIR/run.sh" "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/run.sh"
 
 # 5. Generar icono oficial usando Python y PIL

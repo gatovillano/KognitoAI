@@ -10,7 +10,7 @@ import {
     Loader2, Info, Filter, ChevronDown, Search, BarChart3, FileText, FolderKanban,
     Lightbulb, Code, Calendar, Eye, Plus, TrendingUp, AlertTriangle, HelpCircle,
     CheckCircle, Clock, XCircle, ArrowLeft, StickyNote, TrendingDown, Users,
-    Activity, Target, PieChart, Sparkles, RefreshCcw, Zap, Network
+    Activity, Target, PieChart, Sparkles, RefreshCcw, Zap, Network, BrainCircuit
 } from 'lucide-react';
 import { toast } from 'sonner';
 import apiClient from '@/lib/api';
@@ -41,6 +41,10 @@ import { AnalysisDetailDialog } from '@/app/(dashboard)/analysis/analysis-detail
 import { DeepResearchDetailDialog } from '@/app/(dashboard)/analysis/deep-research-detail-dialog';
 import { DraftDetailDialog } from '@/app/(dashboard)/analysis/draft-detail-dialog'; // NUEVO
 
+const INSIGHT_ANALYSIS_TYPES = ['insight', 'proactive_insight_manual', 'neural_insight', 'proactive_insight'];
+
+const isInsightAnalysis = (analysis: Analysis) => INSIGHT_ANALYSIS_TYPES.includes(analysis.type);
+
 const getAnalysisIcon = (type: string) => {
     switch (type) {
         case 'document':
@@ -64,6 +68,8 @@ const getAnalysisIcon = (type: string) => {
             return <Zap className="h-5 w-5 text-fuchsia-500" />;
         case 'deep_research':
             return <Search className="h-5 w-5 text-blue-500" />;
+        case 'anthropological_deep_research':
+            return <BrainCircuit className="h-5 w-5 text-purple-500" />;
         case 'comprehensive_web_analysis':
             return <Network className="h-5 w-5 text-cyan-500" />;
         default:
@@ -87,6 +93,7 @@ const getAnalysisTypeLabel = (type: string) => {
         case 'note_collection_analysis': return 'Colección de Notas';
         case 'gap_development': return 'Investigación Profunda';
         case 'deep_research': return 'Investigación Profunda';
+        case 'anthropological_deep_research': return 'Investigación Antropológica';
         case 'comprehensive_web_analysis': return 'Análisis Web Integral';
         default: return 'Análisis';
     }
@@ -106,6 +113,7 @@ const getAnalysisTypeBadgeColor = (type: string) => {
         case 'note_collection_analysis': return 'bg-orange-100 text-orange-800 border-orange-200';
         case 'gap_development': return 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200';
         case 'deep_research': return 'bg-blue-100 text-blue-800 border-blue-200';
+        case 'anthropological_deep_research': return 'bg-purple-100 text-purple-800 border-purple-200';
         case 'comprehensive_web_analysis': return 'bg-cyan-100 text-cyan-800 border-cyan-200';
         default: return 'bg-gray-100 text-gray-800 border-gray-200';
     }
@@ -147,26 +155,43 @@ export function AnalysisResults() {
         }
 
         try {
-            const currentOffset = offsetRef.current;
+            const PAGE_SIZE = 20;
+            const MAX_PAGES_PER_LOAD = 20;
+            let currentOffset = offsetRef.current;
             const keywordsArray = keywords ? keywords.split(',').map(keyword => keyword.trim()) : undefined;
 
-            const response = await apiClient.post('/api/get-all-analysis', {
-                limit: 20,
-                offset: currentOffset,
-                analysis_type: selectedType,
-                search_query: searchQuery || undefined,
-                topic_keywords: keywordsArray
-            });
+            const visibleAnalyses: Analysis[] = [];
+            let hasMoreRaw = false;
 
-            const data: AnalysisResponse = response.data;
-            if (reset) {
-                setAnalyses(data.analysis);
-            } else {
-                setAnalyses(prev => [...prev, ...data.analysis]);
+            // Los insights se muestran únicamente en la Bandeja de entrada. Como el backend
+            // los mezcla con el resto en "Todos", seguimos pidiendo páginas hasta reunir
+            // suficientes análisis visibles (o agotar los resultados).
+            for (let page = 0; page < MAX_PAGES_PER_LOAD && visibleAnalyses.length < PAGE_SIZE; page++) {
+                const response = await apiClient.post('/api/get-all-analysis', {
+                    limit: PAGE_SIZE,
+                    offset: currentOffset,
+                    analysis_type: selectedType,
+                    search_query: searchQuery || undefined,
+                    topic_keywords: keywordsArray
+                });
+
+                const data: AnalysisResponse = response.data;
+                const batch = data.analysis || [];
+                visibleAnalyses.push(...batch.filter(analysis => !isInsightAnalysis(analysis)));
+                currentOffset += batch.length;
+                hasMoreRaw = !!data.has_more && batch.length > 0;
+
+                if (!hasMoreRaw) break;
             }
 
-            setHasMore(!!data.has_more && data.analysis.length > 0);
-            offsetRef.current = currentOffset + data.analysis.length;
+            if (reset) {
+                setAnalyses(visibleAnalyses);
+            } else {
+                setAnalyses(prev => [...prev, ...visibleAnalyses]);
+            }
+
+            setHasMore(hasMoreRaw);
+            offsetRef.current = currentOffset;
         } catch (error) {
             toast.error('Error al cargar los análisis');
             setHasMore(false);
@@ -266,9 +291,6 @@ export function AnalysisResults() {
         { value: null, label: 'Todos los tipos' },
         { value: 'document', label: 'Documentos' },
         { value: 'collection', label: 'Colecciones' },
-        { value: 'insight', label: 'Insights Proactivos' },
-        { value: 'proactive_insight_manual', label: 'Insights Manuales' },
-        { value: 'neural_insight', label: 'Neural Insights' },
         { value: 'note_analysis', label: 'Notas' },
         { value: 'note_collection_analysis', label: 'Colección de Notas' },
         { value: 'code', label: 'Código' },
@@ -276,6 +298,7 @@ export function AnalysisResults() {
         { value: 'semantic_summary', label: 'Resumen Semántico' },
         { value: 'gap_development', label: 'Investigación Profunda' },
         { value: 'deep_research', label: 'Investigación Profunda' },
+        { value: 'anthropological_deep_research', label: 'Investigación Antropológica' },
         { value: 'comprehensive_web_analysis', label: 'Análisis Web Integral' }
 
     ];
@@ -616,7 +639,7 @@ export function AnalysisResults() {
                             onOpenChange={(open) => !open && setSelectedAnalysis(null)}
                         />
                     );
-                } else if (selectedAnalysis.type === 'gap_development' || selectedAnalysis.type === 'deep_research') {
+                } else if (selectedAnalysis.type === 'gap_development' || selectedAnalysis.type === 'deep_research' || selectedAnalysis.type === 'anthropological_deep_research') {
                     return (
                         <DeepResearchDetailDialog
                             analysis={selectedAnalysis}

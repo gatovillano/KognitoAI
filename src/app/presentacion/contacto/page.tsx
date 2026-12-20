@@ -20,6 +20,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
+import { LEGAL_POLICY_VERSION } from "@/lib/legal";
 
 export default function ContactoPage() {
   const [formData, setFormData] = useState({
@@ -29,6 +30,7 @@ export default function ContactoPage() {
     mensaje: "",
     categoria: "beta_tester"
   });
+  const [consentAccepted, setConsentAccepted] = useState(false);
   
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -45,13 +47,21 @@ export default function ContactoPage() {
       toast.error("Por favor completa los campos requeridos.");
       return;
     }
+    if (!consentAccepted) {
+      toast.error("Debes aceptar los Términos y la Política de Privacidad para continuar.");
+      return;
+    }
     
     setIsSubmitting(true);
     try {
       const res = await fetch("/api/contacto", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          ...formData,
+          consent_accepted: true,
+          policy_version: LEGAL_POLICY_VERSION,
+        })
       });
       if (res.ok) {
         setSubmitted(true);
@@ -254,6 +264,19 @@ export default function ContactoPage() {
                     className="p-3.5 rounded-xl bg-card border border-border/40 focus:ring-primary/20 text-xs text-foreground focus:outline-none resize-none"
                   />
                 </div>
+
+                <label className="flex items-start gap-3 text-xs text-muted-foreground leading-relaxed">
+                  <input
+                    type="checkbox"
+                    checked={consentAccepted}
+                    onChange={(e) => setConsentAccepted(e.target.checked)}
+                    required
+                    className="mt-0.5 h-4 w-4 rounded border-border/60"
+                  />
+                  <span>
+                    Acepto los <Link href="/presentacion/legal/terminos" className="underline hover:text-foreground">Términos</Link> y la <Link href="/presentacion/legal/privacidad" className="underline hover:text-foreground">Política de Privacidad</Link> (versión {LEGAL_POLICY_VERSION}). *
+                  </span>
+                </label>
 
                 <Button 
                   type="submit"

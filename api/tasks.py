@@ -41,6 +41,8 @@ class TaskResponse(BaseModel):
     updated_at: datetime
     account_id: uuid.UUID
     workspace_id: Optional[uuid.UUID] = None
+    workspace_name: Optional[str] = None
+    workspace_color: Optional[str] = None
 
     class Config:
         from_attributes = True

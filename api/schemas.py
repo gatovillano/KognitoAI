@@ -9,7 +9,7 @@ class ProfileLinkRequest(BaseModel):
 class UserSettingsResponse(BaseModel):
     """Define la estructura de datos para la respuesta de la configuración de usuario."""
     name: Optional[str]
-    email: Optional[EmailStr]
+    email: Optional[str] = None
     phone: Optional[str]
     bio: Optional[str]
     profiles_enabled: bool
@@ -21,10 +21,12 @@ class UserSettingsResponse(BaseModel):
     notifications_email: bool
     notifications_push: bool
     language: str
+    timezone: Optional[str] = "UTC"
     privacy_data_sharing: bool
     # Campos de LLM
     llm_provider: Optional[str]
     llm_model: Optional[str]
+    effective_llm_model: Optional[str] = None
     llm_temperature: Optional[float]
     llm_api_base: Optional[str]
     fast_llm_model: Optional[str]
@@ -88,6 +90,7 @@ class UserSettingsUpdateRequest(BaseModel):
     notifications_email: Optional[bool] = None
     notifications_push: Optional[bool] = None
     language: Optional[str] = None
+    timezone: Optional[str] = None
     privacy_data_sharing: Optional[bool] = None
     # Campos de LLM
     llm_provider: Optional[str] = None

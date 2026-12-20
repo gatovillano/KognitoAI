@@ -20,14 +20,65 @@ interface ProactiveInsightAnalysisProps {
 }
 
 // Helper function to get Spanish labels for insight types
-const getInsightTypeLabel = (type: string) => {
-  switch (type) {
-    case 'duplicidad': return 'Duplicidad';
-    case 'sinergia': return 'Sinergia';
-    case 'evolucion': return 'Evolución';
-    case 'contradiccion': return 'Contradicción';
-    default: return type;
+const getInsightTypeLabel = (type?: string | null) => {
+  const normalized = (type || '').trim().toLowerCase();
+  switch (normalized) {
+    case 'duplicidad':
+    case 'duplicate':
+    case 'duplication':
+      return 'Duplicidad';
+    case 'sinergia':
+    case 'synergy':
+      return 'Sinergia';
+    case 'evolucion':
+    case 'evolution':
+      return 'Evolución';
+    case 'contradiccion':
+    case 'contradiction':
+      return 'Contradicción';
+    case 'opportunity':
+    case 'oportunidad':
+      return 'Oportunidad';
+    case 'innovation':
+    case 'innovacion':
+      return 'Innovación';
+    case 'synthesis':
+    case 'sintesis':
+      return 'Síntesis';
+    case 'follow_up':
+    case 'followup':
+    case 'seguimiento':
+      return 'Seguimiento';
+    case 'deadline':
+    case 'plazo':
+      return 'Plazo';
+    case 'alert':
+    case 'alerta':
+      return 'Alerta';
+    case 'insight':
+    case 'proactive_insight':
+    case 'proactive_insight_manual':
+    case 'hallazgo':
+    case '':
+      return 'Hallazgo';
+    default:
+      return normalized
+        .split(/[_\s-]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ') || 'Hallazgo';
   }
+};
+
+// Normaliza la confianza a un rango 0-1 (acepta también valores porcentuales)
+const normalizeConfidenceScore = (score?: number | string | null): number | null => {
+  if (score === null || score === undefined) return null;
+  const numeric = typeof score === 'string'
+    ? Number(score.replace('%', '').trim().replace(',', '.'))
+    : Number(score);
+  if (!Number.isFinite(numeric)) return null;
+  const normalized = numeric > 1 ? numeric / 100 : numeric;
+  return Math.max(0, Math.min(1, normalized));
 };
 
 // Helper function to get color for confidence score
@@ -44,6 +95,48 @@ const getConfidenceLabel = (score: number) => {
   return 'Baja';
 };
 
+const getRelatedItems = (items: unknown): any[] => {
+  const rawItems = Array.isArray(items)
+    ? items
+    : (items && typeof items === 'object' && Array.isArray((items as any).items))
+      ? (items as any).items
+      : [];
+  return rawItems.filter((item: any) => {
+    if (!item) return false;
+    const kind = typeof item === 'string' ? '' : (item.kind || item.type || '');
+    return String(kind).toLowerCase() !== 'repetition_tracker';
+  });
+};
+
+const getRelatedKindLabel = (kind?: string | null) => {
+  const normalized = (kind || '').trim().toLowerCase();
+  const labels: Record<string, string> = {
+    document: 'Documento',
+    note: 'Nota',
+    analysis: 'Análisis',
+    event: 'Evento',
+    memory: 'Memoria',
+    thread: 'Conversación',
+    pending_task: 'Tarea',
+    task: 'Tarea',
+    workspace: 'Workspace',
+    suggested_task: 'Tarea sugerida',
+    suggested_event: 'Evento sugerido',
+    suggested_action: 'Acción sugerida',
+  };
+  return labels[normalized] || kind || '';
+};
+
+const getRelatedItemTitle = (item: any, index: number) => {
+  if (typeof item === 'string') return item;
+  return item?.title || item?.name || item?.reference || item?.id || `Elemento ${index + 1}`;
+};
+
+const getRelatedItemDescription = (item: any) => {
+  if (typeof item === 'string') return 'Sin descripción disponible';
+  return item?.reason || item?.description || item?.content || item?.summary || 'Sin descripción disponible';
+};
+
 const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
   analysis,
   play,
@@ -52,6 +145,10 @@ const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
   activeText
 }) => {
   if (!analysis) return null;
+
+  const confidenceScore = normalizeConfidenceScore(analysis.confidence_score);
+  const relatedItems = getRelatedItems(analysis.related_items);
+  const insightMessage = analysis.insight_message || (analysis as any).summary || '';
 
   const insightColors = {
     cardBg: 'bg-yellow-50/50 border-yellow-100 dark:bg-yellow-900/10 dark:border-yellow-900/50',
@@ -92,10 +189,13 @@ const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
                 <p className="text-xs font-medium text-green-600 uppercase tracking-wide">Confianza</p>
                 <div className="flex items-center gap-2">
                   <p className="text-lg font-bold text-green-900">
-                    {Math.round(analysis.confidence_score * 100)}%
+                    {confidenceScore !== null ? `${Math.round(confidenceScore * 100)}%` : '—'}
                   </p>
-                  <Badge variant="outline" className={`text-xs ${getConfidenceColor(analysis.confidence_score)}`}>
-                    {getConfidenceLabel(analysis.confidence_score)}
+                  <Badge
+                    variant="outline"
+                    className={`text-xs ${confidenceScore !== null ? getConfidenceColor(confidenceScore) : 'text-muted-foreground bg-muted border-border'}`}
+                  >
+                    {confidenceScore !== null ? getConfidenceLabel(confidenceScore) : 'Sin datos'}
                   </Badge>
                 </div>
               </div>
@@ -112,7 +212,7 @@ const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
               <div>
                 <p className="text-xs font-medium text-purple-600 uppercase tracking-wide">Elementos Relacionados</p>
                 <p className="text-lg font-bold text-purple-900">
-                  {Array.isArray(analysis.related_items) ? analysis.related_items.length : 0}
+                  {relatedItems.length}
                 </p>
               </div>
             </div>
@@ -147,7 +247,7 @@ const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
                 <span>Análisis de Situación</span>
               </CardTitle>
               <SectionTTSButton
-                text={analysis.insight_message}
+                text={insightMessage}
                 play={play}
                 isLoading={isLoading}
                 isPlaying={isPlaying}
@@ -156,7 +256,7 @@ const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
             </CardHeader>
             <CardContent>
               <div className="text-sm text-foreground leading-relaxed">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{analysis.insight_message}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{insightMessage}</ReactMarkdown>
               </div>
             </CardContent>
           </Card>
@@ -209,36 +309,33 @@ const ProactiveInsightAnalysis: React.FC<ProactiveInsightAnalysisProps> = ({
 
         {/* TAB: RELACIONADOS */}
         <TabsContent value="related" className="space-y-6 animate-in fade-in-50 duration-500">
-          {Array.isArray(analysis.related_items) && analysis.related_items.length > 0 ? (
+          {relatedItems.length > 0 ? (
             <div>
               <h4 className="text-lg font-bold mb-4 flex items-center gap-2 text-slate-600">
                 <Link2 className="w-5 h-5" />
                 Elementos del Exocerebro Conectados
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {Array.isArray(analysis.related_items) && analysis.related_items.length > 0 ? (
-                  analysis.related_items.map((item, index) => (
+                {relatedItems.map((item, index) => {
+                  const kind = typeof item === 'string' ? '' : (item.kind || item.type || '');
+                  const kindLabel = getRelatedKindLabel(kind);
+                  return (
                     <div key={index} className="p-4 rounded-xl border bg-card shadow-sm hover:shadow-md transition-shadow">
-                      <h5 className="font-bold text-sm mb-2 flex items-center gap-2">
-                        <MessageSquare className="w-3 h-3 text-primary" />
-                        {item.title || item.name || item.id || `Elemento ${index + 1}`}
+                      <h5 className="font-bold text-sm mb-2 flex items-center gap-2 break-words">
+                        <MessageSquare className="w-3 h-3 text-primary shrink-0" />
+                        <span className="break-words">{getRelatedItemTitle(item, index)}</span>
                       </h5>
-                      <p className="text-xs text-muted-foreground line-clamp-3 leading-relaxed">
-                        {item.content || item.description || item.summary || 'Sin descripción disponible'}
+                      <p className="text-xs text-muted-foreground line-clamp-4 leading-relaxed">
+                        {getRelatedItemDescription(item)}
                       </p>
-                      {item.type && (
+                      {kindLabel && (
                         <Badge variant="secondary" className="mt-2 text-xs">
-                          {item.type}
+                          {kindLabel}
                         </Badge>
                       )}
                     </div>
-                  ))
-                ) : (
-                  <div className="col-span-2 text-center py-8 text-muted-foreground">
-                    <MessageSquare className="w-8 h-8 mx-auto mb-2 opacity-20" />
-                    <p>No hay elementos relacionados disponibles</p>
-                  </div>
-                )}
+                  );
+                })}
               </div>
             </div>
           ) : (

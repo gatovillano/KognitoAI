@@ -109,7 +109,7 @@ class GraphIntegration:
             # Índice para nodos (CONCEPTUAL_QUOTE, IDEA_PROFILE, ANTHROPOLOGICAL_*)
             node_index_query = """
             CREATE FULLTEXT INDEX node_fulltext_index IF NOT EXISTS
-            FOR (n:CONCEPTUAL_QUOTE | IDEA_PROFILE | ANTHROPOLOGICAL_QUOTE | ANTHROPOLOGICAL_CODE | ANTHROPOLOGICAL_CATEGORY | DOCUMENT | MEMORY | USER_MEMORY | USER_MEMORY_PROACTIVE_LLM | AGENT_MEMORY | CHAT_SUMMARY | GENERAL_MEMORY | PERSON | ORGANIZATION | EVENT | LOCATION | PRODUCT | TOPIC | CHAT_MESSAGE)
+            FOR (n:CONCEPTUAL_QUOTE | IDEA_PROFILE | ANTHROPOLOGICAL_QUOTE | ANTHROPOLOGICAL_CODE | ANTHROPOLOGICAL_CATEGORY | DOCUMENT | MEMORY | USER_MEMORY | USER_MEMORY_PROACTIVE_LLM | AGENT_MEMORY | CHAT_SUMMARY | GENERAL_MEMORY | Entity | PERSON | PROJECT | TECHNOLOGY | ORGANIZATION | CONCEPT | GOAL | EVENT | LOCATION | PRODUCT | TOPIC | CHAT_MESSAGE)
             ON EACH [n.name, n.title, n.description, n.concept, n.full_text, n.category, n.summary, n.content, n.code_explanation, n.theoretical_connection]
             """
             await self.graph_db.execute_query(node_index_query)
@@ -118,7 +118,7 @@ class GraphIntegration:
             # Índice para relaciones de memorias, documentos y antropológicas
             relationship_index_query = """
             CREATE FULLTEXT INDEX relationship_fulltext_index IF NOT EXISTS
-            FOR ()-[r:THEMATIC_RELATIONSHIP | CONTAINS_IDEA | EXPRESSES_CODE | BELONGS_TO_CATEGORY | MEMORY_RELATED | MEMORY_COMPLEMENTA | MEMORY_REFUERZA | MEMORY_CONTRADICE | MEMORY_CAUSA | MEMORY_CONSECUENCIA | MEMORY_SECUENCIA | MEMORY_CONTEXTO | MEMORY_PREGUNTA_RESPUESTA | MEMORY_MISMO_TEMA | MEMORY_MENTIONS]-()
+            FOR ()-[r:THEMATIC_RELATIONSHIP | CONTAINS_IDEA | EXPRESSES_CODE | BELONGS_TO_CATEGORY | MEMORY_RELATED | MEMORY_COMPLEMENTA | MEMORY_REFUERZA | MEMORY_CONTRADICE | MEMORY_CAUSA | MEMORY_CONSECUENCIA | MEMORY_SECUENCIA | MEMORY_CONTEXTO | MEMORY_PREGUNTA_RESPUESTA | MEMORY_MISMO_TEMA | MEMORY_ACTUALIZA | MEMORY_MENTIONS]-()
             ON EACH [r.description, r.full_text, r.explanation]
             """
             await self.graph_db.execute_query(relationship_index_query)
@@ -1147,7 +1147,7 @@ class GraphIntegration:
                 "type": "ANTHROPOLOGICAL_QUOTE",
                 "dataset_name": dataset_name,
                 "properties": {
-                    "name": quote["text"][:100] + "..." if len(quote["text"]) > 100 else quote["text"],
+                    "name": quote["text"],
                     "cognee_id": quote["id"],
                     "description": quote.get("code_explanation", ""),
                     "full_text": quote["text"],

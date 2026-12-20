@@ -1,0 +1,65 @@
+# ==============================================================================
+# Dockerfile.core.prod — Kognito Core API (Fase 2 · GHCR · VPS CPU-only)
+# ==============================================================================
+# - PyTorch CPU-only (sin ruedas CUDA cu121 innecesarias en VPS).
+# - Sin --reload y sin GOOGLE_APPLICATION_CREDENTIALS hardcodeado.
+# - Ejecuta como usuario no-root (`kognito`).
+# ==============================================================================
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_CONSTRAINT="" \
+    EMBEDDING_DEVICE=cpu \
+    PYTHONPATH=/app:/app/external_agents/open_deep_research/src
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    curl \
+    ffmpeg \
+    libcairo2 \
+    libpango-1.0-0 \
+    libpangocairo-1.0-0 \
+    libgdk-pixbuf-2.0-0 \
+    libffi-dev \
+    shared-mime-info \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt ./
+
+# PyTorch CPU-only (evita varios GB de CUDA en VPS sin GPU)
+RUN pip install --no-cache-dir --timeout 300 --retries 3 --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir --timeout 300 --retries 3 \
+      torch --index-url https://download.pytorch.org/whl/cpu && \
+    pip install --no-cache-dir --timeout 300 --retries 3 \
+      --upgrade 'requests>=2.32.5' 'langchain-core>=0.3.74' 'langchain>=0.3.27' \
+      'langchain-community>=0.3.27' 'langgraph>=0.2.65' 'langgraph-prebuilt>=0.1.0' && \
+    pip install --no-cache-dir --timeout 300 --retries 3 -r requirements.txt && \
+    pip install --no-cache-dir --timeout 300 --retries 3 \
+      'spacy>=3.8.0' 'numpy>=2.0.0' 'transformers>=4.30.0' && \
+    python -m spacy download es_core_news_sm
+
+# Cache de HuggingFace dentro de /app para que el usuario no-root `kognito` lo herede
+ENV HF_HOME=/app/.cache/huggingface
+
+# Verificar LangGraph y pre-cargar modelo de embeddings en CPU
+RUN python -c "import langgraph; from langgraph.prebuilt import ToolNode; print('LangGraph OK')" && \
+    python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-mpnet-base-v2', device='cpu')"
+
+# Copiar código de aplicación (filtrado por .dockerignore endurecido)
+COPY . .
+
+# Usuario no-root y directorios persistentes
+RUN useradd --create-home --shell /bin/bash kognito && \
+    mkdir -p /app/media /app/storage /app/.cache/huggingface && \
+    chown -R kognito:kognito /app
+
+USER kognito
+
+EXPOSE 8000
+
+CMD ["uvicorn", "run_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]

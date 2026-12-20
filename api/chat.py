@@ -6,6 +6,7 @@ import re
 import json
 import asyncio
 import os
+from pathlib import Path
 from typing import Annotated, Optional, AsyncGenerator, Any, List, Dict, Union
 from io import BytesIO
 import httpx
@@ -40,12 +41,17 @@ from utils.postgres_chat_history import get_postgres_history_connection_url
 from core.tts_manager import (
     generate_speech_streaming,
     get_tts_client,
+    ELEVENLABS_DEFAULT_API_BASE,
+    ELEVENLABS_DEFAULT_VOICES,
+    ELEVENLABS_MODELS,
 )  # Importar desde el nuevo módulo
+from core.repositories.secret_repository import SecretRepository
 from utils.security import (
     get_current_account_id,
     get_current_user,
     get_current_user_from_websocket_query_param,
     decode_access_token,
+    oauth2_scheme_optional,
 )  # Añadido decode_access_token
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
@@ -97,19 +103,76 @@ def normalize_image_url(url_or_base64: Optional[str]) -> str:
         mime = "image/jpeg"
     return f"data:{mime};base64,{url_str}"
 
+
+def persist_chat_images(account_id: str, images_data: List[str]) -> List[Dict[str, str]]:
+    """
+    Guarda las imágenes recibidas en el chat en disco de forma persistente.
+    Retorna una lista de diccionarios con info de cada archivo:
+    [{"path": "/abs/path/to/img.png", "filename": "img.png", "url": "/media/chat_images/.../img.png"}]
+    """
+    import base64
+    from core.config import settings
+
+    saved_images: List[Dict[str, str]] = []
+    if not images_data:
+        return saved_images
+
+    chat_images_dir = Path(settings.media_root) / "chat_images" / str(account_id)
+    chat_images_dir.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    for idx, raw_img in enumerate(images_data, start=1):
+        if not raw_img or not str(raw_img).strip():
+            continue
+
+        raw_str = str(raw_img).strip()
+        # Determinar extensión y extraer bytes Base64 limpios
+        ext = "png"
+        clean_b64 = raw_str
+
+        if raw_str.startswith("data:"):
+            # Formato data:image/png;base64,...
+            header, _, body = raw_str.partition(",")
+            clean_b64 = body
+            if "image/jpeg" in header or "image/jpg" in header:
+                ext = "jpg"
+            elif "image/webp" in header:
+                ext = "webp"
+            elif "image/gif" in header:
+                ext = "gif"
+            elif "image/png" in header:
+                ext = "png"
+        elif raw_str.startswith("/9j/"):
+            ext = "jpg"
+        elif raw_str.startswith("UklGR"):
+            ext = "webp"
+        elif raw_str.startswith("R0lGOD"):
+            ext = "gif"
+
+        try:
+            img_bytes = base64.b64decode(clean_b64)
+            file_uuid = uuid.uuid4().hex[:8]
+            filename = f"chat_{timestamp}_{file_uuid}_{idx}.{ext}"
+            file_path = chat_images_dir / filename
+            file_path.write_bytes(img_bytes)
+
+            saved_images.append({
+                "path": str(file_path.resolve()),
+                "filename": filename,
+                "url": f"/media/chat_images/{account_id}/{filename}"
+            })
+            logger.info(f"💾 Imagen del chat persistida con éxito en: {file_path}")
+        except Exception as err:
+            logger.warning(f"No se pudo guardar imagen del chat en disco: {err}")
+
+    return saved_images
+
 # get_db eliminado en favor de core.dependencies.get_db_session
 
 
 # --- Modelos para el Chat ---
-class Source(BaseModel):
-    """Define la estructura de datos para una fuente citada."""
-
-    id: Union[int, str]
-    title: str
-    url: str
-    snippet: str
-    type: str = "web"  # "web", "document", "memory", etc.
-    metadata: Optional[Dict[str, Any]] = None
+from core.citation_models import Source
 
 
 class ChatRequest(BaseModel):
@@ -130,6 +193,8 @@ class ChatRequest(BaseModel):
     context: Optional[Dict[str, Any]] = (
         None  # Contexto específico: {"type": "table", "id": "...", "snapshot": {...}}
     )
+    engine: Optional[str] = None  # Motor de agente: native | antigravity | opencode
+    engine_model: Optional[str] = None  # Modelo opcional para el motor ACP
 
 
 class ToolExecutionRequest(BaseModel):
@@ -203,6 +268,8 @@ class CreateThreadRequest(BaseModel):
     title: str = "Nuevo Chat"
     platform: str = "web"
     workspace_id: Optional[str] = None
+    context: Optional[Dict[str, Any]] = None
+    persistent_rag_context: Optional[List[Dict[str, Any]]] = None
 
 
 class ChatThreadResponse(BaseModel):
@@ -231,6 +298,23 @@ async def create_thread(
     """
     try:
         new_thread_id = uuid.uuid4()
+        initial_persistent_rag = request.persistent_rag_context or []
+        if not initial_persistent_rag and request.context:
+            if request.context.get("type") == "note":
+                snap = request.context.get("snapshot") or {}
+                note_id = str(request.context.get("id") or "")
+                note_title = snap.get("title") or request.title
+                note_content = snap.get("content") or request.context.get("full_text") or ""
+                initial_persistent_rag = [
+                    {
+                        "type": "note",
+                        "id": note_id,
+                        "name": note_title,
+                        "title": note_title,
+                        "content": note_content,
+                    }
+                ]
+
         new_thread = ChatThread(
             id=new_thread_id,
             title=request.title,
@@ -239,6 +323,7 @@ async def create_thread(
             workspace_id=uuid.UUID(request.workspace_id)
             if request.workspace_id
             else None,
+            persistent_rag_context=initial_persistent_rag,
             created_at=datetime.now(timezone.utc),
         )
         db.add(new_thread)
@@ -443,8 +528,8 @@ async def get_messages_for_thread(
     current_account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session),
     skip: int = Query(0, ge=0, description="Número de mensajes a omitir"),
-    limit: int = Query(
-        20, ge=1, le=100, description="Número máximo de mensajes a devolver"
+    limit: Optional[int] = Query(
+        None, ge=1, description="Número máximo de mensajes a devolver. Si es None, devuelve todos los mensajes."
     ),
 ):
     try:
@@ -512,7 +597,10 @@ async def get_messages_for_thread(
 
                 # Extraer sources si existen en additional_kwargs
                 message_sources = msg.additional_kwargs.get("sources", [])
-                message_model_name = msg.additional_kwargs.get("model_name")
+                message_model_name = (
+                    msg.additional_kwargs.get("model_name")
+                    or msg.additional_kwargs.get("agent_engine_model")
+                )
                 message_content_parts = msg.additional_kwargs.get("content_parts")
                 message_pty_session = msg.additional_kwargs.get("pty_session")
 
@@ -540,7 +628,17 @@ async def get_messages_for_thread(
         real_messages.sort(key=lambda msg: msg.created_at)
 
         total_messages = len(real_messages)
-        paginated_messages = real_messages[skip : skip + limit]
+        if limit is not None:
+            if skip > 0:
+                paginated_messages = real_messages[skip : skip + limit]
+            else:
+                paginated_messages = (
+                    real_messages[-limit:]
+                    if total_messages > limit
+                    else real_messages
+                )
+        else:
+            paginated_messages = real_messages[skip:]
 
         return PaginatedChatMessagesResponse(
             total=total_messages, messages=paginated_messages
@@ -1129,8 +1227,10 @@ async def text_to_speech(
         effective_provider = effective_provider or "google"
         effective_speed = effective_speed if effective_speed is not None else 1.0
 
-    # Asegurarnos de que tenemos una voz por defecto si sigue siendo None
-    if not effective_voice:
+    # Asegurarnos de que tenemos una voz por defecto si sigue siendo None.
+    # Solo para Google/Azure: el resto de proveedores (p. ej. ElevenLabs, con
+    # IDs de voz propios) usan su DEFAULT_VOICE cuando la voz viene vacía.
+    if not effective_voice and effective_provider.lower() in ["google", "azure"]:
         effective_voice = "es-MX-DaliaNeural"
 
     # Pre-procesar el texto para eliminar elementos no deseados
@@ -1164,7 +1264,7 @@ async def text_to_speech(
             async for audio_chunk in generate_speech_streaming(
                 text_chunks=text_chunks,
                 provider=effective_provider,
-                voice=effective_voice if effective_voice else "es-MX-DaliaNeural",
+                voice=effective_voice,
                 speaking_rate=effective_speed,
                 audio_format="mp3",
                 use_cache=True,
@@ -1255,17 +1355,66 @@ async def clear_tts_cache(
         raise HTTPException(status_code=500, detail=f"Error al limpiar caché: {str(e)}")
 
 
+async def _resolve_elevenlabs_api_key(token: Optional[str] = None) -> Optional[str]:
+    """API key de ElevenLabs del usuario (secreto cifrado) o, si no tiene token
+    o no guardó ninguna, la del entorno del servidor como fallback."""
+    if token:
+        payload = decode_access_token(token)
+        account_id = payload.get("sub") if payload else None
+        if account_id:
+            try:
+                async with SessionLocal() as db:
+                    secret_repo = SecretRepository(db)
+                    api_key = await secret_repo.get_decrypted_secret(
+                        uuid.UUID(account_id), "ELEVENLABS_API_KEY"
+                    )
+                    if api_key:
+                        return api_key
+            except Exception as e:
+                logger.debug(f"No se pudo resolver la API key de ElevenLabs del usuario: {e}")
+    return os.getenv("ELEVENLABS_API_KEY") or None
+
+
+def _elevenlabs_base(api_base: Optional[str]) -> str:
+    return (
+        api_base
+        or os.getenv("ELEVENLABS_API_BASE")
+        or ELEVENLABS_DEFAULT_API_BASE
+    ).rstrip("/")
+
+
 @router.get(
     "/text-to-speech/models", summary="Obtener modelos disponibles para un proveedor"
 )
 async def get_tts_models(
     provider: str = Query(..., description="Proveedor de TTS"),
     api_base: Optional[str] = Query(None, description="URL base opcional"),
+    token: Optional[str] = Depends(oauth2_scheme_optional),
 ):
     """
     Intenta obtener la lista de modelos disponibles para un proveedor de TTS.
     Útil para OpenAI-compatible APIs locales.
     """
+    if provider.lower() in ["elevenlabs", "eleven-labs"]:
+        base = _elevenlabs_base(api_base)
+        api_key = await _resolve_elevenlabs_api_key(token)
+        if api_key:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.get(
+                        f"{base}/models", headers={"xi-api-key": api_key}
+                    )
+                    if resp.status_code == 200:
+                        model_ids = [
+                            m.get("model_id")
+                            for m in resp.json().get("models", [])
+                            if isinstance(m, dict) and m.get("model_id")
+                        ]
+                        if model_ids:
+                            return {"models": model_ids}
+            except Exception as e:
+                logger.debug(f"No se pudieron descubrir modelos de ElevenLabs: {e}")
+        return {"models": list(ELEVENLABS_MODELS)}
     if provider not in ["openai", "openai-compatible", "kokoro", "coquitts"]:
         # Por ahora solo soportamos descubrimiento automático para OpenAI/Compatibles/Kokoro/Coqui
         return {"models": []}
@@ -1354,11 +1503,32 @@ async def get_tts_models(
 async def get_tts_voices(
     provider: str = Query(..., description="Proveedor de TTS"),
     api_base: Optional[str] = Query(None, description="URL base opcional"),
+    token: Optional[str] = Depends(oauth2_scheme_optional),
 ):
     """
     Intenta obtener la lista de voces disponibles para un proveedor de TTS.
     Útil para Kokoro u otras APIs locales.
     """
+    if provider.lower() in ["elevenlabs", "eleven-labs"]:
+        base = _elevenlabs_base(api_base)
+        api_key = await _resolve_elevenlabs_api_key(token)
+        if api_key:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.get(
+                        f"{base}/voices", headers={"xi-api-key": api_key}
+                    )
+                    if resp.status_code == 200:
+                        voice_ids = [
+                            v.get("voice_id")
+                            for v in resp.json().get("voices", [])
+                            if isinstance(v, dict) and v.get("voice_id")
+                        ]
+                        if voice_ids:
+                            return {"voices": voice_ids}
+            except Exception as e:
+                logger.debug(f"No se pudieron descubrir voces de ElevenLabs: {e}")
+        return {"voices": list(ELEVENLABS_DEFAULT_VOICES)}
     if provider not in ["openai", "openai-compatible", "kokoro", "coquitts"]:
         return {"voices": []}
 
@@ -1625,6 +1795,8 @@ async def handle_chat(
             background_tasks=background_tasks,
             workspace_id=workspace_id,
             context=request.context,  # Pasar el contexto
+            engine=request.engine,
+            engine_model=request.engine_model,
         )
     )
     # Registrar la tarea
@@ -1658,6 +1830,8 @@ async def handle_chat_form(
     rag_context: Optional[str] = Form(None),
     workspace_id: Optional[str] = Form(None),
     context: Optional[str] = Form(None),  # Nuevo campo en FormData
+    engine: Optional[str] = Form(None),  # Motor de agente: native | antigravity | opencode
+    engine_model: Optional[str] = Form(None),  # Modelo opcional para el motor ACP
     current_account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -1750,6 +1924,8 @@ async def handle_chat_form(
             background_tasks=background_tasks,
             workspace_id=final_workspace_id,
             context=parsed_context,  # Pasar el contexto parseado
+            engine=engine,
+            engine_model=engine_model,
         )
     )
     active_chat_tasks[task_id] = {
@@ -1761,6 +1937,139 @@ async def handle_chat_form(
 
     # Devolver una respuesta inmediata
     return {"thread_id": thread_id, "taskId": task_id}
+
+
+INTERRUPTED_SUFFIX = "\n\n[⚠️ Respuesta interrumpida — contenido parcial guardado para conservar contexto]"
+
+
+async def _persist_interrupted_message(
+    *,
+    thread_id: str,
+    task_id: str,
+    status: str,
+    error_message: Optional[str] = None,
+    chat_message_history: Optional[Any] = None,
+    human_message_pending: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Persiste en el historial el mensaje parcial de una tarea interrumpida.
+
+    Garantiza que:
+    1. El HumanMessage del usuario quede guardado (si aún no lo estaba).
+    2. El AIMessage parcial (texto + reasoning + trazas de tools) quede guardado,
+       aunque sea con un marcador, para que el siguiente turno tenga contexto.
+    3. Nunca lanza: los fallos de persistencia solo se loguean.
+    Devuelve {"saved_text": str, "saved_reasoning": str}.
+    """
+    from core.websocket_manager import pop_partial
+    from core.agent import sanitize_json_content
+    from langchain_core.messages import AIMessage
+
+    saved_text = ""
+    saved_reasoning = ""
+    try:
+        partial_text, partial_reasoning, tool_traces = pop_partial(task_id)
+
+        # Reconstruir historial si no existe (el error pudo ocurrir antes de init).
+        history = chat_message_history
+        if history is None:
+            try:
+                db_sync_url = get_postgres_history_connection_url(
+                    settings.database_url
+                )
+                history = PostgresChatMessageHistory(
+                    connection_string=db_sync_url,
+                    session_id=thread_id,
+                    table_name="langchain_chat_history",
+                )
+            except Exception as hist_err:
+                logger.error(
+                    f"Error creando historial de fallback para interrupción {task_id}: {hist_err}"
+                )
+                history = None
+
+        if history is not None:
+            # 1. Asegurar mensaje del usuario (evita perder el turno completo
+            # si la interrupción ocurrió antes del aadd_messages inicial).
+            if human_message_pending is not None:
+                try:
+                    existing = await history.aget_messages()
+                    has_user_turn = any(
+                        getattr(m, "type", "") == "human"
+                        and str(getattr(m, "content", ""))[:200]
+                        == str(getattr(human_message_pending, "content", ""))[:200]
+                        for m in existing[-3:]
+                    )
+                    if not has_user_turn:
+                        await history.aadd_messages([human_message_pending])
+                except Exception as hum_err:
+                    logger.warning(
+                        f"No se pudo verificar/guardar HumanMessage en interrupción: {hum_err}"
+                    )
+                    try:
+                        await history.aadd_messages([human_message_pending])
+                    except Exception:
+                        pass
+
+            # 2. Construir texto parcial con trazas de herramientas para contexto.
+            parts: List[str] = []
+            if partial_text and partial_text.strip():
+                parts.append(partial_text)
+            else:
+                # Sin tokens: dejar constancia de que el turno existió y por qué se cortó.
+                parts.append(
+                    "[Respuesta interrumpida antes de generar contenido. "
+                    "El usuario pidió algo y el agente fue detenido por "
+                    f"{'el usuario' if status == 'cancelled' else 'un error'}; "
+                    "continuar desde aquí.]"
+                )
+            if tool_traces:
+                trace_block = "\n".join(f"- {t}" for t in tool_traces[-10:])
+                parts.append(f"[Herramientas ejecutadas antes de la interrupción]\n{trace_block}")
+            if error_message and status == "error":
+                parts.append(f"[Error: {error_message[:500]}]")
+            saved_text = "\n\n".join(parts)
+            # Sufijo explícito solo si hubo contenido real (no duplica el marcador).
+            if partial_text and partial_text.strip() and INTERRUPTED_SUFFIX not in saved_text:
+                saved_text = saved_text + INTERRUPTED_SUFFIX
+            saved_reasoning = partial_reasoning or ""
+
+            final_kwargs: Dict[str, Any] = {"status": status}
+            if saved_reasoning:
+                final_kwargs["reasoning"] = saved_reasoning
+            content_parts = []
+            if saved_reasoning:
+                content_parts.append({"type": "reasoning", "content": saved_reasoning})
+            if saved_text:
+                content_parts.append({"type": "text", "content": saved_text})
+            if content_parts:
+                final_kwargs["content_parts"] = content_parts
+
+            ai_msg = AIMessage(
+                content=sanitize_json_content(saved_text),
+                additional_kwargs=sanitize_json_content(final_kwargs),
+            )
+            await history.aadd_messages([ai_msg])
+            logger.info(
+                f"Mensaje parcial persistido. thread_id={thread_id} task_id={task_id} "
+                f"status={status} chars={len(saved_text)}"
+            )
+    except Exception as save_err:
+        logger.error(f"Error salvando mensaje parcial ({status}): {save_err}", exc_info=True)
+    return {"saved_text": saved_text, "saved_reasoning": saved_reasoning}
+
+
+async def _mark_chat_task_status(task_id: str, status: str) -> None:
+    """Actualiza el estado del ChatTask en DB sin romper el flujo ante fallos."""
+    try:
+        async with SessionLocal() as db:
+            await db.execute(
+                update(ChatTask)
+                .where(ChatTask.id == uuid.UUID(task_id))
+                .values(status=status, cancelled=(status == "cancelled"))
+            )
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"No se pudo actualizar estado de ChatTask {task_id}: {e}")
 
 
 async def create_and_run_agent_streaming(
@@ -1781,15 +2090,18 @@ async def create_and_run_agent_streaming(
     db_session: Optional[
         Any
     ] = None,  # DB session opcional para actualización de estado
+    engine: Optional[str] = None,
+    engine_model: Optional[str] = None,
 ):
     """
-    Ejecuta el agente LangGraph y transmite los resultados a través de WebSockets.
+    Ejecuta el motor de agente seleccionado (Nativo, Antigravity ACP u OpenCode ACP)
+    y transmite los resultados a través de WebSockets.
     """
     from core.agent import (
         AgentState,
-        get_langgraph_agent,
         sanitize_json_content,
-    )  # Usar versión cacheada
+    )
+    from core.agent_engines import get_agent_runner
     from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
     from langchain_community.chat_message_histories import PostgresChatMessageHistory
     from core.config import settings
@@ -1816,19 +2128,22 @@ async def create_and_run_agent_streaming(
         )  # El cliente de Telegram se conecta como 'chat'
 
         # Enviar mensaje de inicio de stream
+        stream_start_payload: Dict[str, Any] = {
+            "type": "stream_start",
+            "thread_id": thread_id,
+            "taskId": task_id,
+        }
+        if engine_model:
+            stream_start_payload["model_name"] = engine_model
         await send_personal_message(
             target_account_id,
-            {
-                "type": "stream_start",
-                "thread_id": thread_id,
-                "taskId": task_id,
-            },
+            stream_start_payload,
             connection_type=conn_type,
         )
 
         # --- Preparación Inicial ---
-        # Optimization: Usar grafo cacheado en lugar de recrearlo
-        agent_app = get_langgraph_agent()
+        # Seleccionar motor de agente (native | antigravity | opencode)
+        agent_app = get_agent_runner(engine=engine, model=engine_model)
         db_sync_url = get_postgres_history_connection_url(settings.database_url)
 
         # Robustez: Intentar inicializar el historial con reintentos en caso de fallo de conexión
@@ -1872,6 +2187,23 @@ async def create_and_run_agent_streaming(
             except Exception as e:
                 logger.warning(f"Error al cargar persistent_rag_context: {e}")
 
+        # Si context no viene en la request pero rag_context tiene una nota, reconstruir context
+        if not context and rag_context:
+            for item in rag_context:
+                if str(item.get("type") or "").lower() == "note":
+                    snap_title = item.get("title") or item.get("name") or "Nota"
+                    snap_content = item.get("content") or ""
+                    context = {
+                        "type": "note",
+                        "id": str(item.get("id") or ""),
+                        "snapshot": {
+                            "title": snap_title,
+                            "content": snap_content,
+                        },
+                        "full_text": f"Título: {snap_title}\n\nContenido:\n{snap_content}",
+                    }
+                    break
+
         # Inyección Automática de Contexto de OnlyOffice
         # Leemos el contenido actualizado del documento y lo inyectamos directamente en el rag_context
         # Esto permite que el agente "vea" el documento en cada turno, incluyendo los cambios que acaba de hacer.
@@ -1906,16 +2238,26 @@ async def create_and_run_agent_streaming(
                             logger.error(f"Error cargando documento OnlyOffice: {result}")
                             continue
                         doc_to_inject, doc_content = result
-                        if doc_content and "--- CONTENIDO" in doc_content:
-                            logger.info(
-                                f"Cargando contenido en vivo del documento OnlyOffice: {doc_to_inject.get('id')}"
-                            )
-                            idx = new_rag_context.index(doc_to_inject)
-                            new_doc = dict(doc_to_inject)
-                            new_doc["content"] = (
-                                f"DOCUMENTO ACTUAL ABIERTO POR EL USUARIO:\n\n{doc_content}\n\nRECUERDA: Tienes herramientas para editar este documento directamente si el usuario lo pide."
-                            )
-                            new_rag_context[idx] = new_doc
+                        if doc_content:
+                            if isinstance(doc_content, list):
+                                text_parts = [
+                                    b["text"] for b in doc_content
+                                    if isinstance(b, dict) and b.get("type") == "text"
+                                ]
+                                doc_text = "\n".join(text_parts)
+                            else:
+                                doc_text = str(doc_content)
+
+                            if "--- CONTENIDO" in doc_text:
+                                logger.info(
+                                    f"Cargando contenido en vivo del documento OnlyOffice: {doc_to_inject.get('id')}"
+                                )
+                                idx = new_rag_context.index(doc_to_inject)
+                                new_doc = dict(doc_to_inject)
+                                new_doc["content"] = (
+                                    f"DOCUMENTO ACTUAL ABIERTO POR EL USUARIO:\n\n{doc_text}\n\nRECUERDA: Tienes herramientas para editar este documento directamente si el usuario lo pide."
+                                )
+                                new_rag_context[idx] = new_doc
 
                     rag_context = new_rag_context
                     logger.info(
@@ -1930,11 +2272,27 @@ async def create_and_run_agent_streaming(
 
         # El user_message se mantiene sin modificar aquí.
 
-        # --- Construcción del Mensaje Multimodal ---
-        # Langchain espera una lista de dicts o strings para el contenido multimodal.
-        # Los dicts deben tener la estructura esperada por el modelo (e.g., {"type": "image_url", "image_url": {"url": "..."}})
-        # Asegurarse de que el mensaje no sea None para evitar errores de validación en LangChain
-        safe_user_message = user_message if user_message is not None else ""
+        # --- Construcción del Mensaje Multimodal y Persistencia de Imágenes ---
+        # Si el usuario envía imágenes en base64, las persistimos en disco local para que las herramientas
+        # (OnlyOffice, etc.) puedan manipularlas, e inyectamos sus rutas físicas en el prompt.
+        raw_images_list: List[str] = []
+        if image_base64:
+            raw_images_list.append(image_base64)
+        if images_base64:
+            raw_images_list.extend(images_base64)
+
+        saved_chat_images = persist_chat_images(account_id, raw_images_list)
+        image_info_text = ""
+        if saved_chat_images:
+            lines = [
+                "\n\n[📷 IMÁGENES SUBIDAS POR EL USUARIO EN ESTE MENSAJE]:",
+                "Puedes usarlas en herramientas de documentos (OnlyOffice edit_onlyoffice_document con 'insert_image') usando su 'image_path':"
+            ]
+            for s_img in saved_chat_images:
+                lines.append(f"- Archivo: {s_img['filename']} | Ruta física local: {s_img['path']}")
+            image_info_text = "\n".join(lines)
+
+        safe_user_message = (user_message if user_message is not None else "") + image_info_text
         content_parts: List[Union[str, Dict[str, Any]]] = [
             {"type": "text", "text": safe_user_message}
         ]
@@ -1958,7 +2316,10 @@ async def create_and_run_agent_streaming(
                     }
                 )
 
-        initial_human_message = HumanMessage(content=content_parts)
+        initial_human_message = HumanMessage(
+            content=content_parts,
+            additional_kwargs={"saved_images": saved_chat_images} if saved_chat_images else {}
+        )
         # --- Fin Construcción ---
 
         initial_state: AgentState = {
@@ -2155,6 +2516,22 @@ async def create_and_run_agent_streaming(
         if root_pty_session:
             additional_kwargs["pty_session"] = root_pty_session
 
+        resolved_model_name = (
+            additional_kwargs.get("model_name")
+            or additional_kwargs.get("agent_engine_model")
+            or engine_model
+        )
+        if resolved_model_name:
+            additional_kwargs["model_name"] = resolved_model_name
+
+        final_sources = (
+            final_ai_message.additional_kwargs.get("sources")
+            or final_node_output.get("sources")
+            or []
+        )
+        if final_sources:
+            additional_kwargs["sources"] = final_sources
+
         # Sanitizar el contenido del mensaje antes de guardarlo
         sanitized_additional_kwargs = sanitize_json_content(additional_kwargs)
         sanitized_ai_message = AIMessage(
@@ -2197,16 +2574,57 @@ async def create_and_run_agent_streaming(
 
             _asyncio.create_task(force_update_thread_title(thread_id))
 
+        # --- Extracción periódica de memorias conversacionales hacia el Grafo de Conocimiento ---
+        is_heartbeat_thread = bool(
+            thread
+            and (
+                (thread.platform or "").startswith("heartbeat")
+                or (thread.title or "").lower().startswith("heartbeat")
+            )
+        )
+        turn_count = message_count // 2
+        if not is_heartbeat_thread:
+            from core.conversational_memory_extractor import (
+                extract_and_save_conversational_memories,
+                should_extract_conversational_memories,
+            )
+
+            if should_extract_conversational_memories(turn_count):
+                effective_workspace_id = workspace_id or (
+                    str(thread.workspace_id)
+                    if thread and thread.workspace_id
+                    else None
+                )
+                all_real_messages = list(previous_real_messages) + [
+                    sanitized_human_message,
+                    sanitized_ai_message,
+                ]
+                logger.info(
+                    f"[AUTO-MEMORY] Hilo {thread_id} alcanzó turno {turn_count}. "
+                    f"Programando extracción de memorias hacia el Grafo de Conocimiento."
+                )
+                asyncio.create_task(
+                    extract_and_save_conversational_memories(
+                        account_id=str(account_id),
+                        thread_id=str(thread_id),
+                        messages=all_real_messages,
+                        turn_count=turn_count,
+                        workspace_id=effective_workspace_id,
+                        telegram_id=str(telegram_id) if telegram_id is not None else None,
+                    )
+                )
+
         # --- Lógica de Extracción de Fuentes Finales ---
-        # Las fuentes ya deberían estar correctamente priorizadas y procesadas en el AIMessage final
-        # por la lógica en core/agent.py (específicamente en tool_node y call_model_node).
-        # Aquí, simplemente extraemos las fuentes del AIMessage final.
-        final_sources = final_ai_message.additional_kwargs.get("sources", [])
         final_reasoning = final_ai_message.additional_kwargs.get("reasoning", "")
-        final_model_name = final_ai_message.additional_kwargs.get("model_name")
+        final_model_name = (
+            additional_kwargs.get("model_name")
+            or final_ai_message.additional_kwargs.get("model_name")
+            or final_ai_message.additional_kwargs.get("agent_engine_model")
+            or engine_model
+        )
 
         logger.info(
-            f"DEBUG (create_and_run_agent_streaming): Fuentes finales extraídas del AIMessage: {final_sources}"
+            f"DEBUG (create_and_run_agent_streaming): Fuentes finales extraídas del AIMessage: {len(final_sources)} fuentes"
         )
 
         await send_personal_message(
@@ -2222,85 +2640,109 @@ async def create_and_run_agent_streaming(
             },
             connection_type=conn_type,
         )
+        await _mark_chat_task_status(task_id, "completed")
 
     except asyncio.CancelledError:
         logger.info(
             f"Chat task {task_id} cancelled by user. Guardando mensaje parcial."
         )
+        _hist = locals().get("chat_message_history")
+        _human = locals().get("sanitized_human_message")
+        _tgt = locals().get("target_account_id", account_id)
+        _conn = locals().get("conn_type")
+        saved = await _persist_interrupted_message(
+            thread_id=thread_id,
+            task_id=task_id,
+            status="cancelled",
+            chat_message_history=_hist,
+            human_message_pending=_human,
+        )
+        await _mark_chat_task_status(task_id, "cancelled")
+        # Avisar al frontend con el parcial para que lo renderice en vez de descartarlo.
         try:
-            from core.websocket_manager import (
-                partial_task_messages,
-                partial_task_reasoning,
+            await send_personal_message(
+                _tgt,
+                {
+                    "type": "stream_end",
+                    "thread_id": thread_id,
+                    "taskId": task_id,
+                    "text": saved.get("saved_text", ""),
+                    "reasoning": saved.get("saved_reasoning", ""),
+                    "sources": [],
+                    "interrupted": True,
+                    "status": "cancelled",
+                },
+                connection_type=_conn,
             )
-            from core.agent import sanitize_json_content
-            from langchain_core.messages import AIMessage
-
-            partial_text = partial_task_messages.pop(task_id, "")
-            partial_reasoning = partial_task_reasoning.pop(task_id, "")
-
-            if partial_text or partial_reasoning:
-                final_kwargs = {"status": "cancelled"}
-                if partial_reasoning:
-                    final_kwargs["reasoning"] = partial_reasoning
-
-                sanitized_ai_message = AIMessage(
-                    content=sanitize_json_content(partial_text),
-                    additional_kwargs=sanitize_json_content(final_kwargs),
-                )
-                if "chat_message_history" in locals() and chat_message_history:
-                    await chat_message_history.aadd_messages([sanitized_ai_message])
-        except Exception as save_err:
-            logger.error(f"Error salvando mensaje parcial: {save_err}")
+        except Exception as notify_err:
+            logger.warning(f"No se pudo notificar stream_end interrumpido: {notify_err}")
 
         raise  # Re-raise to ensure task is marked as cancelled
     except Exception as e:
         logger.error(f"Error en streaming agent LangGraph: {e}", exc_info=True)
-        try:
-            from core.websocket_manager import (
-                partial_task_messages,
-                partial_task_reasoning,
-            )
-            from core.agent import sanitize_json_content
-            from langchain_core.messages import AIMessage
-
-            partial_text = partial_task_messages.pop(task_id, "")
-            partial_reasoning = partial_task_reasoning.pop(task_id, "")
-
-            if partial_text or partial_reasoning:
-                final_kwargs = {"status": "error"}
-                if partial_reasoning:
-                    final_kwargs["reasoning"] = partial_reasoning
-
-                sanitized_ai_message = AIMessage(
-                    content=sanitize_json_content(partial_text),
-                    additional_kwargs=sanitize_json_content(final_kwargs),
-                )
-                if "chat_message_history" in locals() and chat_message_history:
-                    await chat_message_history.aadd_messages([sanitized_ai_message])
-        except Exception as save_err:
-            logger.error(f"Error salvando mensaje parcial tras excepcion: {save_err}")
+        _hist = locals().get("chat_message_history")
+        _human = locals().get("sanitized_human_message")
+        _tgt = locals().get("target_account_id", account_id)
+        _conn = locals().get("conn_type")
+        saved = await _persist_interrupted_message(
+            thread_id=thread_id,
+            task_id=task_id,
+            status="error",
+            error_message=str(e),
+            chat_message_history=_hist,
+            human_message_pending=_human,
+        )
+        await _mark_chat_task_status(task_id, "failed")
 
         await send_personal_message(
-            target_account_id,
+            _tgt,
             {
                 "type": "error",
                 "thread_id": thread_id,
                 "taskId": task_id,
                 "message": str(e),
+                # Incluir el parcial para que el frontend lo conserve y el
+                # siguiente turno tenga contexto aunque haya fallado.
+                "partial_text": saved.get("saved_text", ""),
+                "partial_reasoning": saved.get("saved_reasoning", ""),
+                "interrupted": True,
             },
-            connection_type=conn_type,
+            connection_type=_conn,
         )
 
 
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_chat_task(
-    task_id: str, current_account_id: str = Depends(get_current_account_id)
+    task_id: str,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     Cancela una tarea de chat en ejecución.
+    Marca el flag en DB (para workers en otro proceso) y cancela la
+    tarea asyncio local si existe. El parcial ya acumulado se persiste
+    en el historial vía _persist_interrupted_message.
     """
+    # 1. Marcar cancelación en DB aunque la tarea no esté en este proceso.
+    try:
+        await db.execute(
+            update(ChatTask)
+            .where(ChatTask.id == uuid.UUID(task_id))
+            .values(cancelled=True, status="cancelled")
+        )
+        await db.commit()
+    except Exception as e:
+        logger.warning(f"No se pudo marcar ChatTask {task_id} como cancelada: {e}")
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
     if task_id not in active_chat_tasks:
-        raise HTTPException(status_code=404, detail="Task not found")
+        # La tarea puede estar en otro worker; el flag DB la detendrá en el
+        # próximo chequeo de cancelación. Se devuelve 202, no 404, para que el
+        # frontend no lo trate como error.
+        return {"status": "cancellation_requested", "task_id": task_id}
 
     task_info = active_chat_tasks[task_id]
     if task_info["account_id"] != current_account_id:

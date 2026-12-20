@@ -29,10 +29,15 @@ type AgentMessage = {
 
 type InsightItem = {
   id: string;
+  type?: string;
   title?: string;
   summary: string;
   created_at: string;
   action_suggestion?: string;
+  confidence_score?: number;
+  innovation_potential?: string;
+  related_items?: any[];
+  full_data?: any;
   workspace_name?: string | null;
   workspace_color?: string | null;
   workspace_id?: string | null;
@@ -87,10 +92,15 @@ export default function InboxPage() {
 
       const insights: InsightItem[] = (insightsRes.data?.analysis || []).map((i: any) => ({
         id: i.id,
+        type: i.type,
         title: i.title,
         summary: i.summary,
         created_at: i.created_at,
         action_suggestion: i.action_suggestion,
+        confidence_score: i.confidence_score,
+        innovation_potential: i.innovation_potential,
+        related_items: i.related_items || [],
+        full_data: i.full_data,
         workspace_name: i.workspace_name,
         workspace_color: i.workspace_color,
         workspace_id: i.workspace_id,
@@ -110,7 +120,7 @@ export default function InboxPage() {
           kind: 'insight' as const,
           id: `insight-${insight.id}`,
           created_at: insight.created_at,
-          title: insight.title || 'Insight',
+          title: insight.title || 'Hallazgo',
           preview: insight.summary,
           payload: insight,
         })),
@@ -236,22 +246,33 @@ export default function InboxPage() {
       setSelectedNote(note);
       setIsNoteDialogOpen(true);
     } else {
-      // Construir objeto Analysis para el AnalysisDetailDialog
+      // Construir objeto Analysis para el AnalysisDetailDialog preservando
+      // todo el detalle del insight (tipo, confianza y elementos relacionados).
+      const fullData = item.payload.full_data && typeof item.payload.full_data === 'object'
+        ? item.payload.full_data
+        : {};
+      const result = {
+        ...fullData,
+        type: fullData.type || item.payload.type || 'insight',
+        insight_message: fullData.insight_message || item.payload.summary || '',
+        action_suggestion: fullData.action_suggestion || item.payload.action_suggestion || '',
+        innovation_potential: fullData.innovation_potential || item.payload.innovation_potential,
+        confidence_score: fullData.confidence_score ?? item.payload.confidence_score,
+        related_items: fullData.related_items ?? item.payload.related_items ?? [],
+      };
       const analysis: Analysis = {
         id: item.payload.id,
         type: 'insight',
-        title: item.payload.title || 'Insight',
+        title: item.payload.title || 'Hallazgo',
         summary: item.payload.summary,
         created_at: item.payload.created_at,
         action_suggestion: item.payload.action_suggestion,
+        confidence_score: item.payload.confidence_score,
+        related_items: item.payload.related_items,
         workspace_name: item.payload.workspace_name || null,
         workspace_color: item.payload.workspace_color || null,
-        result: {
-          insight_message: item.payload.summary,
-          action_suggestion: item.payload.action_suggestion || '',
-          confidence_score: 0,
-          related_items: [],
-        } as any,
+        full_data: result,
+        result: result as any,
       };
       setSelectedAnalysis(analysis);
       setIsAnalysisDialogOpen(true);

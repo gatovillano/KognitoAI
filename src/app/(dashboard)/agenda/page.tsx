@@ -2,12 +2,15 @@
 
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import apiClient from '@/lib/api';
 import { toast } from 'sonner';
-import { PlusCircle, Clock, Trash2, Users, MoreHorizontal, Info, CheckCircle2, Link as LinkIcon, CalendarIcon, Bot, Notebook } from 'lucide-react';
+import { PlusCircle, Clock, Trash2, Users, MoreHorizontal, Info, CheckCircle2, Link as LinkIcon, CalendarIcon, Bot, Notebook, Globe, Filter } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { useUserSettings } from '@/contexts/UserSettingsContext';
+import { getUserTimeZone, getTimeZoneOffsetLabel, toZonedWallDate, zonedWallDateToIso, formatTimeInTimeZone } from '@/lib/timezone';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Notes } from '../notes/Notes';
 import { Profiles } from '../profiles/Profiles';
@@ -37,6 +40,8 @@ import { AgendaEvent, TaskResponse } from './types';
 export default function AgendaPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { settings } = useUserSettings();
+  const userTimeZone = getUserTimeZone(settings?.timezone);
   const tabParam = searchParams?.get('tab');
   const [activeTab, setActiveTab] = useState<'calendar' | 'notes' | 'contacts'>('calendar');
 
@@ -54,9 +59,22 @@ export default function AgendaPage() {
   const [allEvents, setAllEvents] = useState<AgendaEvent[]>([]);
   const [allTasks, setAllTasks] = useState<TaskResponse[]>([]); // Nuevo estado para todas las tareas
   const [isLoading, setIsLoading] = useState(true);
-  const [selectedDate, setSelectedDate] = useState<Date | undefined>(new Date());
+  const [selectedDate, setSelectedDate] = useState<Date | undefined>(() => toZonedWallDate(new Date(), userTimeZone));
+  const hasUserSelectedDateRef = useRef(false);
+
+  const handleSelectedDateChange = useCallback((date: Date | undefined) => {
+    hasUserSelectedDateRef.current = true;
+    setSelectedDate(date);
+  }, []);
+
+  useEffect(() => {
+    if (!hasUserSelectedDateRef.current) {
+      setSelectedDate(toZonedWallDate(new Date(), userTimeZone));
+    }
+  }, [userTimeZone]);
   const [viewType, setViewType] = useState<'day' | 'week' | 'month' | 'kanban' | 'gantt'>('month'); // Nuevo estado para el tipo de vista
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null); // Nuevo estado para workspace_id
+  const [workspaceFilter, setWorkspaceFilter] = useState<string>('all'); // Filtro por espacio de trabajo
+  const [workspaces, setWorkspaces] = useState<{ id: string; name: string; color?: string }[]>([]);
 
   const [isEventDialogOpen, setIsEventDialogOpen] = useState(false);
   const [isTaskDialogOpen, setIsTaskDialogOpen] = useState(false); // Nuevo estado para el diálogo de tareas
@@ -82,8 +100,29 @@ export default function AgendaPage() {
     const pathSegments = window.location.pathname.split('/');
     const workspacesIndex = pathSegments.indexOf('workspaces');
     if (workspacesIndex !== -1 && pathSegments[workspacesIndex + 1]) {
-      setWorkspaceId(pathSegments[workspacesIndex + 1]);
+      setWorkspaceFilter(pathSegments[workspacesIndex + 1]);
     }
+  }, []);
+
+  // Cargar espacios de trabajo para el filtro
+  useEffect(() => {
+    const fetchWorkspaces = async () => {
+      try {
+        const response = await apiClient.get('/api/workspaces', { params: { limit: 100 } });
+        const data = response.data;
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.workspaces)
+            ? data.workspaces
+            : Array.isArray(data?.items)
+              ? data.items
+              : [];
+        setWorkspaces(list);
+      } catch (error) {
+        console.error('Error fetching workspaces for agenda filter:', error);
+      }
+    };
+    fetchWorkspaces();
   }, []);
 
   const fetchEvents = useCallback(async () => {
@@ -92,9 +131,9 @@ export default function AgendaPage() {
       const eventsPayload: { include_past: boolean; workspace_id?: string } = { include_past: true };
       const tasksParams: { workspace_id?: string } = {};
 
-      if (workspaceId) {
-        eventsPayload.workspace_id = workspaceId;
-        tasksParams.workspace_id = workspaceId;
+      if (workspaceFilter && workspaceFilter !== 'all') {
+        eventsPayload.workspace_id = workspaceFilter;
+        tasksParams.workspace_id = workspaceFilter;
       }
 
       const [eventsResponse, tasksResponse] = await Promise.all([
@@ -109,9 +148,9 @@ export default function AgendaPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [workspaceId]);
+  }, [workspaceFilter]);
 
-  useEffect(() => { fetchEvents(); }, [fetchEvents]);
+  useEffect(() => { fetchEvents(); }, [fetchEvents, userTimeZone]);
 
   const handleSaveSuccess = (updatedEvent: AgendaEvent) => {
     setAllEvents(prev => {
@@ -193,11 +232,10 @@ export default function AgendaPage() {
       id: 'temp-event-id', // ID temporal
       summary: '',
       description: '',
-      event_datetime_utc: date.toISOString(),
-      event_datetime_local: date.toISOString(),
-      user_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      event_datetime_utc: zonedWallDateToIso(date, userTimeZone),
+      event_datetime_local: zonedWallDateToIso(date, userTimeZone),
+      user_timezone: userTimeZone,
     });
-    setInitialEventDate(date); // Establecer la fecha inicial para el diálogo
     setInitialEventDate(date); // Establecer la fecha inicial para el diálogo
     setInitialEventEndDate(undefined);
     setKanbanInitialStatus(undefined);
@@ -212,7 +250,7 @@ export default function AgendaPage() {
   const handleCreateEventFromKanban = (status: 'Pendiente' | 'En Progreso' | 'Hecho') => {
     setKanbanInitialStatus(status);
     setSelectedEvent(null);
-    setInitialEventDate(new Date());
+    setInitialEventDate(toZonedWallDate(new Date(), userTimeZone));
     setIsEventDialogOpen(true);
   };
 
@@ -228,7 +266,8 @@ export default function AgendaPage() {
     const eventToMove = allEvents.find(event => event.id === eventId);
     if (!eventToMove) return;
 
-    const originalEventDateTime = new Date(eventToMove.event_datetime_local);
+    const originalStartIso = eventToMove.event_datetime_utc || eventToMove.event_datetime_local;
+    const originalEventDateTime = new Date(originalStartIso);
     const durationMs = eventToMove.end_date
       ? new Date(eventToMove.end_date).getTime() - originalEventDateTime.getTime()
       : 60 * 60 * 1000; // default 1 hour duration
@@ -239,20 +278,17 @@ export default function AgendaPage() {
     const toastId = toast.loading('Moviendo evento...');
     try {
       // Actualizar el evento en el backend
-      await apiClient.put(`/api/agenda/events/${eventId}`, {
+      const response = await apiClient.put(`/api/agenda/events/${eventId}`, {
         event_date: format(updatedStartDateTime, 'yyyy-MM-dd'),
         event_time: format(updatedStartDateTime, 'HH:mm'),
         end_date: format(updatedEndDateTime, 'yyyy-MM-dd'),
         end_time: format(updatedEndDateTime, 'HH:mm'),
       });
 
-      // Actualizar el estado local
+      // Actualizar el estado local con la respuesta del backend (alineada a la zona horaria del usuario)
+      const movedEvent = response.data;
       setAllEvents(prev => prev.map(event =>
-        event.id === eventId ? { 
-          ...event, 
-          event_datetime_local: updatedStartDateTime.toISOString(),
-          end_date: updatedEndDateTime.toISOString()
-        } : event
+        event.id === eventId ? (movedEvent || event) : event
       ));
       toast.success('Evento movido exitosamente.', { id: toastId });
     } catch (error) {
@@ -287,20 +323,22 @@ export default function AgendaPage() {
     }
 
     const toastId = toast.loading('Moviendo tarea...');
+    const startIso = zonedWallDateToIso(updatedStartDateTime, userTimeZone);
+    const endIso = zonedWallDateToIso(updatedEndDateTime, userTimeZone);
     try {
       // Optimistic update
       setAllTasks(prev => prev.map(task =>
         task.id === taskId ? { 
           ...task, 
-          start_date: updatedStartDateTime.toISOString(),
-          end_date: updatedEndDateTime.toISOString() 
+          start_date: startIso,
+          end_date: endIso 
         } : task
       ));
 
       // API call
       await apiClient.put(`/api/tasks/${taskId}`, {
-        start_date: updatedStartDateTime.toISOString(),
-        end_date: updatedEndDateTime.toISOString(),
+        start_date: startIso,
+        end_date: endIso,
       });
 
       toast.success('Tarea movida exitosamente.', { id: toastId });
@@ -317,7 +355,7 @@ export default function AgendaPage() {
   // Filtrado de eventos y tareas para la vista diaria
   const eventsForSelectedPeriod = allEvents.filter(event => {
     if (!selectedDate) return false;
-    const eventDate = new Date(event.event_datetime_local);
+    const eventDate = toZonedWallDate(event.event_datetime_utc || event.event_datetime_local, userTimeZone);
 
     if (viewType === 'month') {
       return eventDate.getMonth() === selectedDate.getMonth() && eventDate.getFullYear() === selectedDate.getFullYear();
@@ -333,7 +371,7 @@ export default function AgendaPage() {
         eventDate.getFullYear() === selectedDate.getFullYear()
       );
     }
-  }).sort((a, b) => new Date(a.event_datetime_local).getTime() - new Date(b.event_datetime_local).getTime());
+  }).sort((a, b) => new Date(a.event_datetime_utc || a.event_datetime_local).getTime() - new Date(b.event_datetime_utc || b.event_datetime_local).getTime());
 
   const tasksForSelectedPeriod = allTasks.filter(task => {
     // Si la tarea no tiene fechas, se muestra siempre (o se podría decidir no mostrarla)
@@ -365,9 +403,9 @@ export default function AgendaPage() {
 
     // Si tiene rango (start_date y end_date)
     if (task.start_date && task.end_date) {
-      const taskStart = new Date(task.start_date);
+      const taskStart = toZonedWallDate(task.start_date, userTimeZone);
       taskStart.setHours(0, 0, 0, 0);
-      const taskEnd = new Date(task.end_date);
+      const taskEnd = toZonedWallDate(task.end_date, userTimeZone);
       taskEnd.setHours(23, 59, 59, 999);
 
       // Verificar solapamiento de rangos
@@ -376,13 +414,13 @@ export default function AgendaPage() {
 
     // Solo end_date
     if (task.end_date) {
-      const taskEnd = new Date(task.end_date);
+      const taskEnd = toZonedWallDate(task.end_date, userTimeZone);
       return taskEnd >= viewStart && taskEnd <= viewEnd;
     }
 
     // Solo start_date
     if (task.start_date) {
-      const taskStart = new Date(task.start_date);
+      const taskStart = toZonedWallDate(task.start_date, userTimeZone);
       return taskStart >= viewStart && taskStart <= viewEnd;
     }
 
@@ -418,8 +456,8 @@ export default function AgendaPage() {
           </div>
 
           {activeTab === 'calendar' && (
-            <div className="flex items-center gap-3 animate-in fade-in duration-300">
-              <div className="bg-card/40 backdrop-blur-md p-1 rounded-2xl border border-border/40 flex gap-1">
+            <div className="flex flex-wrap items-center gap-3 animate-in fade-in duration-300">
+              <div className="bg-card/40 backdrop-blur-md p-1 rounded-2xl border border-border/40 flex gap-1 overflow-x-auto">
                 {(['day', 'week', 'month', 'kanban', 'gantt'] as const).map((type) => (
                   <Button
                     key={type}
@@ -431,6 +469,31 @@ export default function AgendaPage() {
                     {type === 'day' ? 'Día' : type === 'week' ? 'Semana' : type === 'month' ? 'Mes' : type === 'kanban' ? 'Kanban' : 'Gantt'}
                   </Button>
                 ))}
+              </div>
+
+              <div className="min-w-[220px]">
+                <Select value={workspaceFilter} onValueChange={setWorkspaceFilter}>
+                  <SelectTrigger className="h-10 rounded-2xl border-border/40 bg-card/40 backdrop-blur-md font-semibold text-sm">
+                    <div className="flex items-center gap-2 truncate">
+                      <Filter className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <SelectValue placeholder="Filtrar por espacio" />
+                    </div>
+                  </SelectTrigger>
+                  <SelectContent className="rounded-2xl border-border/40 bg-card/95 backdrop-blur-xl">
+                    <SelectItem value="all" className="rounded-xl">Todos los espacios</SelectItem>
+                    {workspaces.map((ws) => (
+                      <SelectItem key={ws.id} value={ws.id} className="rounded-xl">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: ws.color || '#64748b' }}
+                          />
+                          <span className="truncate">{ws.name}</span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <DropdownMenu>
@@ -471,13 +534,24 @@ export default function AgendaPage() {
           </TabsList>
 
           <TabsContent value="calendar" className="space-y-6 animate-in fade-in duration-300 outline-none">
-            <div className="flex items-center justify-between gap-4 mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-black uppercase tracking-widest text-muted-foreground/70">Calendario</h2>
                 <Button variant="ghost" size="icon" className="h-8 w-8 rounded-xl bg-primary/5 text-primary hover:bg-primary/10 transition-all" onClick={() => setIsCalendarInfoOpen(true)}>
                   <Info className="h-4 w-4" />
                 </Button>
               </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => router.push('/settings?tab=modules-preferences')}
+                className="h-8 rounded-xl border-border/50 bg-card/50 text-xs font-semibold text-muted-foreground hover:text-foreground gap-1.5"
+                title="Cambiar zona horaria en Configuración"
+              >
+                <Globe className="h-3.5 w-3.5 text-primary" />
+                <span>{userTimeZone}</span>
+                <span className="text-[10px] opacity-70">({getTimeZoneOffsetLabel(userTimeZone)})</span>
+              </Button>
             </div>
 
             <div className={`grid gap-8 min-h-0 ${viewType === 'week' || viewType === 'month' || viewType === 'kanban' || viewType === 'gantt' ? 'md:grid-cols-1' : 'md:grid-cols-12'}`}>
@@ -486,7 +560,8 @@ export default function AgendaPage() {
                   <Calendar
                     mode="single"
                     selected={selectedDate}
-                    onSelect={setSelectedDate}
+                    onSelect={handleSelectedDateChange}
+                    today={toZonedWallDate(new Date(), userTimeZone)}
                     className="p-4"
                     classNames={{
                       month: "space-y-4",
@@ -516,10 +591,11 @@ export default function AgendaPage() {
               <div className={`${viewType === 'week' || viewType === 'month' || viewType === 'kanban' ? 'md:col-span-1' : 'md:col-span-8'} flex flex-col min-h-0`}>
                 {viewType === 'week' ? (
                   <WeeklyScheduleView
-                    currentDate={selectedDate || new Date()}
+                    currentDate={selectedDate || toZonedWallDate(new Date(), userTimeZone)}
                     events={allEvents}
                     tasks={allTasks}
-                    onDateChange={setSelectedDate}
+                    timeZone={userTimeZone}
+                    onDateChange={handleSelectedDateChange}
                     onEditEvent={(event) => { setSelectedEvent(event); setIsDetailsDialogOpen(true); }}
                     onDeleteEvent={(event) => setDeletingEvent(event)}
                     onEditTask={(task) => { setSelectedTask(task); setIsTaskDialogOpen(true); }}
@@ -531,10 +607,11 @@ export default function AgendaPage() {
                   />
                 ) : viewType === 'month' ? (
                   <MonthlyScheduleView
-                    currentDate={selectedDate || new Date()}
+                    currentDate={selectedDate || toZonedWallDate(new Date(), userTimeZone)}
                     events={allEvents}
                     tasks={allTasks}
-                    onDateChange={setSelectedDate}
+                    timeZone={userTimeZone}
+                    onDateChange={handleSelectedDateChange}
                     onEditEvent={(event) => { setSelectedEvent(event); setIsDetailsDialogOpen(true); }}
                     onEditTask={(task) => { setSelectedTask(task); setIsTaskDialogOpen(true); }}
                     onToggleTaskCompleted={handleToggleTaskCompleted}
@@ -546,9 +623,14 @@ export default function AgendaPage() {
                   <KanbanView 
                     onCreateEvent={handleCreateEventFromKanban}
                     onCreateTask={handleCreateTaskFromKanban}
+                    timeZone={userTimeZone}
+                    workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter}
                   />
                 ) : viewType === 'gantt' ? (
-                  <GanttView />
+                  <GanttView
+                    timeZone={userTimeZone}
+                    workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter}
+                  />
                 ) : (
                   <div className="space-y-6">
                     <div className="flex items-center justify-between">
@@ -576,7 +658,7 @@ export default function AgendaPage() {
                             {tasksForSelectedPeriod.length > 0 ? (
                               <div className="grid gap-3">
                                 {tasksForSelectedPeriod.map((task) => (
-                                  <Card key={task.id} className="group relative overflow-hidden border-border/40 bg-card/40 backdrop-blur-md rounded-2xl hover:bg-card/60 transition-all duration-300 hover:shadow-lg hover:shadow-primary/5">
+                                  <Card key={task.id} className="group relative overflow-hidden border-border/40 bg-card/40 backdrop-blur-md rounded-2xl hover:bg-card/60 transition-all duration-300 hover:shadow-lg hover:shadow-primary/5" style={task.workspace_color ? { borderLeftColor: task.workspace_color, borderLeftWidth: '4px', backgroundColor: `${task.workspace_color}12` } : undefined}>
                                     <div className="p-4 flex items-center justify-between gap-4">
                                       <div className="flex items-center gap-4 min-w-0">
                                         <Checkbox
@@ -588,10 +670,19 @@ export default function AgendaPage() {
                                           <p className={`font-bold text-sm sm:text-base whitespace-normal break-words ${task.is_completed ? "line-through" : ""}`}>
                                             {task.description}
                                           </p>
-                                          {task.end_date && (
-                                            <div className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-wider flex items-center gap-1.5 mt-1">
-                                              <Clock className="h-3 w-3" />
-                                              {format(new Date(task.end_date!), "p", { locale: es })}
+                                          {(task.end_date || task.workspace_name) && (
+                                            <div className="flex items-center gap-2 mt-1">
+                                              {task.end_date && (
+                                                <div className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-wider flex items-center gap-1.5">
+                                                  <Clock className="h-3 w-3" />
+                                                  {format(toZonedWallDate(task.end_date!, userTimeZone), "p", { locale: es })}
+                                                </div>
+                                              )}
+                                              {task.workspace_name && (
+                                                <Badge variant="outline" className="text-[9px] font-black uppercase tracking-tighter px-2 py-0 border-none" style={{ backgroundColor: task.workspace_color ? `${task.workspace_color}15` : undefined, color: task.workspace_color }}>
+                                                  {task.workspace_name}
+                                                </Badge>
+                                              )}
                                             </div>
                                           )}
                                         </div>
@@ -642,7 +733,7 @@ export default function AgendaPage() {
                                           </p>
                                           <div className="flex items-center gap-3 mt-1.5">
                                             <div className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-widest flex items-center gap-1.5">
-                                              {new Date(event.event_datetime_local).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}
+                                              {formatTimeInTimeZone(event.event_datetime_utc || event.event_datetime_local, userTimeZone)}
                                             </div>
                                             {event.workspace_name && (
                                               <Badge variant="outline" className="text-[9px] font-black uppercase tracking-tighter px-2 py-0 border-none" style={{ backgroundColor: `${event.workspace_color}15`, color: event.workspace_color }}>
@@ -692,18 +783,20 @@ export default function AgendaPage() {
         onSaveSuccess={handleSaveSuccess}
         initialDate={initialEventDate} // Pasar la fecha inicial
         initialEndDate={initialEventEndDate} // Pasar la fecha final
-        workspaceId={workspaceId || undefined} // Pasar el workspaceId
+        workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter} // Pasar el workspaceId
         initialStatus={kanbanInitialStatus}
+        timeZone={userTimeZone}
       />
       <TaskDialog
         isOpen={isTaskDialogOpen}
         onOpenChange={setIsTaskDialogOpen}
         onSaveSuccess={handleTaskSaveSuccess}
         task={selectedTask} // Pasar la tarea seleccionada para edición
-        workspaceId={workspaceId || undefined} // Pasar el workspaceId
+        workspaceId={workspaceFilter === 'all' ? undefined : workspaceFilter} // Pasar el workspaceId
         initialStatus={kanbanInitialStatus}
         initialStartDate={initialTaskStartDate}
         initialEndDate={initialTaskEndDate}
+        timeZone={userTimeZone}
       />
 
       <Dialog open={isChoiceDialogOpen} onOpenChange={setIsChoiceDialogOpen}>
@@ -787,6 +880,7 @@ export default function AgendaPage() {
             setIsDetailsDialogOpen(false);
           }}
           event={selectedEvent}
+          timeZone={userTimeZone}
         />
       )}
       {selectedEvent && (
@@ -796,6 +890,7 @@ export default function AgendaPage() {
           onSaveSuccess={handleSaveSuccess}
           onCloseDetails={() => setIsDetailsDialogOpen(false)} // Pasar función para cerrar detalles
           event={selectedEvent}
+          timeZone={userTimeZone}
         />
       )}
 

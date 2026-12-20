@@ -17,14 +17,16 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, EmailStr
 import httpx
 
+from core.api_key_service import ensure_default_beta_api_key
 from core.config import settings
-from core.database import SessionLocal, Account, PlatformIdentity, VerificationCode
+from core.database import SessionLocal, Account, PlatformIdentity, VerificationCode, is_first_real_account
 from core.repositories.account_repository import AccountRepository
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from utils.security import get_password_hash, verify_password, create_access_token, get_current_account_id, oauth2_scheme
+from utils.security import get_password_hash, verify_password, create_access_token, get_current_account_id, get_current_active_account, oauth2_scheme
 from core.dependencies import get_db_session
 from utils.limiter import limiter
+from api.invitations import redeem_invitation, require_valid_invite_token
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -40,9 +42,15 @@ async def get_internal_api_key(
 ) -> str:
     """
     Dependencia para validar una clave API interna para comunicación entre servicios.
-    Requiere que la clave 'X-Internal-API-Key' coincida con 'settings.internal_api_key_for_bot'.
+    Requiere que la clave 'X-Internal-API-Key' coincida en tiempo constante con
+    'settings.internal_api_key_for_bot'. Fail-closed si la clave configurada está vacía.
     """
-    if x_internal_api_key and x_internal_api_key == settings.internal_api_key_for_bot:
+    expected_key = settings.internal_api_key_for_bot
+    if (
+        expected_key
+        and x_internal_api_key
+        and hmac.compare_digest(x_internal_api_key, expected_key)
+    ):
         return x_internal_api_key
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -87,6 +95,8 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8)
     name: Optional[str] = None
+    # Beta cerrada: requerido si ALLOW_OPEN_REGISTRATION=false. Nunca se loguea.
+    invite_token: Optional[str] = None
 
 class LoginRequest(BaseModel):
     """Define la estructura de datos para una solicitud de inicio de sesión."""
@@ -101,6 +111,8 @@ class TokenResponse(BaseModel):
 class RegisterResponse(TokenResponse):
     """Define la estructura de datos para la respuesta de registro, incluyendo un mensaje."""
     message: str
+    api_key: Optional[str] = None
+    beta_api_key_created: Optional[bool] = None
 
 class TelegramLoginRequest(BaseModel):
     """Define la estructura de datos para una solicitud de login de Telegram."""
@@ -112,78 +124,68 @@ class TelegramLoginRequest(BaseModel):
     auth_date: int
     hash: str
 
-class SetupStatusResponse(BaseModel):
-    is_initialized: bool
-
-class InitialSetupRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(..., min_length=8)
-    name: Optional[str] = None
-    cloud_storage_path: Optional[str] = None
-    llm_provider: Optional[str] = None
-    llm_model: Optional[str] = None
-    fast_llm_provider: Optional[str] = None
-    fast_llm_model: Optional[str] = None
-    vision_llm_provider: Optional[str] = None
-    vision_llm_model: Optional[str] = None
-    llm_api_base: Optional[str] = None
-
-# --- Endpoints de Asistente de Instalación ---
-@router.get("/auth/setup-status", response_model=SetupStatusResponse, summary="Verificar estado de instalación del sistema")
-async def check_setup_status(db: AsyncSession = Depends(get_db_session)):
-    from sqlalchemy import func
-    result = await db.execute(select(func.count(Account.id)))
-    count = result.scalar_one_or_none() or 0
-    return SetupStatusResponse(is_initialized=(count > 0))
-
-@router.post("/auth/setup-initial-admin", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED, summary="Configuración inicial del primer usuario administrador")
-async def setup_initial_admin(request_data: InitialSetupRequest, db: AsyncSession = Depends(get_db_session)):
-    from sqlalchemy import func
-    count_result = await db.execute(select(func.count(Account.id)))
-    count = count_result.scalar_one_or_none() or 0
-    if count > 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="El sistema ya ha sido inicializado.")
-
-    new_account = Account(
-        email=request_data.email,
-        hashed_password=get_password_hash(request_data.password),
-        name=request_data.name or request_data.email.split('@')[0],
-        username=request_data.name or request_data.email.split('@')[0],
-        cloud_storage_path=request_data.cloud_storage_path,
-        llm_provider=request_data.llm_provider or "gemini",
-        llm_model=request_data.llm_model,
-        fast_llm_provider=request_data.fast_llm_provider or "gemini",
-        fast_llm_model=request_data.fast_llm_model,
-        vision_llm_provider=request_data.vision_llm_provider or "gemini",
-        vision_llm_model=request_data.vision_llm_model,
-        llm_api_base=request_data.llm_api_base
-    )
-    db.add(new_account)
-    await db.commit()
-    await db.refresh(new_account)
-    access_token = create_access_token(data={"sub": str(new_account.id)})
-    return RegisterResponse(access_token=access_token, message="¡Instalación inicial completada exitosamente!")
 
 # --- Endpoints de Email/Pass y Social Login ---
 @router.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED, summary="Registrar con email/pass")
 @limiter.limit("5/minute")
 async def register_user(request: Request, register_data: RegisterRequest, db: AsyncSession = Depends(get_db_session)):
-    """Registra una nueva cuenta de usuario con email y contraseña."""
+    """Registra una nueva cuenta de usuario con email y contraseña.
+
+    Beta cerrada: si ALLOW_OPEN_REGISTRATION=false se exige invitación
+    single-use válida para el mismo email, excepto para la primera cuenta
+    real del sistema, que nace administradora sin invitación (no hay
+    asistente de instalación). El token se consume en la misma transacción
+    que crea la cuenta (redeem atómico); si falla, rollback + 403 genérico
+    (sin enumerar el motivo).
+    """
     existing_account_result = await db.execute(select(Account).where(Account.email == register_data.email))
     if existing_account_result.scalars().first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ya existe una cuenta con este correo electrónico.")
+
+    # Primera cuenta real = administradora. El advisory lock serializa
+    # las altas concurrentes dentro de esta misma transacción.
+    is_first = await is_first_real_account(db)
+    invite_required = not settings.allow_open_registration and not is_first
+    if invite_required:
+        require_valid_invite_token(register_data.invite_token)
 
     new_account = Account(
         email=register_data.email,
         hashed_password=get_password_hash(register_data.password),
         name=register_data.name or register_data.email.split('@')[0],
-        username=register_data.name or register_data.email.split('@')[0] # Usar el nombre proporcionado o parte del email como username
+        username=register_data.name or register_data.email.split('@')[0], # Usar el nombre proporcionado o parte del email como username
+        is_admin=is_first
     )
     db.add(new_account)
+    await db.flush()
+
+    if invite_required:
+        redeemed = await redeem_invitation(
+            db,
+            token_plain=register_data.invite_token,
+            email=register_data.email,
+            account_id=new_account.id,
+        )
+        if not redeemed:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invitación inválida o expirada.",
+            )
+
+    provisioned_api_key = await ensure_default_beta_api_key(db, new_account.id)
+
     await db.commit()
     await db.refresh(new_account)
     access_token = create_access_token(data={"sub": str(new_account.id)})
-    return RegisterResponse(access_token=access_token, message="¡Registro exitoso! Ya puedes iniciar sesión.")
+    resp_kwargs: Dict[str, Any] = {
+        "access_token": access_token,
+        "message": "¡Registro exitoso! Ya puedes iniciar sesión.",
+    }
+    if provisioned_api_key is not None:
+        resp_kwargs["api_key"] = provisioned_api_key
+        resp_kwargs["beta_api_key_created"] = True
+    return RegisterResponse(**resp_kwargs)
 
 @router.post(
     "/auth/login",
@@ -274,34 +276,106 @@ def verify_telegram_hash(data: TelegramLoginRequest, bot_token: str) -> bool:
 
 
 
-@router.post("/auth/telegram/callback", response_model=TokenResponse, summary="Callback de Login Social de Telegram")
+@router.post("/auth/telegram/callback", response_model=TokenResponse, summary="Callback de autenticación de Telegram")
 @limiter.limit("10/minute")
 async def handle_telegram_login(request: Request, login_data: TelegramLoginRequest, db: AsyncSession = Depends(get_db_session)):
     """Maneja el callback de autenticación social de Telegram, crea o vincula la cuenta y devuelve un token."""
     logger.warning("--- /api/auth/telegram/callback endpoint has been hit! ---")
     if not settings.telegram_bot_token: raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Autenticación de Telegram no configurada.")
 
-    logger.warning(f"Incoming Telegram login data: {login_data}")
+    logger.info("Telegram login callback recibido (telegram_id=%s)", login_data.id)
     data_dict = login_data.dict(exclude={'hash'})
     data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(data_dict.items()) if v is not None)
     secret_key = hashlib.sha256(settings.telegram_bot_token.encode()).digest()
     calculated_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
-    logger.warning(f"Calculated hash: {calculated_hash}, Provided hash: {login_data.hash}")
 
     if not verify_telegram_hash(login_data, settings.telegram_bot_token): raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hash de Telegram inválido.")
     if time.time() - login_data.auth_date > 300: raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Datos de autenticación expirados.")
 
     repo = AccountRepository(db)
-    account, _ = await repo.get_or_create_account_from_platform_id(
-        platform='telegram',
-        platform_user_id=str(login_data.id),
-        first_name=login_data.first_name,
-        last_name=login_data.last_name,
-        username=login_data.username
-    )
+    account = await repo.get_account_by_telegram_id(login_data.id)
+    if account is None:
+        # Beta cerrada (fail-closed): Telegram nunca crea cuentas. La cuenta
+        # se crea solo con correo + invitación; Telegram se enlaza después
+        # desde Configuración > Seguridad. Solo con registro abierto
+        # (desarrollo local) se mantiene el alta automática histórica.
+        if not settings.allow_open_registration:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Primero crea tu cuenta con correo electrónico e invitación, luego enlaza Telegram desde Configuración > Seguridad.",
+            )
+        account, _ = await repo.get_or_create_account_from_platform_id(
+            platform='telegram',
+            platform_user_id=str(login_data.id),
+            first_name=login_data.first_name,
+            last_name=login_data.last_name,
+            username=login_data.username
+        )
 
     access_token = create_access_token(data={"sub": str(account.id)})
     return TokenResponse(access_token=access_token)
+
+class TelegramLinkStatusResponse(BaseModel):
+    """Estado del enlace de Telegram de la cuenta autenticada."""
+    linked: bool
+    telegram_id: Optional[str] = None
+
+
+@router.get("/auth/telegram/status", response_model=TelegramLinkStatusResponse, summary="Estado del enlace de Telegram")
+async def telegram_link_status(
+    current_account: Account = Depends(get_current_active_account),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Indica si la cuenta actual ya tiene Telegram enlazado."""
+    stmt = select(PlatformIdentity).where(
+        PlatformIdentity.platform == 'telegram',
+        PlatformIdentity.account_id == current_account.id,
+    )
+    identity = (await db.execute(stmt)).scalars().first()
+    if identity:
+        return TelegramLinkStatusResponse(linked=True, telegram_id=str(identity.platform_user_id))
+    return TelegramLinkStatusResponse(linked=False)
+
+
+@router.post("/auth/telegram/link", response_model=TelegramLinkStatusResponse, summary="Enlazar Telegram a la cuenta actual")
+@limiter.limit("5/minute")
+async def link_telegram(
+    request: Request,
+    login_data: TelegramLoginRequest,
+    current_account: Account = Depends(get_current_active_account),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Enlaza el Telegram verificado (Login Widget) a la cuenta con sesión.
+
+    Requiere sesión iniciada: un Telegram sin cuenta no se enlaza a nada y
+    un Telegram ya enlazado a otra cuenta responde 409. Reenlazar el mismo
+    Telegram a la misma cuenta es idempotente.
+    """
+    if not settings.telegram_bot_token:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Autenticación de Telegram no configurada.")
+    if not verify_telegram_hash(login_data, settings.telegram_bot_token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hash de Telegram inválido.")
+    if time.time() - login_data.auth_date > 300:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Datos de autenticación expirados. Vuelve a intentarlo.")
+
+    stmt = select(PlatformIdentity).where(
+        PlatformIdentity.platform == 'telegram',
+        PlatformIdentity.platform_user_id == str(login_data.id),
+    )
+    identity = (await db.execute(stmt)).scalars().first()
+    if identity:
+        if str(identity.account_id) != str(current_account.id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Este Telegram ya está enlazado a otra cuenta.")
+        return TelegramLinkStatusResponse(linked=True, telegram_id=str(identity.platform_user_id))
+
+    db.add(PlatformIdentity(
+        account_id=current_account.id,
+        platform='telegram',
+        platform_user_id=str(login_data.id),
+    ))
+    await db.commit()
+    return TelegramLinkStatusResponse(linked=True, telegram_id=str(login_data.id))
+
 
 # --- Endpoints de Login con Código (Legado y Específico de Telegram) ---
 class AuthRequestCode(BaseModel):
@@ -394,12 +468,10 @@ async def verify_code_and_get_token(request: Request, request_data: AuthVerifyCo
     # DEBUG: Log token generation
     if settings.debug_mode:
         logger.warning(f"🔑 Token generado para account_id: {identity.account_id}")
-        logger.warning(f"🔑 Token prefix: {access_token[:50]}...")
 
         # Verificar inmediatamente el token generado
         from utils.security import decode_access_token
         test_decode = decode_access_token(access_token)
-        logger.warning(f"🔑 Verificación inmediata del token: {test_decode}")
 
     return TokenResponse(access_token=access_token)
 

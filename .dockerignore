@@ -25,8 +25,10 @@ __pycache__
 *.pyo
 *.pyd
 .Python
-env
-.venv
+env/
+venv/
+.venv/
+venv_host/
 pip-log.txt
 pip-delete-this-directory.txt
 .tox
@@ -80,11 +82,39 @@ test/
 *_test.py
 test_*.py
 
-# Environment files (se copian explícitamente cuando se necesitan)
-.env.local
-.env.development
-.env.test
-.env.production
+# Environment files & Secrets (NUNCA incluir en imágenes Docker/GHCR)
+# OJO: .env.* también excluye .env.example / .env.prod.example (plantillas sin
+# secretos). Si un Dockerfile necesitara una plantilla, copiarla con nombre
+# distinto (p. ej. env.example.txt) o usar COPY --from en una etapa previa.
+.env
+.env.*
+**/.env
+**/.env.*
+**/.env.bak*
+.env.bak.*
+.env.disroot
+secrets/
+**/secrets/
+credentials/
+certs/
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+**/credentials/
+**/credentials/**
+**/certs/
+**/certs/**
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.cer
+**/*.der
+docker/jitsi/
+altero/
 
 # Build artifacts
 dist/
@@ -113,6 +143,45 @@ build/
 *.backup
 *.old
 
+# Entornos virtuales y carpetas locales ajenas al producto (host de Sebastián)
+# Nunca deben entrar al contexto de build: inflan la imagen y filtran rutas locales.
+venv/
+venv_host/
+.venv/
+env/
+**/venv/
+**/.venv/
+desktop/
+Kontakt 8/
+Helper/
+Libraries/
+UserData/
+.agents/
+.antigravitycli/
+.claude/
+.codewhale/
+.kilo/
+.kogniterm/
+.kognito_tmp/
+.playwright-mcp/
+.pytest_cache/
+__pycache__/
+**/__pycache__/
+scratch/
+legacy_pages/
+research/
+plans/
+thumbnails/
+mcp/zotero-mcp/
+docker-compose.yml.bak*
+docker-compose.yml.bak-*
+*.bak-*
+kognito_local.db
+tsconfig.tsbuildinfo
+Install.exe
+none.musicxml
+kognito-architecture.html
+
 # Heavy/unnecessary folders for build context
 kokoro_service/
 monitoring/
@@ -120,18 +189,29 @@ backups/
 storage/
 .skills-cache/
 data-gym-cache/
-venv_host/
 torchinductor_gato/
 .kognito_tmp/
+cyberpunk-neon-cursors/
+kogninotes-eink/
+kai_cli/
 kogniterm*.cast
 *.cast
 *.html
-*.png
-*.jpg
-*.jpeg
-*.gif
-*.pdf
 *.zip
 *.tar.gz
 *.tgz
+*.dump
+backups_c1_gate/
+public/*.exe
+public/*.zip
+
+# Preservar assets visuales de public/ requeridos por Dockerfile.frontend
+!public/
+!public/**/*.png
+!public/**/*.svg
+!public/**/*.ico
+!public/**/*.webp
+!public/**/*.jpg
+!public/**/*.jpeg
+
 

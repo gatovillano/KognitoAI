@@ -34,20 +34,63 @@ def _format_selected_context_items(items: List[Dict[str, Any]]) -> str:
     manifest_lines = []
 
     for item in items:
-        item_type = str(item.get("type") or "context").lower()
+        raw_type = str(item.get("type") or "context").lower()
         item_id = item.get("id")
-        exact_name = item.get("file_name") or item.get("name") or item.get("title") or item_id or "sin-nombre"
-        extras = []
+        file_name = item.get("file_name")
+        topic = item.get("topic")
+        title = item.get("title")
+        raw_name = item.get("name") or title or file_name or item_id or "sin-nombre"
+        
+        # Detectar si es un documento de OnlyOffice
+        is_onlyoffice = (
+            raw_type in ("onlyoffice", "onlyoffice_document")
+            or (topic and str(topic).lower() == "onlyoffice")
+            or (raw_name and str(raw_name).startswith("[OnlyOffice]"))
+        )
 
-        if item.get("title") and item.get("title") != exact_name:
-            extras.append(f"titulo: {item['title']}")
-        if item.get("topic"):
-            extras.append(f"topic: {item['topic']}")
-        if item_id:
-            extras.append(f"id: {item_id}")
-
-        extra_text = f" ({'; '.join(extras)})" if extras else ""
-        manifest_lines.append(f"- {item_type}: {exact_name}{extra_text}")
+        if is_onlyoffice:
+            clean_name = raw_name.replace("[OnlyOffice]", "").strip()
+            manifest_lines.append(
+                f"- 📝 [DOCUMENTO ONLYOFFICE (EDITABLE)]: \"{clean_name}\"\n"
+                f"    * ID de Documento (UUID): \"{item_id}\"\n"
+                f"    * Herramienta para leer: read_onlyoffice_document(document_id=\"{item_id}\")\n"
+                f"    * Herramienta para editar: edit_onlyoffice_document(document_id=\"{item_id}\", action=...)\n"
+                f"    * 🛑 PROHIBIDO usar get_document_content_tool para este archivo."
+            )
+        elif raw_type == "document":
+            exact_file_name = file_name or clean_title if (clean_title := title or raw_name) else raw_name
+            topic_str = f", Topic: \"{topic}\"" if topic else ""
+            manifest_lines.append(
+                f"- 📄 [DOCUMENTO RAG (BASE DE CONOCIMIENTO)]: \"{raw_name}\"\n"
+                f"    * Handle de archivo (file_name): \"{exact_file_name}\"{topic_str}\n"
+                f"    * Herramienta para leer texto completo: get_document_content_tool(file_name=\"{exact_file_name}\")\n"
+                f"    * Herramienta para análisis RAG: scoped_rag_analysis(query=..., content_types=\"documents\")\n"
+                f"    * 🛑 PROHIBIDO usar read_onlyoffice_document para este archivo."
+            )
+        elif raw_type == "collection":
+            coll_topic = topic or raw_name
+            manifest_lines.append(
+                f"- 📚 [COLECCIÓN RAG (BASE DE CONOCIMIENTO)]: \"{raw_name}\"\n"
+                f"    * Topic de la colección: \"{coll_topic}\"\n"
+                f"    * Herramienta para listar documentos de la colección: get_document_list_tool(topic=\"{coll_topic}\")\n"
+                f"    * Herramienta para análisis de la colección: scoped_rag_analysis(topic=\"{coll_topic}\")"
+            )
+        elif raw_type == "note":
+            manifest_lines.append(
+                f"- 📝 [NOTA LOCAL (CONTEXTO ACTIVO)]: \"{raw_name}\"\n"
+                f"    * ID de Nota: \"{item_id}\"\n"
+                f"    * Herramienta para editar o actualizar: update_note(note_id={item_id}, ...)\n"
+            )
+        else:
+            extras = []
+            if title and title != raw_name:
+                extras.append(f"titulo: {title}")
+            if topic:
+                extras.append(f"topic: {topic}")
+            if item_id:
+                extras.append(f"id: {item_id}")
+            extra_text = f" ({'; '.join(extras)})" if extras else ""
+            manifest_lines.append(f"- 📎 [{raw_type.upper()}]: {raw_name}{extra_text}")
 
     return "\n".join(manifest_lines)
 
@@ -128,13 +171,15 @@ class PromptManager:
             doc_list = _format_selected_context_items(explicit_rag_context_items) if explicit_rag_context_items else "\n".join([f"- document: {name}" for name in explicit_document_names or []])
             active_context_header = f"""
 🚨 **CONTEXTO PRIORITARIO SELECCIONADO POR EL USUARIO** 🚨
-El usuario ha seleccionado EXPLICITAMENTE este contexto activo para esta consulta:
+El usuario ha adjuntado EXPLICITAMENTE este contexto activo para esta consulta:
 {doc_list}
 
-**INSTRUCCIÓN OBLIGATORIA:**
-1. Trata los `file_name`, `name` e `id` listados arriba como los handles canónicos para herramientas.
-2. No asumas que el contenido completo de esos archivos ya está cargado en el prompt.
-3. Si necesitas leer o verificar contenido, usa primero las herramientas disponibles con esos nombres exactos o IDs exactos.
+**INSTRUCCIÓN OBLIGATORIA DE MANEJO DE CONTEXTO Y HERRAMIENTAS:**
+1. Diferencia estrictamente entre documentos de Base de Conocimiento RAG y documentos OnlyOffice:
+   - Para items RAG: usa `get_document_content_tool(file_name=...)` o `scoped_rag_analysis`. NUNCA uses herramientas de OnlyOffice.
+   - Para items OnlyOffice: usa `read_onlyoffice_document(document_id=UUID)` o `edit_onlyoffice_document(document_id=UUID, action=...)`. NUNCA uses `get_document_content_tool`.
+2. Trata los `file_name` e `id` listados arriba como los handles canónicos exactos.
+3. No asumas que el contenido completo de esos archivos ya está cargado en el prompt si no aparece abajo.
 4. Prioriza este contexto antes de recurrir a conocimiento general o a otros documentos.
 5. Si respondes usando este contexto, reconócelo explícitamente.
 ---------------------------------------------------------
@@ -147,11 +192,31 @@ El usuario ha seleccionado EXPLICITAMENTE este contexto activo para esta consult
             ctx_snapshot = context.get("snapshot", {})
             ctx_full_text = context.get("full_text")
             
-            if ctx_full_text:
+            if ctx_type == "note":
+                note_title = ctx_snapshot.get('title') or context.get('title') or 'Sin título'
+                note_category = ctx_snapshot.get('category') or context.get('category') or ''
+                note_content = ctx_snapshot.get('content') or ctx_full_text or context.get('content') or 'Sin contenido'
+
                 context_instructions = f"""
---- CONTEXTO DETALLADO ACTIVO ({ctx_type.upper() if ctx_type else 'GENERAL'}) ---
-{ctx_full_text}
--------------------------------
+================================================================================
+📝 CONTEXTO DE NOTA ACTIVA (DESDE DONDE SE ABRIÓ EL CHAT) 📝
+================================================================================
+Estás asistiendo al usuario en un chat contextual abierto DIRECTAMENTE desde la siguiente nota:
+- ID de la Nota: {ctx_id}
+- Título: {note_title}
+{f"- Categoría: {note_category}" if note_category else ""}
+
+CONTENIDO COMPLETO DE LA NOTA:
+\"\"\"
+{note_content}
+\"\"\"
+
+INSTRUCCIONES OBLIGATORIAS:
+1. El usuario tiene esta nota abierta en pantalla y te está consultando sobre ella.
+2. Si el usuario hace preguntas como "¿de qué trata esta nota?", "¿qué dice?", "hazme un resumen", "corrige esto", "redacta...", "continúa la nota", o cualquier consulta referencial ("esto", "la nota", "este texto"), SE REFIERE AL CONTENIDO DE ESTA NOTA.
+3. Basa tus respuestas e insights directamente en el contenido proporcionado arriba. Tienes acceso completo a ella.
+4. Si el usuario solicita modificar, enriquecer o actualizar la nota, puedes usar las herramientas disponibles de notas como `update_note` utilizando el ID {ctx_id}.
+================================================================================
 """
             elif ctx_type == "table":
                 context_instructions = f"""
@@ -251,23 +316,18 @@ Documentos: {ctx_snapshot.get('document_count', 0)}
 Instrucción: El usuario está interesado en la información contenida en esta colección. Prioriza el uso de herramientas de búsqueda en documentos (RAG) filtrando por esta colección si es posible, o simplemente utiliza el conocimiento que ya tienes sobre ella.
 ------------------------------------
 """
-            elif ctx_type == "note":
-                context_instructions = f"""
---- CONTEXTO DE NOTA ACTIVA ---
-Estás asistiendo al usuario en la vista de la nota '{ctx_snapshot.get('title', 'Sin título')}'.
-ID de la Nota: {ctx_id}
-Contenido de la nota:
-{ctx_snapshot.get('content', '') or ctx_full_text or 'Sin contenido'}
-
-Instrucción: El usuario te está consultando con esta nota abierta. Responde sus dudas o ayúdale a expandir, resumir o editar el contenido basándote en esta nota.
--------------------------------
-"""
             elif ctx_type == "custom_heartbeat":
                 context_instructions = """
 --- CONTEXTO DE HEARTBEAT PERSONALIZADO ---
 Estás ejecutando un ciclo de Heartbeat Personalizado en segundo plano para el usuario.
 ⚠️ REGLA CRÍTICA OBLIGATORIA: Si durante este ciclo decides crear, guardar o apuntar notas utilizando la herramienta `add_note` u otra herramienta similar, debes establecer SIEMPRE el parámetro `send_as_agent_message` en `true`. Esto garantiza que el contenido se guarde como un mensaje enviado al usuario en su Bandeja de entrada. Nunca dejes este parámetro en `false` o ausente.
 --------------------------------------------
+"""
+            elif ctx_full_text:
+                context_instructions = f"""
+--- CONTEXTO DETALLADO ACTIVO ({ctx_type.upper() if ctx_type else 'GENERAL'}) ---
+{ctx_full_text}
+-------------------------------
 """
 
         # 1. Construir contexto del usuario
@@ -357,7 +417,7 @@ Estás ejecutando un ciclo de Heartbeat Personalizado en segundo plano para el u
 **Regla Crítica:** Si el usuario pide buscar, **DEBES usar `web_search`**. Nunca digas que no puedes buscar.
 
 Herramientas clave:
-- `web_search(query: str)`: Búsqueda web con Brave Search.
+- `web_search(query: str)`: Búsqueda web gratuita con SearXNG + scraping y reranking automático.
 - `web_scraper_tool(url: str)`: Extrae contenido de URLs.
 - `comprehensive_web_analyzer(query: str)`: Análisis web profundo.
 - `deep_research(query: str)`: Investigación profunda multi-agente.

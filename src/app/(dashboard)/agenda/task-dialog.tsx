@@ -17,6 +17,8 @@ import { toast } from 'sonner';
 import { TaskResponse } from './types';
 import { ProfileSelectorDialog } from '@/components/dialogs/ProfileSelectorDialog';
 import { KanbanStatus } from '../workspaces/[id]/projects/types';
+import { toZonedWallDate, zonedWallDateToIso, getUserTimeZone } from '@/lib/timezone';
+import { useUserSettings } from '@/contexts/UserSettingsContext';
 
 interface TaskDialogProps {
   isOpen: boolean;
@@ -27,14 +29,17 @@ interface TaskDialogProps {
   initialStatus?: KanbanStatus;
   initialStartDate?: Date;
   initialEndDate?: Date;
+  timeZone?: string;
 }
 
-export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspaceId, initialStatus, initialStartDate, initialEndDate }: TaskDialogProps) {
+export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspaceId, initialStatus, initialStartDate, initialEndDate, timeZone: timeZoneProp }: TaskDialogProps) {
+  const { settings } = useUserSettings();
+  const timeZone = getUserTimeZone(timeZoneProp ?? settings?.timezone);
   const [description, setDescription] = useState(task?.description || '');
-  const [startDate, setStartDate] = useState<Date | undefined>(task?.start_date ? new Date(task.start_date) : undefined);
-  const [endDate, setEndDate] = useState<Date | undefined>(task?.end_date ? new Date(task.end_date) : undefined);
-  const [startTime, setStartTime] = useState(task?.start_date ? format(new Date(task.start_date), "HH:mm") : "09:00");
-  const [endTime, setEndTime] = useState(task?.end_date ? format(new Date(task.end_date), "HH:mm") : "18:00");
+  const [startDate, setStartDate] = useState<Date | undefined>(task?.start_date ? toZonedWallDate(task.start_date, timeZone) : undefined);
+  const [endDate, setEndDate] = useState<Date | undefined>(task?.end_date ? toZonedWallDate(task.end_date, timeZone) : undefined);
+  const [startTime, setStartTime] = useState(task?.start_date ? format(toZonedWallDate(task.start_date, timeZone), "HH:mm") : "09:00");
+  const [endTime, setEndTime] = useState(task?.end_date ? format(toZonedWallDate(task.end_date, timeZone), "HH:mm") : "18:00");
   const [status, setStatus] = useState<KanbanStatus>('Pendiente');
   const [isLoading, setIsLoading] = useState(false);
   const [workspaces, setWorkspaces] = useState<any[]>([]);
@@ -46,8 +51,8 @@ export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspac
   useEffect(() => {
     if (task) {
       setDescription(task.description);
-      const sDate = task.start_date ? new Date(task.start_date) : undefined;
-      const eDate = task.end_date ? new Date(task.end_date) : undefined;
+      const sDate = task.start_date ? toZonedWallDate(task.start_date, timeZone) : undefined;
+      const eDate = task.end_date ? toZonedWallDate(task.end_date, timeZone) : undefined;
       setStartDate(sDate);
       setEndDate(eDate);
       setStartTime(sDate ? format(sDate, "HH:mm") : "09:00");
@@ -63,7 +68,7 @@ export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspac
       setStatus(initialStatus || 'Pendiente');
       setSelectedWorkspaceId(workspaceId || '');
     }
-  }, [task, isOpen, workspaceId, initialStatus, initialStartDate, initialEndDate]);
+  }, [task, isOpen, workspaceId, initialStatus, initialStartDate, initialEndDate, timeZone]);
 
   useEffect(() => {
     const fetchWorkspaces = async () => {
@@ -115,8 +120,8 @@ export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspac
 
     const payload = {
       description: description,
-      start_date: finalStartDate?.toISOString(),
-      end_date: finalEndDate?.toISOString(),
+      start_date: finalStartDate ? zonedWallDateToIso(finalStartDate, timeZone) : undefined,
+      end_date: finalEndDate ? zonedWallDateToIso(finalEndDate, timeZone) : undefined,
       status: status,
       is_completed: status === 'Hecho',
       workspace_id: selectedWorkspaceId === 'none' ? null : selectedWorkspaceId,
@@ -261,6 +266,7 @@ export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspac
                         mode="single"
                         selected={startDate}
                         onSelect={setStartDate}
+                        today={toZonedWallDate(new Date(), timeZone)}
                         initialFocus
                         locale={es}
                         className="bg-card/95 backdrop-blur-xl"
@@ -302,6 +308,7 @@ export function TaskDialog({ isOpen, onOpenChange, onSaveSuccess, task, workspac
                         mode="single"
                         selected={endDate}
                         onSelect={setEndDate}
+                        today={toZonedWallDate(new Date(), timeZone)}
                         initialFocus
                         locale={es}
                         className="bg-card/95 backdrop-blur-xl"

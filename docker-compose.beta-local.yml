@@ -1,0 +1,256 @@
+# ==============================================================================
+# OJO precedencia Compose: variable de shell > --env-file. Por eso beta usa
+# BETA_NEXT_PUBLIC_API_URL (propia) y la mapea a NEXT_PUBLIC_API_URL del build.
+# Nunca reutilizar NEXT_PUBLIC_API_URL a secas en beta: tu shell local la exporta
+# a https://apibase.cuerpolibre.cl y el build beta quedaba apuntando a local.
+# ==============================================================================
+# docker-compose.beta-local.yml — Instancia 2 Aislada (Beta Cerrada + Landing)
+# ==============================================================================
+# Permite correr una segunda instancia de KognitoAI en paralelo a tu instancia
+# local (:8889 / :3000) en la misma máquina, con:
+#   - Bases de datos, red, volúmenes y puertos 100% separados (cero mezcla de datos).
+#   - Todos los puertos enlazados exclusivamente a 127.0.0.1 (Candado 1).
+#   - Sin servicios pesados redundantes (sin OnlyOffice, Grafana, Prometheus, Kokoro).
+#   - Memoria acotada (~3.5–5.0 GiB total) y rotación de logs (protege disco).
+#   - Registro cerrado por invitación single-use y extensiones runtime apagadas.
+#
+# Uso:
+#   cp .env.beta-local.example .env.beta-local   # completar secretos reales
+#   docker compose -f docker-compose.beta-local.yml --env-file .env.beta-local up -d --build
+#   docker compose -f docker-compose.beta-local.yml --env-file .env.beta-local exec core alembic upgrade head
+#
+# Túnel Cloudflare público debe apuntar solo a:
+#   - Frontend/Landing (kognitoai.cloud / app.kognitoai.cloud): http://127.0.0.1:3006
+#   - Backend API (api.kognitoai.cloud):                        http://127.0.0.1:8890
+# ==============================================================================
+
+name: kognito-beta-local
+
+x-logging: &beta-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Frontend Next.js + Landing /beta + /api/contacto (aislado en :3006)
+  # ----------------------------------------------------------------------------
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${BETA_NEXT_PUBLIC_API_URL:?BETA_NEXT_PUBLIC_API_URL requerida (no usar NEXT_PUBLIC_API_URL del shell local)}
+        NEXT_PUBLIC_MVP_HIDDEN_MODULES: ${BETA_NEXT_PUBLIC_MVP_HIDDEN_MODULES:-forms,galleries}
+        NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${NEXT_PUBLIC_TELEGRAM_BOT_USERNAME:-KognitoAIBot}
+    container_name: kognito_beta_frontend
+    restart: unless-stopped
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${BETA_FRONTEND_PORT:-3006}:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${BETA_NEXT_PUBLIC_API_URL:?BETA_NEXT_PUBLIC_API_URL requerida (no usar NEXT_PUBLIC_API_URL del shell local)}
+      # /api/contacto persiste beta_leads en la base aislada de la Instancia 2
+      DATABASE_URL: postgresql://${BETA_POSTGRES_USER:?BETA_POSTGRES_USER requerida}:${BETA_POSTGRES_PASSWORD:?BETA_POSTGRES_PASSWORD requerida}@beta_db:5432/${BETA_POSTGRES_DB:?BETA_POSTGRES_DB requerida}
+    depends_on:
+      core:
+        condition: service_healthy
+      beta_db:
+        condition: service_healthy
+    logging: *beta-logging
+    networks:
+      - kognito_beta_local_net
+
+  # ----------------------------------------------------------------------------
+  # 2. Core API FastAPI (aislado en :8890, 1 worker, redacción T6 activa)
+  # ----------------------------------------------------------------------------
+  core:
+    build:
+      context: .
+      dockerfile: Dockerfile.core.prod
+    container_name: kognito_beta_core
+    command: ["uvicorn", "run_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]
+    restart: unless-stopped
+    mem_limit: 2816m
+    ports:
+      - "127.0.0.1:${BETA_API_PORT:-8890}:8000"
+    env_file:
+      - ${BETA_ENV_FILE:-.env.beta-local}
+    environment:
+      ENVIRONMENT: production
+      RUNNING_IN_DOCKER: "true"
+      DEBUG_MODE: "false"
+      EMBEDDING_DEVICE: cpu
+      HF_HOME: /app/.cache/huggingface
+      DATABASE_URL: postgresql+psycopg://${BETA_POSTGRES_USER:?BETA_POSTGRES_USER requerida}:${BETA_POSTGRES_PASSWORD:?BETA_POSTGRES_PASSWORD requerida}@beta_db:5432/${BETA_POSTGRES_DB:?BETA_POSTGRES_DB requerida}
+      NEO4J_URI: bolt://beta_neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${BETA_NEO4J_PASSWORD:?BETA_NEO4J_PASSWORD requerida}
+      REDIS_URL: redis://beta_redis:6379/0
+      ALLOW_OPEN_REGISTRATION: "false"
+      ALLOW_RUNTIME_EXTENSION_INSTALL: ${ALLOW_RUNTIME_EXTENSION_INSTALL:-false}
+      BETA_AUTO_PROVISION_API_KEY: ${BETA_AUTO_PROVISION_API_KEY:-false}
+      ALLOW_USER_STDIO_MCP: "false"
+      EXTENSIONS_ALLOWLIST: ""
+      MVP_DISABLED_MODULES: ${MVP_DISABLED_MODULES:-forms,galleries,extensions_runtime}
+      ONLYOFFICE_EDITOR_ENABLED: "false"
+      SEARXNG_URL: ${SEARXNG_URL:-http://kognito_searxng:8080}
+      TELEGRAM_BOT_URL: http://telegram_gateway:9091
+      KOKORO_TTS_URL: ${KOKORO_TTS_URL:-http://kokoro-tts:8011}
+      KOGNIBOARD_MEDIA_URL: ${KOGNIBOARD_MEDIA_URL:-http://host.docker.internal:8017}
+      KOGNIBOARD_MEET_BOT_URL: ${KOGNIBOARD_MEET_BOT_URL:-http://host.docker.internal:8018}
+      KOGNIBOARD_CALLBACK_API_URL: ${KOGNIBOARD_CALLBACK_API_URL:-http://127.0.0.1:${BETA_API_PORT:-8890}}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - beta_media_data:/app/media
+      - beta_storage_data:/app/storage
+      - beta_hf_cache:/app/.cache/huggingface
+      - ./api:/app/api:ro
+      - ./core:/app/core:ro
+      - ./utils:/app/utils:ro
+      - ./extensions:/app/extensions:ro
+      - ./knowledge_graph:/app/knowledge_graph:ro
+      - ./agent:/app/agent:ro
+      - ./skills:/app/skills:ro
+      - ./run_api.py:/app/run_api.py:ro
+    depends_on:
+      beta_db:
+        condition: service_healthy
+      beta_neo4j:
+        condition: service_healthy
+      beta_redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/test-connection >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+    logging: *beta-logging
+    networks:
+      - kognito_beta_local_net
+
+  # ----------------------------------------------------------------------------
+  # 2b. Telegram Gateway (aislado en la red beta, sin exponer :9091 al host)
+  # ----------------------------------------------------------------------------
+  telegram_gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.telegram_gateway
+    container_name: kognito_beta_telegram_gateway
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - ${BETA_ENV_FILE:-.env.beta-local}
+    environment:
+      CORE_API_URL: http://core:8000
+      CORE_WS_URL: ws://core:8000
+    depends_on:
+      core:
+        condition: service_healthy
+    logging: *beta-logging
+    networks:
+      - kognito_beta_local_net
+
+  # ----------------------------------------------------------------------------
+  # 3. PostgreSQL + pgvector aislado (127.0.0.1:5433)
+  # ----------------------------------------------------------------------------
+  beta_db:
+    image: pgvector/pgvector:pg15
+    container_name: kognito_beta_db
+    restart: unless-stopped
+    mem_limit: 768m
+    ports:
+      - "127.0.0.1:${BETA_POSTGRES_PORT:-5433}:5432"
+    environment:
+      POSTGRES_USER: ${BETA_POSTGRES_USER:?BETA_POSTGRES_USER requerida}
+      POSTGRES_PASSWORD: ${BETA_POSTGRES_PASSWORD:?BETA_POSTGRES_PASSWORD requerida}
+      POSTGRES_DB: ${BETA_POSTGRES_DB:?BETA_POSTGRES_DB requerida}
+    command: >
+      postgres
+      -c shared_buffers=192MB
+      -c effective_cache_size=512MB
+      -c work_mem=8MB
+      -c max_connections=60
+    volumes:
+      - beta_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BETA_POSTGRES_USER:?BETA_POSTGRES_USER requerida} -d ${BETA_POSTGRES_DB:?BETA_POSTGRES_DB requerida}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *beta-logging
+    networks:
+      - kognito_beta_local_net
+
+  # ----------------------------------------------------------------------------
+  # 4. Neo4j Community aislado (127.0.0.1:7475 / 7688, heap acotado a 1G)
+  # ----------------------------------------------------------------------------
+  beta_neo4j:
+    image: neo4j:5.15-community
+    container_name: kognito_beta_neo4j
+    restart: unless-stopped
+    mem_limit: 1536m
+    ports:
+      - "127.0.0.1:${BETA_NEO4J_HTTP_PORT:-7475}:7474"
+      - "127.0.0.1:${BETA_NEO4J_BOLT_PORT:-7688}:7687"
+    volumes:
+      - beta_neo4j_data:/data
+      - beta_neo4j_logs:/logs
+    environment:
+      NEO4J_AUTH: neo4j/${BETA_NEO4J_PASSWORD:?BETA_NEO4J_PASSWORD requerida}
+      NEO4J_ACCEPT_LICENSE_AGREEMENT: "yes"
+      NEO4J_dbms_default__database: "neo4j"
+      NEO4J_dbms_allow__upgrade: "true"
+      NEO4J_server_memory_heap_initial__size: "512m"
+      NEO4J_server_memory_heap_max__size: "1G"
+      NEO4J_server_memory_pagecache_size: "256m"
+      NEO4J_dbms_memory_transaction_total_max: "1G"
+      NEO4J_server_default__listen__address: "0.0.0.0"
+      NEO4J_server_bolt_listen__address: "0.0.0.0:7687"
+      NEO4J_server_http_listen__address: "0.0.0.0:7474"
+      NEO4J_server_config_strict__validation_enabled: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+    logging: *beta-logging
+    networks:
+      - kognito_beta_local_net
+
+  # ----------------------------------------------------------------------------
+  # 5. Redis aislado (127.0.0.1:6380)
+  # ----------------------------------------------------------------------------
+  beta_redis:
+    image: redis:7.0-alpine
+    container_name: kognito_beta_redis
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:${BETA_REDIS_PORT:-6380}:6379"
+    command: ["redis-server", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *beta-logging
+    networks:
+      - kognito_beta_local_net
+
+volumes:
+  beta_postgres_data:
+  beta_neo4j_data:
+  beta_neo4j_logs:
+  beta_media_data:
+  beta_storage_data:
+  beta_hf_cache:
+
+networks:
+  kognito_beta_local_net:
+    driver: bridge

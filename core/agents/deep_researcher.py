@@ -31,7 +31,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.pregel import Pregel
 from langchain_core.language_models import BaseChatModel # Import BaseChatModel
 
-from core.llm_manager import get_main_llm, initialize_llms, get_fast_llm, get_fallback_llm, get_configured_fallback_llm # Import initialize_llms and get_fast_llm
+from core.llm_manager import (
+    get_main_llm,
+    initialize_llms,
+    get_fast_llm,
+    get_fallback_llm,
+    get_configured_fallback_llm,
+    set_active_account_id,
+)
 from core.utils.llm_utils import safe_bind_tools, is_openrouter_model  # OpenRouter compatibility
 from core.utils.date_utils import get_today_str
 from core.agents.deep_researcher_config import Configuration
@@ -99,19 +106,25 @@ async def clarify_with_user(state: AgentState, config: RunnableConfig) -> dict:
     
     # Get and increment clarification attempts
     account_id = state.get("account_id")
+    override = config.get("configurable", {}).get("client_llm_override") if config else None
+    if override:
+        from core.llm_manager import set_client_llm_override
+        set_client_llm_override(override)
+    if account_id:
+        set_active_account_id(account_id)
     from core.llm_manager import get_llm_for_user
     
     if account_id:
-        fast_llm = await get_llm_for_user(account_id, purpose="fast")
         main_llm = await get_llm_for_user(account_id, purpose="main")
+        fast_llm = (await get_llm_for_user(account_id, purpose="fast")) if (override and override.get("fast_llm_model")) else main_llm
     else:
-        fast_llm = get_fast_llm()
         main_llm = get_main_llm()
+        fast_llm = main_llm
 
-    if not fast_llm:
-        raise ValueError("Fast LLM not initialized.")
     if not main_llm:
         raise ValueError("Main LLM not initialized.")
+    if not fast_llm:
+        fast_llm = main_llm
 
     clarification_attempts = state.get("clarification_attempts", 0) + 1
     logger.debug(f"🔄 [DeepResearcher] Clarification attempt: {clarification_attempts}")
@@ -172,7 +185,7 @@ async def clarify_with_user(state: AgentState, config: RunnableConfig) -> dict:
     if response is None and 'e' in locals() and is_token_limit_exceeded(e):
         logger.warning("⚠️ [DeepResearcher] clarify_with_user - Context length exceeded. Trying fallback LLM.")
         if account_id:
-            fallback_llm = await get_configured_fallback_llm(account_id, failed_purpose="fast")
+            fallback_llm = await get_configured_fallback_llm(account_id, failed_purpose="main")
         else:
             fallback_llm = get_fallback_llm()
         if fallback_llm:
@@ -202,12 +215,14 @@ async def clarify_with_user(state: AgentState, config: RunnableConfig) -> dict:
         response.verification = "Se ha excedido el número máximo de intentos de clarificación. Procederé con la investigación basada en la información disponible."
         # No return here, let the normal flow handle the response.need_clarification = False
 
-    if response.need_clarification:
+    # FIX: Si need_clarification es True pero question está vacío o es inválido, no pausar indefinidamente
+    if response.need_clarification and response.question and response.question.strip():
         return {"messages": [AIMessage(content=response.question)], "final_report": "CLARIFICATION", "clarification_attempts": clarification_attempts}
     else:
-        # If not need_clarification (either by LLM or forced by max attempts), proceed
+        # If not need_clarification (either by LLM or forced by max attempts, or missing question), proceed
         # Explicitly set final_report to None to ensure should_start_research proceeds
-        return {"messages": [AIMessage(content=response.verification)], "final_report": None, "clarification_attempts": clarification_attempts}
+        verif_msg = response.verification if (response.verification and response.verification.strip()) else "Entendido. Iniciando la investigación profunda sobre el tema solicitado."
+        return {"messages": [AIMessage(content=verif_msg)], "final_report": None, "clarification_attempts": clarification_attempts}
 
 
 async def write_research_brief(state: AgentState, config: RunnableConfig) -> dict:
@@ -224,17 +239,25 @@ async def write_research_brief(state: AgentState, config: RunnableConfig) -> dic
         await progress_callback(progress, "Generando el resumen de investigación...", "write_research_brief")
     
     account_id = state.get("account_id")
+    override = config.get("configurable", {}).get("client_llm_override") if config else None
+    if override:
+        from core.llm_manager import set_client_llm_override
+        set_client_llm_override(override)
+    if account_id:
+        set_active_account_id(account_id)
     from core.llm_manager import get_llm_for_user
 
     if account_id:
-        fast_llm = await get_llm_for_user(account_id, purpose="fast")
         main_llm = await get_llm_for_user(account_id, purpose="main")
+        fast_llm = (await get_llm_for_user(account_id, purpose="fast")) if (override and override.get("fast_llm_model")) else main_llm
     else:
-        fast_llm = get_fast_llm()
         main_llm = get_main_llm()
+        fast_llm = main_llm
 
-    if not fast_llm or not main_llm:
-        raise ValueError("LLMs not initialized.")
+    if not main_llm:
+        raise ValueError("Main LLM not initialized.")
+    if not fast_llm:
+        fast_llm = main_llm
 
     messages_from_state = [cast(BaseMessage, msg) for msg in state.get("messages", [])]
     
@@ -311,6 +334,8 @@ async def final_report_generation(state: AgentState, config: RunnableConfig) -> 
         await progress_callback(current_global_progress, "Generando el informe final...", "final_report_generation")
 
     account_id = state.get("account_id")
+    if account_id:
+        set_active_account_id(account_id)
     from core.llm_manager import get_llm_for_user
     
     if account_id:
@@ -362,26 +387,65 @@ async def final_report_generation(state: AgentState, config: RunnableConfig) -> 
     )
     final_report_prompt += "\n\nIMPORTANTE: Al citar fuentes, cada número de fuente debe estar entre sus propios corchetes. Por ejemplo, en lugar de [1, 2, 3], formatee como [1][2][3]."
     
+    final_report = None
     try:
         final_report = await writer_model.ainvoke([HumanMessage(content=final_report_prompt)])
     except Exception as e:
-        if is_token_limit_exceeded(e):
-            logger.warning("⚠️ [DeepResearcher] Final report generation failed due to token limit. Retrying with more aggressive pruning.")
-            # Even more aggressive pruning
+        logger.warning(f"⚠️ [DeepResearcher] Primary final report generation failed: {e}. Attempting aggressive pruning and fallback...")
+        # 1. Intentar con podado agresivo de findings y mensajes en writer_model
+        try:
             pruned_messages_ultra = await prune_messages_to_fit_token_limit(
-                current_messages_list, writer_model, cfg.max_input_tokens, keep_ratio=0.1
+                current_messages_list, writer_model, min(cfg.max_input_tokens, 16000), keep_ratio=0.1
             )
-            findings_ultra = findings[:50000] + "\n\n[... Findings aggressively truncated ...]"
-            
+            findings_ultra = findings[:40000] + "\n\n[... Hallazgos podados para sintetizar reporte final ...]"
             final_report_prompt_ultra = final_report_generation_prompt.format(
                 research_brief=state.get("research_brief", ""),
                 messages=get_buffer_string(pruned_messages_ultra),
                 findings=findings_ultra,
                 date=get_today_str(),
             )
+            final_report_prompt_ultra += "\n\nIMPORTANTE: Al citar fuentes, cada número de fuente debe estar entre sus propios corchetes. Por ejemplo, en lugar de [1, 2, 3], formatee como [1][2][3]."
             final_report = await writer_model.ainvoke([HumanMessage(content=final_report_prompt_ultra)])
-        else:
-            raise e
+            logger.info("✅ [DeepResearcher] Final report generation succeeded with aggressive pruning.")
+        except Exception as e_pruned:
+            logger.warning(f"⚠️ [DeepResearcher] Aggressive pruning with primary model failed: {e_pruned}. Trying fallback LLM...")
+            # 2. Intentar con Fallback LLM (modelo alternativo configurado)
+            fallback_llm = None
+            if account_id:
+                fallback_llm = await get_configured_fallback_llm(account_id, failed_purpose="main")
+            else:
+                fallback_llm = get_fallback_llm()
+            
+            if fallback_llm:
+                try:
+                    findings_fb = findings[:30000] + "\n\n[... Hallazgos resumidos ...]"
+                    final_report_prompt_fb = final_report_generation_prompt.format(
+                        research_brief=state.get("research_brief", ""),
+                        messages="",
+                        findings=findings_fb,
+                        date=get_today_str(),
+                    )
+                    final_report = await fallback_llm.ainvoke([HumanMessage(content=final_report_prompt_fb)])
+                    logger.info("✅ [DeepResearcher] Final report generation succeeded with fallback LLM.")
+                except Exception as e_fb:
+                    logger.error(f"❌ [DeepResearcher] Fallback LLM also failed: {e_fb}")
+            
+            # 3. Si todo lo anterior falla, armar el reporte de contingencia directamente con los findings investigados
+            # para no perder absolutamente nada del trabajo previo de investigación.
+            if not final_report or not getattr(final_report, "content", None):
+                logger.error(f"🚨 [DeepResearcher] Todos los LLMs fallaron al redactar el informe final ({e}). Generando reporte de contingencia estructurado a partir de los hallazgos acumulados.")
+                emergency_brief = state.get("research_brief", "Investigación profunda completada.")
+                emergency_content = (
+                    f"# Informe de Investigación: {emergency_brief[:120]}\n\n"
+                    f"## Resumen Ejecutivo\n"
+                    f"Se completó la recopilación y síntesis de evidencia para la investigación '{emergency_brief}'. "
+                    f"A continuación se presentan los hallazgos detallados, análisis y datos extraídos por el sistema autónomo.\n\n"
+                    f"## Hallazgos y Análisis Temático\n"
+                    f"{findings}\n\n"
+                    f"## Conclusiones e Implicaciones Estratégicas\n"
+                    f"Se consolidaron un total de {len(sources)} fuentes y evidencias durante las fases de investigación.\n"
+                )
+                final_report = AIMessage(content=emergency_content)
     
     # Extract sources and recommendations from the supervisor messages
     sources = []
@@ -451,9 +515,13 @@ async def final_report_generation(state: AgentState, config: RunnableConfig) -> 
     # Bajamos el umbral a 0.95 para capturar mejor los casos donde el LLM se queda sin tokens al final
     if len(report_content) >= cfg.max_input_tokens * 0.95 or (not report_content.strip().endswith(('.', '!', '?', '>', '\"')) and len(report_content) > 3000):
         logger.warning("⚠️ [DeepResearcher] Reporte parece truncado. Solicitando continuación...")
-        continuation_prompt = HumanMessage(content="El reporte anterior quedó incompleto. Por favor, continúa exactamente donde te quedaste, manteniendo el tono académico y la densidad técnica.")
-        continuation_response = await writer_model.ainvoke([HumanMessage(content=final_report_prompt), final_report, continuation_prompt])
-        report_content += "\n" + continuation_response.content
+        try:
+            continuation_prompt = HumanMessage(content="El reporte anterior quedó incompleto. Por favor, continúa exactamente donde te quedaste, manteniendo el tono académico y la densidad técnica.")
+            continuation_response = await writer_model.ainvoke([HumanMessage(content=final_report_prompt), final_report, continuation_prompt])
+            if continuation_response and getattr(continuation_response, "content", None):
+                report_content += "\n" + continuation_response.content
+        except Exception as cont_err:
+            logger.warning(f"⚠️ [DeepResearcher] Error al solicitar continuación del reporte ({cont_err}). Usando reporte actual sin continuación.")
 
     logger.info(f"🔍 [DeepResearcher Diagnostics] Final report content preview (first 500 chars): {report_content[:500]}")
     
@@ -551,12 +619,18 @@ async def supervisor(state: SupervisorState, config: RunnableConfig) -> dict:
         await progress_callback(current_global_progress, f"Supervisor: Planificando iteración de investigación {current_iteration + 1}/{total_iterations}", "supervisor")
 
     account_id = state.get("account_id")
+    override = config.get("configurable", {}).get("client_llm_override") if config else None
+    if override:
+        from core.llm_manager import set_client_llm_override
+        set_client_llm_override(override)
+    if account_id:
+        set_active_account_id(account_id)
     from core.llm_manager import get_llm_for_user
     
     if account_id:
-        llm = await get_llm_for_user(account_id, purpose="fast")
+        llm = await get_llm_for_user(account_id, purpose="main")
     else:
-        llm = get_fast_llm()
+        llm = get_main_llm()
 
     if not llm:
         raise ValueError("Main LLM not initialized.")
@@ -664,6 +738,8 @@ async def supervisor(state: SupervisorState, config: RunnableConfig) -> dict:
 async def supervisor_tools(state: SupervisorState, config: RunnableConfig, researcher_subgraph: Pregel, expert_agent_subgraph: Pregel) -> dict:
     """Executes tools called by the supervisor."""
     logger.debug("--- [DeepResearcher] Node: supervisor_tools ---")
+    if state.get("account_id"):
+        set_active_account_id(state.get("account_id"))
     cfg = Configuration.from_runnable_config(config)
     progress_callback = config.get("configurable", {}).get("progress_callback")
     base_progress = config.get("configurable", {}).get("base_progress", 0)
@@ -729,9 +805,14 @@ async def supervisor_tools(state: SupervisorState, config: RunnableConfig, resea
 
             if "configurable" not in subgraph_config:
                 subgraph_config["configurable"] = {}
-            subgraph_config.get("configurable", {})["progress_callback"] = progress_callback
-            subgraph_config.get("configurable", {})["base_progress"] = subgraph_base_progress
-            subgraph_config.get("configurable", {})["max_sub_progress"] = subgraph_max_sub_progress
+            else:
+                subgraph_config["configurable"] = dict(subgraph_config["configurable"])
+            subgraph_config["configurable"]["account_id"] = state.get("account_id")
+            if state.get("workspace_id"):
+                subgraph_config["configurable"]["workspace_id"] = state.get("workspace_id")
+            subgraph_config["configurable"]["progress_callback"] = progress_callback
+            subgraph_config["configurable"]["base_progress"] = subgraph_base_progress
+            subgraph_config["configurable"]["max_sub_progress"] = subgraph_max_sub_progress
             
             task = researcher_subgraph.ainvoke({
                 "researcher_messages": [HumanMessage(content=tc["args"]["research_topic"])],
@@ -759,9 +840,14 @@ async def supervisor_tools(state: SupervisorState, config: RunnableConfig, resea
 
             if "configurable" not in subgraph_config:
                 subgraph_config["configurable"] = {}
-            subgraph_config.get("configurable", {})["progress_callback"] = progress_callback
-            subgraph_config.get("configurable", {})["base_progress"] = subgraph_base_progress
-            subgraph_config.get("configurable", {})["max_sub_progress"] = subgraph_max_sub_progress
+            else:
+                subgraph_config["configurable"] = dict(subgraph_config["configurable"])
+            subgraph_config["configurable"]["account_id"] = state.get("account_id")
+            if state.get("workspace_id"):
+                subgraph_config["configurable"]["workspace_id"] = state.get("workspace_id")
+            subgraph_config["configurable"]["progress_callback"] = progress_callback
+            subgraph_config["configurable"]["base_progress"] = subgraph_base_progress
+            subgraph_config["configurable"]["max_sub_progress"] = subgraph_max_sub_progress
             
             expert_name = tc["args"].get("expert_name", "Specialist")
             research_topic = tc["args"].get("research_topic", "")
@@ -951,12 +1037,17 @@ async def researcher(state: ResearcherState, config: RunnableConfig) -> dict:
         logger.debug(f"Calling progress_callback in researcher: {current_global_progress}% for topic {state['research_topic']}")
         await progress_callback(current_global_progress, f"Investigando: {state['research_topic']} (Paso {current_tool_iteration + 1}/{total_tool_calls})", f"researcher_{state['research_topic']}")
     
+    account_id = state.get("account_id")
+    if account_id:
+        set_active_account_id(account_id)
+        if config and "configurable" in config:
+            config["configurable"]["account_id"] = account_id
+
     tools = await get_all_tools(config)
     if not tools:
         logger.error("[Researcher] No tools found for research. Aborting.")
         raise ValueError("No tools found for research.")
 
-    account_id = state.get("account_id")
     from core.llm_manager import get_llm_for_user
     
     if account_id:
@@ -1059,6 +1150,16 @@ async def researcher_tools(state: ResearcherState, config: RunnableConfig) -> di
         logger.warning("[Researcher Tools] No tool calls in the last message. Skipping tool execution.")
         return {}
 
+    if config is None:
+        config = RunnableConfig(configurable={})
+    elif "configurable" not in config:
+        config["configurable"] = {}
+    else:
+        config["configurable"] = dict(config["configurable"])
+    if state.get("account_id"):
+        config["configurable"]["account_id"] = state.get("account_id")
+        set_active_account_id(state.get("account_id"))
+
     tools = await get_all_tools(config)
     tools_by_name = {tool.name: tool for tool in tools if hasattr(tool, 'name')}
     
@@ -1144,14 +1245,36 @@ async def researcher_tools(state: ResearcherState, config: RunnableConfig) -> di
 
 
 def _normalize_source_dict(source_dict: dict, tool_name: str, tool_call_id: str | None, message_index: int) -> dict:
-    """Normaliza un dict de fuente: asegura id, metadata y tipo."""
-    # Asegurar que el dict tenga los campos mínimos
-    if "url" not in source_dict or not source_dict["url"]:
-        # Fallback: generar ID único sin URL
-        source_id = generate_stable_id("", prefix="unknown")
+    """Normaliza un dict de fuente: asegura id, metadata y tipo distinguiendo locales de web."""
+    url = str(source_dict.get("url") or "").strip()
+    raw_type = source_dict.get("type")
+    
+    # Inferencia precisa de tipo: evitar que fuentes locales se llamen "web"
+    if raw_type and str(raw_type).lower() != "web":
+        source_type = str(raw_type).lower()
+    elif url.startswith("http://") or url.startswith("https://"):
+        source_type = "github" if "github.com" in url else "web"
+    elif url.startswith("note://"):
+        source_type = "note"
+    elif url.startswith("memory://"):
+        source_type = "memory"
+    elif url.startswith("graph://") or url.startswith("analysis://"):
+        source_type = "graph"
+    elif tool_name in (
+        "knowledge_search",
+        "internal_knowledge_search",
+        "get_document_content_tool",
+        "search_onlyoffice_documents_tool",
+        "read_onlyoffice_document"
+    ):
+        source_type = "document"
     else:
-        url = source_dict["url"]
-        source_type = source_dict.get("type", "web").lower()
+        source_type = "document" if not (url.startswith("http://") or url.startswith("https://")) else "web"
+
+    # Asegurar que el dict tenga los campos mínimos
+    if not url:
+        source_id = generate_stable_id("", prefix=source_type)
+    else:
         source_id = generate_stable_id(url, prefix=source_type)
     
     # Inicializar metadata si no existe
@@ -1169,9 +1292,9 @@ def _normalize_source_dict(source_dict: dict, tool_name: str, tool_call_id: str 
     # Construir dict normalizado
     normalized = {
         "title": source_dict.get("title", ""),
-        "url": source_dict.get("url", ""),
+        "url": url,
         "snippet": source_dict.get("snippet", ""),
-        "type": source_dict.get("type", "web").lower(),
+        "type": source_type,
         "id": source_id,
         "metadata": metadata
     }
@@ -1195,12 +1318,18 @@ async def compress_research(state: ResearcherState, config: RunnableConfig) -> d
         await progress_callback(final_researcher_progress, f"Sintetizando hallazgos para: {state['research_topic']}", f"compress_research_{state['research_topic']}")
 
     account_id = state.get("account_id")
+    override = config.get("configurable", {}).get("client_llm_override") if config else None
+    if override:
+        from core.llm_manager import set_client_llm_override
+        set_client_llm_override(override)
+    if account_id:
+        set_active_account_id(account_id)
     from core.llm_manager import get_llm_for_user
     
     if account_id:
-        synthesizer_model = await get_llm_for_user(account_id, purpose="fast")
+        synthesizer_model = (await get_llm_for_user(account_id, purpose="fast")) if (override and override.get("fast_llm_model")) else (await get_llm_for_user(account_id, purpose="main"))
     else:
-        synthesizer_model = get_fast_llm()
+        synthesizer_model = get_main_llm()
 
     if not synthesizer_model:
         raise ValueError("Main LLM not initialized.")
@@ -1553,12 +1682,17 @@ async def expert_agent(state: ExpertAgentState, config: RunnableConfig) -> dict:
             f"expert_agent_{state['research_topic']}"
         )
     
+    account_id = state.get("account_id")
+    if account_id:
+        set_active_account_id(account_id)
+        if config and "configurable" in config:
+            config["configurable"]["account_id"] = account_id
+
     tools = await get_all_tools(config)
     if not tools:
         logger.error("[Expert Agent] No tools found for research. Aborting.")
         raise ValueError("No tools found for research.")
 
-    account_id = state.get("account_id")
     from core.llm_manager import get_llm_for_user
     
     if account_id:
@@ -1664,6 +1798,16 @@ async def expert_agent_tools(state: ExpertAgentState, config: RunnableConfig) ->
         logger.warning("[Expert Agent Tools] No tool calls in the last message. Skipping tool execution.")
         return {}
 
+    if config is None:
+        config = RunnableConfig(configurable={})
+    elif "configurable" not in config:
+        config["configurable"] = {}
+    else:
+        config["configurable"] = dict(config["configurable"])
+    if state.get("account_id"):
+        config["configurable"]["account_id"] = state.get("account_id")
+        set_active_account_id(state.get("account_id"))
+
     tools = await get_all_tools(config)
     tools_by_name = {tool.name: tool for tool in tools if hasattr(tool, 'name')}
     
@@ -1751,12 +1895,18 @@ async def compress_expert_research(state: ExpertAgentState, config: RunnableConf
         )
 
     account_id = state.get("account_id")
+    override = config.get("configurable", {}).get("client_llm_override") if config else None
+    if override:
+        from core.llm_manager import set_client_llm_override
+        set_client_llm_override(override)
+    if account_id:
+        set_active_account_id(account_id)
     from core.llm_manager import get_llm_for_user
     
     if account_id:
-        synthesizer_model = await get_llm_for_user(account_id, purpose="fast")
+        synthesizer_model = (await get_llm_for_user(account_id, purpose="fast")) if (override and override.get("fast_llm_model")) else (await get_llm_for_user(account_id, purpose="main"))
     else:
-        synthesizer_model = get_fast_llm()
+        synthesizer_model = get_main_llm()
 
     if not synthesizer_model:
         raise ValueError("Fast LLM not initialized.")

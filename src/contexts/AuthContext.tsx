@@ -32,9 +32,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     localStorage.removeItem('authToken');
+    localStorage.removeItem('kognito_agent_engine');
+    localStorage.removeItem('kognito_agent_engine_model_antigravity');
+    localStorage.removeItem('kognito_agent_engine_model_opencode');
     setToken(null);
     setUser(null);
-    window.location.href = '/login';
+    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/share')) {
+      window.location.href = '/login';
+    }
   }, [setToken, setUser]);
 
   const login = useCallback(async (newToken: string) => {

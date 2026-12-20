@@ -188,10 +188,15 @@ class Neo4jAdapter:
             rels_by_type[rel_type].append(rel)
 
         for rel_type, type_rels in rels_by_type.items():
+            workspace_match_clause = ""
+            if rel_type.startswith("MEMORY_"):
+                workspace_match_clause = "WHERE COALESCE(s.workspace_id, '') = COALESCE(t.workspace_id, '')"
+
             query = f"""
             UNWIND $rels AS rel
             MATCH (s {{id: rel.source_id, account_id: $account_id}})
             MATCH (t {{id: rel.target_id, account_id: $account_id}})
+            {workspace_match_clause}
             MERGE (s)-[r:`{rel_type}`]->(t)
             SET r.description = rel.description,
                 r.importance = rel.importance,
@@ -836,6 +841,13 @@ class Neo4jAdapter:
         formatted = []
         for m in memory_nodes:
             node_type = m.get("node_type", "USER_MEMORY")
+            raw_ws = m.get("workspace_id")
+            ws_val = str(raw_ws).strip() if raw_ws and str(raw_ws).strip() else None
+            raw_ws_name = m.get("workspace")
+            ws_name_val = str(raw_ws_name).strip() if raw_ws_name and str(raw_ws_name).strip() else None
+            entity_names = m.get("entity_names")
+            if not isinstance(entity_names, list):
+                entity_names = []
             formatted.append({
                 "id": m["id"],
                 "name": m.get("name", ""),
@@ -844,13 +856,14 @@ class Neo4jAdapter:
                 "category": m.get("category") or "",
                 "memory_type": m.get("memory_type", ""),
                 "node_type": node_type,
-                "workspace_id": m.get("workspace_id") or "",
-                "workspace": m.get("workspace") or "",
+                "workspace_id": ws_val,
+                "workspace": ws_name_val,
                 "thread_id": m.get("thread_id") or "",
                 "account_id": m.get("account_id", ""),
                 "original_uuid": m.get("original_uuid", ""),
                 "created_at": m.get("created_at", datetime.now().isoformat()),
                 "embedding": m.get("embedding"),
+                "entities": entity_names,
             })
 
         query = """
@@ -870,7 +883,8 @@ class Neo4jAdapter:
             m.original_uuid = mem.original_uuid,
             m.created_at  = mem.created_at,
             m.updated_at  = toString(datetime()),
-            m.embedding   = mem.embedding
+            m.embedding   = mem.embedding,
+            m.entities    = mem.entities
 
         REMOVE m:USER_MEMORY
         REMOVE m:USER_MEMORY_PROACTIVE_LLM
@@ -915,6 +929,7 @@ class Neo4jAdapter:
         UNWIND $pairs AS pair
         MATCH (m:MEMORY {{id: pair.memory_id, account_id: $account_id}})
         MATCH (e {{id: pair.entity_id, account_id: $account_id}})
+        WHERE COALESCE(e.workspace_id, '') = COALESCE(m.workspace_id, '')
         MERGE (m)-[r:{relationship_type}]->(e)
         SET r.created_at = toString(datetime()),
             r.extraction_method = 'memory_entity_linking',
@@ -931,24 +946,56 @@ class Neo4jAdapter:
             logger.warning(f"⚠️ Error enlazando memoria {memory_id} con entidades: {e}")
             return 0
 
-    async def get_existing_entity_ids_for_account(self, account_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+    async def get_existing_entity_ids_for_account(
+        self,
+        account_id: str,
+        limit: int = 500,
+        workspace_id: Optional[str] = None,
+        restrict_workspace: bool = False,
+        require_embedding: bool = True,
+    ) -> List[Dict[str, Any]]:
         """
-        Devuelve id + embedding de entidades existentes del usuario para enlazar con memorias.
-        Excluye nodos que ya sean memorias (label MEMORY o id con prefijo 'memory_').
+        Devuelve metadatos (+ embedding opcional) de entidades existentes del usuario
+        para enlazar con memorias.
+        Excluye nodos que ya sean memorias (label MEMORY o id con prefijo 'memory_'),
+        nodos DOCUMENT/SourceNode y Chunks.
+
+        Si ``restrict_workspace=True``, sólo devuelve entidades del mismo
+        workspace. ``workspace_id=None`` o ``""`` selecciona entidades sin workspace.
+        Si ``require_embedding=False``, incluye entidades aunque no tengan ``e.embedding``
+        almacenado en Neo4j (caso habitual en entidades de documentos y conceptos).
         """
-        query = """
-        MATCH (e {account_id: $account_id})
+        embedding_clause = "AND e.embedding IS NOT NULL" if require_embedding else ""
+        workspace_clause = ""
+        params: Dict[str, Any] = {"account_id": account_id, "limit": limit}
+
+        if restrict_workspace:
+            if workspace_id:
+                workspace_clause = "AND e.workspace_id = $workspace_id"
+                params["workspace_id"] = str(workspace_id)
+            else:
+                workspace_clause = "AND (e.workspace_id IS NULL OR e.workspace_id = '')"
+
+        query = f"""
+        MATCH (e {{account_id: $account_id}})
         WHERE NOT e:MEMORY
+          AND NOT e:DOCUMENT
+          AND NOT e:SourceNode
+          AND NOT 'Chunk' IN labels(e)
           AND NOT e.id STARTS WITH 'memory_'
-          AND e.embedding IS NOT NULL
           AND e.id IS NOT NULL
-        RETURN e.id AS id, e.embedding AS embedding, e.name AS name
+          {embedding_clause}
+          {workspace_clause}
+        RETURN e.id AS id,
+               e.embedding AS embedding,
+               COALESCE(e.name, e.central_concept, e.concept, e.code_name, e.category_name, '') AS name,
+               COALESCE(e.type, head(labels(e)), 'Entity') AS type,
+               COALESCE(e.description, e.summary, e.full_text, '') AS description
         LIMIT $limit
         """
+
         try:
-            result = await self.graph_db.execute_query(
-                query, {"account_id": account_id, "limit": limit}
-            )
+            result = await self.graph_db.execute_query(query, params)
             return result or []
         except Exception as e:
             logger.warning(f"⚠️ Error obteniendo entidades existentes: {e}")

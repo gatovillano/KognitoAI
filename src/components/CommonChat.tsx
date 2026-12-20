@@ -10,13 +10,18 @@ import { useUserSettings } from '@/contexts/UserSettingsContext';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { ArrowLeft, FolderKanban, Bot, BrainCircuit, Search, X, Folder, File as FileIcon, Share2, Zap, ArrowUpRight } from 'lucide-react';
+import { ArrowLeft, ArrowDown, FolderKanban, Bot, BrainCircuit, Search, X, Folder, File as FileIcon, Share2, Zap, ArrowUpRight } from 'lucide-react';
 import { ChatMessage } from '@/components/ChatMessage';
 import ChatInputBar from '@/components/ChatInputBar';
+import { getSelectedAgentEngine } from '@/components/AgentEngineSelector';
 import { stripMarkdown } from '@/lib/chatUtils';
 import { BackgroundTaskIndicator } from '@/components/BackgroundTaskIndicator';
-import { useWebSocketContext } from '@/contexts/WebSocketContext';
-import { WebSocketMessage } from '@/hooks/useWebSocket'; // Importar WebSocketMessage
+import {
+  useChatThreads,
+  createDefaultThreadSession,
+  Source,
+  ChatMessageType,
+} from '@/contexts/ChatThreadsContext';
 import DeepResearchVisualizer from '@/components/DeepResearchVisualizer';
 import { AnalysisDetailDialog } from '@/app/(dashboard)/analysis/analysis-detail-dialog';
 import { Analysis } from '@/lib/models';
@@ -25,79 +30,6 @@ import { SelectedContextItem } from '@/types/context';
 
 const INITIAL_RENDERED_MESSAGES = 40;
 const RENDER_BATCH_SIZE = 30;
-
-// ... (interfaces remain the same) ...
-interface ToolStatusMessage {
-  thread_id: string;
-  tool_name: string;
-  status: 'start' | 'end' | 'error';
-  timestamp: string;
-  error?: string;
-  task_id?: string;
-  message?: string;
-  result?: string;
-  sources?: Source[];
-}
-
-interface Source {
-  id: number | string;
-  title: string;
-  url: string;
-  snippet: string;
-  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github';
-  metadata?: Record<string, any>;
-}
-
-interface MessageContentPart {
-  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result';
-  content: string;
-  id?: string;
-  status?: 'start' | 'end' | 'error';
-  tool_name?: string;
-}
-
-const hasPendingToolCall = (parts: MessageContentPart[], toolName?: string, content?: string): boolean => {
-  if (!toolName) return false;
-
-  return parts.some((part) =>
-    part.type === 'tool_call' &&
-    part.status === 'start' &&
-    part.tool_name === toolName &&
-    (content === undefined || part.content === content)
-  );
-};
-
-const findLatestToolCallIndex = (parts: MessageContentPart[], toolName?: string): number => {
-  for (let index = parts.length - 1; index >= 0; index--) {
-    const part = parts[index];
-    if (
-      part.type === 'tool_call' &&
-      part.status === 'start' &&
-      (!toolName || part.tool_name === toolName)
-    ) {
-      return index;
-    }
-  }
-
-  return parts.map((part) => part.type).lastIndexOf('tool_call');
-};
-
-interface ChatMessageType {
-  text: string;
-  sender: 'user' | 'ai';
-  created_at: string;
-  model_name?: string;
-  images_base64?: string[];
-  document_url?: string;
-  ragContext?: SelectedContextItem[];
-  sources?: Source[];
-  chunks?: string[];
-  reasoning?: string;
-  reasoning_chunks?: string[];
-  content_parts?: MessageContentPart[];
-  tool_code?: string;
-  taskId?: string;
-}
 
 interface IndexedResponse {
   message: ChatMessageType;
@@ -325,43 +257,133 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const { user } = useAuth();
   const { settings } = useUserSettings();
   const router = useRouter();
-  const [messages, setMessages] = useState<ChatMessageType[]>([]);
-  const [newMessage, setNewMessage] = useState('');
-  const [isResponding, setIsResponding] = useState(false);
-  const [isThinking, setIsThinking] = useState(false);
+  const {
+    sessions,
+    setActiveThreadId,
+    clearActiveThreadId,
+    getThreadSession,
+    updateThreadSession,
+    setThreadMessages,
+    hydrateThreadFromDb,
+  } = useChatThreads();
+
+  // Estado local solo para la vista de "nuevo chat" (sin threadId aún)
+  const [localNewMessage, setLocalNewMessage] = useState('');
+  const [localSelectedContext, setLocalSelectedContext] = useState<SelectedContextItem[]>([]);
+  const [localIsResponding, setLocalIsResponding] = useState(false);
+
+  // Estado persistente del hilo desde ChatThreadsContext (se mantiene vivo en segundo plano)
+  const session = useMemo(
+    () => (threadId ? sessions[threadId] || createDefaultThreadSession(threadId) : null),
+    [threadId, sessions]
+  );
+
+  const messages = session ? session.messages : [];
+  const newMessage = session ? session.draftMessage : localNewMessage;
+  const isResponding = session ? session.isResponding : localIsResponding;
+  const isThinking = session ? session.isThinking : false;
+  const isKnowledgeAnalysisActive = session ? session.isKnowledgeAnalysisActive : false;
+  const isWebSearchActive = session ? session.isWebSearchActive : false;
+  const isComprehensiveAnalysisActive = session ? session.isComprehensiveAnalysisActive : false;
+  const isDeepResearchActive = session ? session.isDeepResearchActive : false;
+  const backgroundTasks = session ? session.backgroundTasks : [];
+  const hasMoreMessages = session ? session.hasMoreMessages : false;
+  const selectedContext = session ? session.selectedContext : localSelectedContext;
+  const toolName = session ? session.toolName : undefined;
+  const reactState = session ? session.reactState : undefined;
+  const currentTaskId = session ? session.currentTaskId : null;
+  const researchProgress = session ? session.researchProgress : 0;
+  const researchStatus = session ? session.researchStatus : 'Iniciando investigación...';
+  const threadTitle = session ? session.threadTitle : '';
+  const researchCompletedEvent = session ? session.researchCompletedEvent : false;
+  const ptyScrollNonce = session ? session.ptyScrollNonce : 0;
+
+  // Setters compatibles con el store global por hilo
+  const setMessages = useCallback(
+    (updater: ChatMessageType[] | ((prev: ChatMessageType[]) => ChatMessageType[])) => {
+      if (!threadId) return;
+      setThreadMessages(threadId, updater);
+    },
+    [threadId, setThreadMessages]
+  );
+
+  const setNewMessage = useCallback(
+    (updater: string | ((prev: string) => string)) => {
+      if (!threadId) {
+        setLocalNewMessage(updater);
+        return;
+      }
+      updateThreadSession(threadId, (prev) => ({
+        ...prev,
+        draftMessage: typeof updater === 'function' ? updater(prev.draftMessage) : updater,
+      }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  const setSelectedContext = useCallback(
+    (updater: SelectedContextItem[] | ((prev: SelectedContextItem[]) => SelectedContextItem[])) => {
+      if (!threadId) {
+        setLocalSelectedContext(updater);
+        return;
+      }
+      updateThreadSession(threadId, (prev) => ({
+        ...prev,
+        selectedContext: typeof updater === 'function' ? updater(prev.selectedContext) : updater,
+      }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  const setResearchCompletedEvent = useCallback(
+    (val: boolean) => {
+      if (!threadId) return;
+      updateThreadSession(threadId, (prev) => ({ ...prev, researchCompletedEvent: val }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  const setIsDeepResearchActive = useCallback(
+    (val: boolean) => {
+      if (!threadId) return;
+      updateThreadSession(threadId, (prev) => ({ ...prev, isDeepResearchActive: val }));
+    },
+    [threadId, updateThreadSession]
+  );
+
+  // Estado puramente de UI local de la instancia montada
   const [isRecording, setIsRecording] = useState(false);
-  const [isKnowledgeAnalysisActive, setIsKnowledgeAnalysisActive] = useState(false);
-  const [isWebSearchActive, setIsWebSearchActive] = useState(false);
-  const [isComprehensiveAnalysisActive, setIsComprehensiveAnalysisActive] = useState(false);
-  const [isDeepResearchActive, setIsDeepResearchActive] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isUploadingImages, setIsUploadingImages] = useState(false);
   const [uploadedImages, setUploadedImages] = useState<{ preview: string; base64: string }[]>([]);
-  const [backgroundTasks, setBackgroundTasks] = useState<{ taskId: string; type: string }[]>([]);
   const [isProcessingAudio, setIsProcessingAudio] = useState(false);
-  const [isVectorizingFile, setIsVectorizingFile] = useState(false); // Added isVectorizingFile
-  const [isLoading, setIsLoading] = useState(true);
-  const [hasMoreMessages, setHasMoreMessages] = useState(true);
+  const [isVectorizingFile, setIsVectorizingFile] = useState(false);
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    if (!threadId) return false;
+    const existing = getThreadSession(threadId);
+    return !existing?.hasLoadedFromDb && (existing?.messages.length ?? 0) === 0;
+  });
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [selectedContext, setSelectedContext] = useState<SelectedContextItem[]>([]);
-  const [toolName, setToolName] = useState<string | undefined>(undefined);
-  const [reactState, setReactState] = useState<string | undefined>(undefined);
-  const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null); // Para almacenar el stream del micrófono
   const currentAudioRef = useRef<HTMLAudioElement | null>(null); // Para almacenar la instancia del objeto Audio
   const [playingMessageIndex, setPlayingMessageIndex] = useState<number | null>(null);
   const [isAudioLoading, setIsAudioLoading] = useState(false);
   const [isAudioPaused, setIsAudioPaused] = useState(false);
-  const [researchProgress, setResearchProgress] = useState(0);
-  const [researchStatus, setResearchStatus] = useState('Iniciando investigación...');
   const [selectedAnalysis, setSelectedAnalysis] = useState<Analysis | null>(null);
   const [showScrollBottomButton, setShowScrollBottomButton] = useState(false);
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
-  const [threadTitle, setThreadTitle] = useState<string>('');
   const [renderedMessageCount, setRenderedMessageCount] = useState(INITIAL_RENDERED_MESSAGES);
   const [activeRetryResponseMap, setActiveRetryResponseMap] = useState<Record<string, number>>({});
-  const [researchCompletedEvent, setResearchCompletedEvent] = useState(false);
+
+  // Registrar el hilo activo para controlar notificaciones de fondo y limpiar indicador de no leído
+  useEffect(() => {
+    if (!threadId) return;
+    setActiveThreadId(threadId);
+    return () => {
+      clearActiveThreadId(threadId);
+    };
+  }, [threadId, setActiveThreadId, clearActiveThreadId]);
 
   const serializeSelectedContext = useCallback(
     (items: SelectedContextItem[]) => items.map((item) => ({
@@ -381,12 +403,13 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const newMessageRef = useRef(newMessage);
   useEffect(() => { newMessageRef.current = newMessage; }, [newMessage]);
 
+  const isRespondingRef = useRef(isResponding);
+  useEffect(() => { isRespondingRef.current = isResponding; }, [isResponding]);
+
   // Other refs
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const currentTaskIdRef = useRef<string | null>(null);
-  useEffect(() => { currentTaskIdRef.current = currentTaskId; }, [currentTaskId]);
 
   const handleScroll = useCallback(() => {
     const container = scrollAreaRef.current;
@@ -398,14 +421,6 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
 
     setShowScrollBottomButton(!isAtBottom);
   }, []);
-
-  useEffect(() => {
-    const container = scrollAreaRef.current;
-    if (!container) return;
-
-    container.addEventListener('scroll', handleScroll);
-    return () => container.removeEventListener('scroll', handleScroll);
-  }, [handleScroll]);
 
   const scrollToBottom = useCallback((behavior: 'smooth' | 'auto' = 'auto') => {
     const container = scrollAreaRef.current;
@@ -424,386 +439,36 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
     }
   }, []);
 
-  const { registerMessageHandler } = useWebSocketContext();
+  const handleScrollToBottom = useCallback(() => {
+    scrollToBottom('smooth');
+    setShowScrollBottomButton(false);
+  }, [scrollToBottom]);
 
   useEffect(() => {
-    const handleMessage = (message: WebSocketMessage) => {
-      if (!message) return;
+    const container = scrollAreaRef.current;
+    if (!container) return;
 
-      const { type, taskId, ...data } = message;
+    handleScroll();
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleScroll);
 
-      // Filtrar mensajes por thread_id para evitar que aparezcan en ventanas equivocadas
-      const messageThreadId = data.thread_id || (data as any).thread_id;
-      if (messageThreadId && threadIdRef.current && messageThreadId !== threadIdRef.current) {
-        return;
-      }
-
-      // Filtrar por taskId para ignorar mensajes de tareas canceladas o anteriores
-      if (taskId && currentTaskIdRef.current && taskId !== currentTaskIdRef.current) {
-        return;
-      }
-
-      // Mover los side-effects fuera del updater de setMessages
-      switch (type) {
-        case 'stream_start':
-          setIsResponding(true);
-          setIsThinking(true);
-          break;
-        case 'reasoning_chunk':
-        case 'stream_chunk':
-          setIsThinking(false);
-          break;
-        case 'stream_end':
-          setIsResponding(false);
-          setIsThinking(false);
-          setToolName(undefined);
-          setReactState(undefined);
-          
-          if (taskId && taskId === currentTaskIdRef.current) {
-            setCurrentTaskId(null);
-          }
-          break;
-        case 'tool_start': {
-          const toolStartMessage = data as ToolStatusMessage;
-          if (toolStartMessage.tool_name === 'deep_research') {
-            setIsDeepResearchActive(true);
-            if (threadIdRef.current) {
-              localStorage.setItem('deep_research_active_' + threadIdRef.current, 'true');
-            }
-          }
-          setToolName(toolStartMessage.tool_name);
-          setReactState('ejecutando');
-          setIsThinking(true);
-
-          if (toolStartMessage.task_id) {
-            // Need to pass a messageIndex condition? No, just rely on task id.
-            // In the original, it was `if (toolStartMessage.task_id && messageIndex === -1)` but `messageIndex` is only evaluated later.
-            // It's fine to just add it here for now. Actually, if it's already running, it won't add it twice because of `.some` check.
-            setBackgroundTasks((prev) => {
-              const currentTaskId = toolStartMessage.task_id as string;
-              return prev.some((task) => task.taskId === currentTaskId) ? prev : [...prev, { taskId: currentTaskId, type: toolStartMessage.tool_name }];
-            });
-            toast.info(`Iniciando ${toolStartMessage.tool_name || 'una herramienta'}...`, {
-              description: toolStartMessage.message || "La tarea ha comenzado en segundo plano.",
-              duration: 3000,
-            });
-          }
-          break;
-        }
-        case 'tool_end':
-        case 'tool_error': {
-          const toolEndMessage = data as ToolStatusMessage;
-          const isBackgroundCompletion = (data as any).background_completion === true;
-
-          // Si es deep_research pero NO es la finalización del hilo de fondo (es decir, es el retorno síncrono inicial), lo ignoramos.
-          if (toolEndMessage.tool_name === 'deep_research' && !isBackgroundCompletion) {
-            setToolName(undefined);
-            setReactState(undefined);
-            setIsThinking(false);
-            break;
-          }
-
-          if (toolEndMessage.tool_name === 'deep_research') {
-            setIsDeepResearchActive(false);
-            if (threadIdRef.current) {
-              localStorage.removeItem('deep_research_active_' + threadIdRef.current);
-            }
-          }
-          setToolName(undefined);
-          setReactState(undefined);
-          setIsThinking(false);
-          
-          if (toolEndMessage.task_id) {
-            setBackgroundTasks((prev) => prev.filter((t) => t.taskId !== toolEndMessage.task_id));
-          }
-          
-          if (toolEndMessage.tool_name !== 'deep_research') {
-            toast[type === 'tool_end' ? 'success' : 'error'](`Herramienta ${toolEndMessage.tool_name || 'una herramienta'} ${type === 'tool_end' ? 'completada' : 'falló'}.`);
-          } else {
-            if (type === 'tool_end') {
-              toast.success("Investigación profunda completada de forma exitosa.", { duration: 5000 });
-              setResearchCompletedEvent(true);
-            } else {
-              toast.error("La investigación profunda falló o fue cancelada.");
-            }
-          }
-          break;
-        }
-        case 'progress':
-          if (data.progress !== undefined) {
-            setResearchProgress(data.progress);
-          }
-          if (data.message) {
-            setResearchStatus(data.message);
-          }
-          break;
-        case 'error': {
-          setIsResponding(false);
-          setIsThinking(false);
-          setToolName(undefined);
-          setReactState(undefined);
-          
-          if (taskId && taskId === currentTaskIdRef.current) {
-            setCurrentTaskId(null);
-          }
-          const errMsg = (data as any).message || (data as any).detail || (data as any).error || "Error al procesar la solicitud.";
-          toast.error(`Error: ${errMsg}`, { duration: 6000 });
-          break;
-        }
-      }
-
-      setMessages(prevMessages => {
-        let updatedMessages = [...prevMessages];
-
-        // Note: findIndex is now inside the updater function to ensure it has the latest state
-        let messageIndex = -1;
-        if (taskId) {
-          messageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-        }
-
-        switch (type) {
-          case 'stream_start':
-            if (taskId && messageIndex === -1) {
-              updatedMessages.push({
-                text: '',
-                sender: 'ai',
-                created_at: new Date().toISOString(),
-                model_name: settings?.llm_model,
-                sources: [],
-                chunks: [],
-                reasoning_chunks: [],
-                content_parts: [],
-                taskId: taskId,
-              });
-            }
-            break;
-
-          case 'reasoning_chunk': {
-            let chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-
-              if (chunkMessageIndex === -1 && taskId) {
-                updatedMessages.push({
-                  text: '',
-                  sender: 'ai',
-                  created_at: new Date().toISOString(),
-                  model_name: settings?.llm_model,
-                  sources: [],
-                  chunks: [],
-                  reasoning_chunks: [],
-                  content_parts: [],
-                  taskId: taskId,
-              });
-              chunkMessageIndex = updatedMessages.length - 1;
-            }
-
-            if (taskId && (data.chunk !== undefined || (data as any).full_reasoning !== undefined) && chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newReasoning = existingMessage.reasoning || "";
-              const chunk = data.chunk !== undefined ? data.chunk : "";
-
-              if ((data as any).full_reasoning !== undefined) {
-                newReasoning = (data as any).full_reasoning;
-              } else {
-                newReasoning += chunk;
-              }
-
-              // Update content_parts
-              let newParts = [...(existingMessage.content_parts || [])];
-              if (newParts.length > 0 && newParts[newParts.length - 1].type === 'reasoning') {
-                newParts[newParts.length - 1].content = newReasoning;
-              } else {
-                newParts.push({ type: 'reasoning', content: newReasoning });
-              }
-
-              updatedMessages[chunkMessageIndex] = {
-                ...existingMessage,
-                reasoning: newReasoning,
-                content_parts: newParts,
-              };
-            }
-            break;
-          }
-
-          case 'stream_chunk': {
-            let chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-
-              if (chunkMessageIndex === -1 && taskId) {
-                updatedMessages.push({
-                  text: '',
-                  sender: 'ai',
-                  created_at: new Date().toISOString(),
-                  model_name: settings?.llm_model,
-                  sources: [],
-                  chunks: [],
-                  content_parts: [],
-                  taskId: taskId,
-                });
-              chunkMessageIndex = updatedMessages.length - 1;
-            }
-
-            if (taskId && (data.chunk !== undefined || data.content !== undefined || (data as any).full_text !== undefined) && chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newText = existingMessage.text;
-              const textChunk = data.chunk !== undefined ? data.chunk : (data.content !== undefined ? data.content : "");
-
-              if ((data as any).full_text !== undefined) {
-                newText = (data as any).full_text;
-              } else {
-                newText += textChunk;
-              }
-
-              // Update content_parts
-              let newParts = [...(existingMessage.content_parts || [])];
-              if (newParts.length > 0 && newParts[newParts.length - 1].type === 'text') {
-                newParts[newParts.length - 1].content = newText;
-              } else {
-                newParts.push({ type: 'text', content: newText });
-              }
-
-              updatedMessages[chunkMessageIndex] = {
-                ...existingMessage,
-                text: newText,
-                chunks: existingMessage.chunks || [],
-                content_parts: newParts,
-              };
-            }
-            break;
-          }
-
-          case 'stream_end':
-            if (taskId && messageIndex !== -1) {
-              const finalMessage = updatedMessages[messageIndex];
-              updatedMessages[messageIndex] = {
-                ...finalMessage,
-                text: (data as any).text || finalMessage.text,
-                model_name: (data as any).model_name || finalMessage.model_name,
-                chunks: undefined,
-                taskId: undefined,
-                sources: (data as any).sources || finalMessage.sources || [],
-                reasoning: (data as any).reasoning || finalMessage.reasoning,
-              };
-            }
-            break;
-
-          case 'tool_start': {
-            const toolStartMessage = data as ToolStatusMessage;
-            const toolContent = toolStartMessage.message || `Usando ${toolStartMessage.tool_name}...`;
-
-            let chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-            if (chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newParts = [...(existingMessage.content_parts || [])];
-              if (!hasPendingToolCall(newParts, toolStartMessage.tool_name, toolContent)) {
-                newParts.push({
-                  type: 'tool_call',
-                  content: toolContent,
-                  tool_name: toolStartMessage.tool_name,
-                  status: 'start',
-                  pty_session: (toolStartMessage as any).pty_session
-                } as any);
-                updatedMessages[chunkMessageIndex] = { ...existingMessage, content_parts: newParts };
-              } else {
-                const lastPartIndex = findLatestToolCallIndex(newParts, toolStartMessage.tool_name);
-                if (lastPartIndex !== -1 && (toolStartMessage as any).pty_session) {
-                  newParts[lastPartIndex] = {
-                    ...newParts[lastPartIndex],
-                    pty_session: (toolStartMessage as any).pty_session,
-                  } as any;
-                  updatedMessages[chunkMessageIndex] = { ...existingMessage, content_parts: newParts };
-                }
-              }
-
-              // Adjuntar metadata de pty_session si la herramienta la provee (p. ej. terminal_executor)
-              if ((toolStartMessage as any).pty_session) {
-                updatedMessages[chunkMessageIndex] = {
-                  ...updatedMessages[chunkMessageIndex],
-                  pty_session: (toolStartMessage as any).pty_session,
-                } as any;
-              }
-            }
-
-            if (toolStartMessage.tool_name === 'deep_research') {
-              return prevMessages;
-            }
-            break;
-          }
-
-          case 'tool_end':
-          case 'tool_error': {
-            const toolEndMessage = data as ToolStatusMessage;
-            
-            let chunkMessageIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-            if (chunkMessageIndex !== -1) {
-              const existingMessage = updatedMessages[chunkMessageIndex];
-              let newParts = [...(existingMessage.content_parts || [])];
-              
-              const lastPartIndex = findLatestToolCallIndex(newParts, toolEndMessage.tool_name);
-              if (lastPartIndex !== -1) {
-                 newParts[lastPartIndex] = {
-                   ...newParts[lastPartIndex],
-                   status: type === 'tool_error' ? 'error' : 'end',
-                   content: toolEndMessage.result || toolEndMessage.error || newParts[lastPartIndex].content
-                 };
-              }
-
-              updatedMessages[chunkMessageIndex] = {
-                ...existingMessage,
-                content_parts: newParts,
-                sources: [...(existingMessage.sources || []), ...(toolEndMessage.sources || [])]
-              };
-            }
-            break;
-          }
-
-          case 'tool_code':
-            if (taskId && data.tool_code && messageIndex !== -1) {
-              const existingMessage = updatedMessages[messageIndex];
-              updatedMessages[messageIndex] = {
-                ...existingMessage,
-                tool_code: data.tool_code,
-              };
-            }
-            break;
-
-          case 'error': {
-            const errMsg = (data as any).message || (data as any).detail || (data as any).error || "Error al procesar la solicitud.";
-            let errorMsgIndex = updatedMessages.findIndex(msg => msg.taskId === taskId);
-            if (errorMsgIndex === -1 && taskId) {
-              errorMsgIndex = updatedMessages.length - 1;
-            }
-            if (errorMsgIndex !== -1) {
-              const existingMessage = updatedMessages[errorMsgIndex];
-              let newParts = [...(existingMessage.content_parts || [])];
-              newParts.push({ type: 'text', content: `\n\n> ⚠️ **Error en el procesamiento:** ${errMsg}` });
-              updatedMessages[errorMsgIndex] = {
-                ...existingMessage,
-                text: existingMessage.text ? `${existingMessage.text}\n\n⚠️ **Error:** ${errMsg}` : `⚠️ **Error:** ${errMsg}`,
-                chunks: undefined,
-                taskId: undefined,
-                content_parts: newParts,
-              };
-            } else {
-              updatedMessages.push({
-                text: `⚠️ **Error:** ${errMsg}`,
-                sender: 'ai',
-                created_at: new Date().toISOString(),
-                model_name: settings?.llm_model,
-                sources: [],
-                chunks: undefined,
-                content_parts: [{ type: 'text', content: `⚠️ **Error:** ${errMsg}` }],
-              });
-            }
-            break;
-          }
-        }
-        return updatedMessages;
-      });
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleScroll);
     };
+  }, [handleScroll]);
 
-    const unregister = registerMessageHandler(handleMessage);
-    return unregister; // Cleanup on component unmount
+  useEffect(() => {
+    handleScroll();
+  }, [messages.length, renderedMessageCount, handleScroll]);
 
-  }, [registerMessageHandler, settings?.llm_model]);
+  // Terminal en tiempo real: anclar la vista al fondo cuando se despliega una sesión PTY
+  useEffect(() => {
+    if (ptyScrollNonce > 0) {
+      const timer = setTimeout(() => scrollToBottom('auto'), 50);
+      return () => clearTimeout(timer);
+    }
+  }, [ptyScrollNonce, scrollToBottom]);
 
   const handleSendMessage = useCallback(
     async (e?: React.FormEvent, messageTextFromInput?: string) => {
@@ -816,87 +481,146 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         return;
       }
 
+      if (isRespondingRef.current) {
+        return;
+      }
+
+      const imagesToSend = uploadedImages;
+
       if (!threadId) {
-        setIsResponding(true);
+        isRespondingRef.current = true;
+        setLocalIsResponding(true);
         let newThreadId = '';
         try {
           const threadResponse = await apiClient.post('/api/threads', { workspace_id: workspaceId });
           newThreadId = threadResponse.data.id;
 
+          const isDeepResearchCmd =
+            messageToProcess.startsWith('/research ') || messageToProcess.startsWith('/investigar ');
+          const isComprehensiveCmd =
+            messageToProcess.startsWith('/analyze ') || messageToProcess.startsWith('/analizar ');
+          const isWebSearchCmd =
+            messageToProcess.startsWith('/web ') || messageToProcess.startsWith('/buscar ');
+
+          const userMessage: ChatMessageType = {
+            text: messageToProcess,
+            sender: 'user',
+            created_at: new Date().toISOString(),
+            ragContext: selectedContext.length > 0 ? selectedContext : undefined,
+            images_base64: imagesToSend.map(img => img.base64),
+          };
+
+          // Pre-sembrar la sesión en el contexto global antes de navegar para no perder
+          // ningún evento de streaming mientras Next.js cambia de ruta.
+          updateThreadSession(newThreadId, (prev) => ({
+            ...prev,
+            messages: [userMessage],
+            hasLoadedFromDb: true,
+            hasMoreMessages: false,
+            workspaceId: workspaceId || null,
+            isResponding: true,
+            isThinking: imagesToSend.length === 0,
+            isKnowledgeAnalysisActive: selectedContext.length > 0,
+            isDeepResearchActive: isDeepResearchCmd,
+            researchProgress: isDeepResearchCmd ? 5 : prev.researchProgress,
+            researchStatus: isDeepResearchCmd ? 'Iniciando investigación profunda...' : prev.researchStatus,
+            isComprehensiveAnalysisActive: isComprehensiveCmd,
+            isWebSearchActive: isWebSearchCmd,
+            selectedContext: selectedContext,
+            draftMessage: '',
+          }));
+
+          if (isDeepResearchCmd) {
+            try {
+              localStorage.setItem('deep_research_active_' + newThreadId, 'true');
+            } catch {
+              // ignore
+            }
+          }
+
+          const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
           const formData = new FormData();
           formData.append('thread_id', newThreadId);
           formData.append('account_id', user.id);
           formData.append('user_message', messageToProcess || '');
+          if (activeEngine && activeEngine !== 'native') {
+            formData.append('engine', activeEngine);
+            if (activeEngineModel) {
+              formData.append('engine_model', activeEngineModel);
+            }
+          }
           if (selectedContext.length > 0) {
             formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
           }
-          if (uploadedImages.length > 0) {
-            uploadedImages.forEach(image => {
+          if (imagesToSend.length > 0) {
+            imagesToSend.forEach(image => {
               formData.append('images_base64', image.base64);
             });
           }
-          await apiClient.post('/api/chat-form', formData); // CORRECTED ENDPOINT
+          const response = await apiClient.post('/api/chat-form', formData); // CORRECTED ENDPOINT
+          const responseTaskId = response.data?.taskId;
+          if (responseTaskId) {
+            updateThreadSession(newThreadId, (prev) => ({
+              ...prev,
+              currentTaskId: responseTaskId,
+            }));
+          }
+
+          setLocalNewMessage('');
+          setLocalSelectedContext([]);
+          if (imagesToSend.length > 0) {
+            imagesToSend.forEach(img => URL.revokeObjectURL(img.preview));
+            setUploadedImages([]);
+          }
 
           const newSearchParams = new URLSearchParams();
           if (selectedContext.length > 0) {
             newSearchParams.set('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
           }
 
+          const queryString = newSearchParams.toString();
+          const suffix = queryString ? `?${queryString}` : '';
           if (workspaceId) {
-            router.replace(`/workspaces/${workspaceId}/chat/${newThreadId}?${newSearchParams.toString()}`);
+            router.replace(`/workspaces/${workspaceId}/chat/${newThreadId}${suffix}`);
           } else {
-            router.replace(`/chat/${newThreadId}?${newSearchParams.toString()}`);
+            router.replace(`/chat/${newThreadId}${suffix}`);
           }
+          isRespondingRef.current = false;
+          setLocalIsResponding(false);
+          return;
         } catch (error) {
           console.error('Error creando nuevo hilo de chat o enviando mensaje inicial:', error);
-          console.error('Error creating chat thread:', error);
+          if (newThreadId) {
+            updateThreadSession(newThreadId, (prev) => ({
+              ...prev,
+              isResponding: false,
+              isThinking: false,
+            }));
+          }
+          isRespondingRef.current = false;
+          setLocalIsResponding(false);
           toast.error('Error al crear la conversación');
           return;
         }
       }
 
-      if (isResponding) {
-        return;
-      }
-
-      if (!threadId) {
-        console.error("No threadId available to send message");
-        toast.error("Error: No hay una conversación activa.");
-        return;
-      }
+      const targetThreadId = threadId;
+      const isDeepResearchCmd =
+        messageToProcess.startsWith('/research ') || messageToProcess.startsWith('/investigar ');
+      const isComprehensiveCmd =
+        messageToProcess.startsWith('/analyze ') || messageToProcess.startsWith('/analizar ');
+      const isWebSearchCmd =
+        messageToProcess.startsWith('/web ') || messageToProcess.startsWith('/buscar ');
 
       // Reiniciar estado de investigación cuando el usuario envía un nuevo mensaje explícito
-      setIsDeepResearchActive(false);
-      if (threadIdRef.current) {
-        localStorage.removeItem('deep_research_active_' + threadIdRef.current);
-      }
-
-      if (uploadedImages.length === 0) {
-        setIsResponding(true);
-        setIsThinking(true);
-      } else {
-        setIsResponding(true);
-      }
-
-      if (selectedContext.length > 0) {
-        setIsKnowledgeAnalysisActive(true);
-      }
-
-      if (messageToProcess.startsWith('/research ') || messageToProcess.startsWith('/investigar ')) {
-        setIsDeepResearchActive(true);
-        if (threadIdRef.current) {
-          localStorage.setItem('deep_research_active_' + threadIdRef.current, 'true');
+      try {
+        if (isDeepResearchCmd) {
+          localStorage.setItem('deep_research_active_' + targetThreadId, 'true');
+        } else {
+          localStorage.removeItem('deep_research_active_' + targetThreadId);
         }
-        setResearchProgress(5);
-        setResearchStatus('Iniciando investigación profunda...');
-      }
-
-      if (messageToProcess.startsWith('/analyze ') || messageToProcess.startsWith('/analizar ')) {
-        setIsComprehensiveAnalysisActive(true);
-      }
-
-      if (messageToProcess.startsWith('/web ') || messageToProcess.startsWith('/buscar ')) {
-        setIsWebSearchActive(true);
+      } catch {
+        // ignore
       }
 
       const userMessage: ChatMessageType = {
@@ -904,25 +628,48 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         sender: 'user',
         created_at: new Date().toISOString(),
         ragContext: selectedContext.length > 0 ? selectedContext : undefined,
-        images_base64: uploadedImages.map(img => img.base64),
+        images_base64: imagesToSend.map(img => img.base64),
       };
-      setMessages((prev) => [...prev, userMessage]);
-      setNewMessage('');
-      if (uploadedImages.length > 0) {
-        uploadedImages.forEach(img => URL.revokeObjectURL(img.preview));
+
+      isRespondingRef.current = true;
+      updateThreadSession(targetThreadId, (prev) => ({
+        ...prev,
+        messages: [...prev.messages, userMessage],
+        draftMessage: '',
+        isResponding: true,
+        isThinking: imagesToSend.length === 0,
+        isKnowledgeAnalysisActive: selectedContext.length > 0,
+        isDeepResearchActive: isDeepResearchCmd,
+        researchProgress: isDeepResearchCmd ? 5 : 0,
+        researchStatus: isDeepResearchCmd ? 'Iniciando investigación profunda...' : prev.researchStatus,
+        isComprehensiveAnalysisActive: isComprehensiveCmd,
+        isWebSearchActive: isWebSearchCmd,
+        hasUnreadCompletion: false,
+      }));
+
+      if (imagesToSend.length > 0) {
+        imagesToSend.forEach(img => URL.revokeObjectURL(img.preview));
         setUploadedImages([]);
       }
+      setTimeout(() => scrollToBottom('smooth'), 50);
 
       try {
+        const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
         const formData = new FormData();
-        formData.append('thread_id', threadId || '');
+        formData.append('thread_id', targetThreadId);
         formData.append('account_id', user.id);
         formData.append('user_message', messageToProcess || '');
+        if (activeEngine && activeEngine !== 'native') {
+          formData.append('engine', activeEngine);
+          if (activeEngineModel) {
+            formData.append('engine_model', activeEngineModel);
+          }
+        }
         if (selectedContext.length > 0) {
           formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
         }
-        if (uploadedImages.length > 0) {
-          uploadedImages.forEach(image => {
+        if (imagesToSend.length > 0) {
+          imagesToSend.forEach(image => {
             formData.append('images_base64', image.base64);
           });
         }
@@ -930,18 +677,29 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         const responseTaskId = response.data?.taskId; // Captura el taskId de la respuesta
 
         if (responseTaskId) {
-          setCurrentTaskId(responseTaskId);
-          currentTaskIdRef.current = responseTaskId;
-          // Opcional: inicializar un mensaje de streaming si el backend no envía stream_start inmediatamente
-          // Ya no es necesario inicializar aquí, se maneja en stream_start dentro del useEffect de latestMessage
+          updateThreadSession(targetThreadId, (prev) => ({
+            ...prev,
+            currentTaskId: responseTaskId,
+          }));
         }
 
       } catch (error: any) {
         console.error('Error sending message:', error);
-        setMessages((prev) => [...prev, { text: 'Lo siento, ocurrió un error.', sender: 'ai', created_at: new Date().toISOString() }]);
+        if (threadIdRef.current === targetThreadId) {
+          isRespondingRef.current = false;
+        }
+        updateThreadSession(targetThreadId, (prev) => ({
+          ...prev,
+          isResponding: false,
+          isThinking: false,
+          messages: [
+            ...prev.messages,
+            { text: 'Lo siento, ocurrió un error.', sender: 'ai', created_at: new Date().toISOString() },
+          ],
+        }));
       }
     },
-    [user, threadId, selectedContext, router, uploadedImages, serializeSelectedContext, workspaceId]
+    [user, threadId, selectedContext, router, uploadedImages, serializeSelectedContext, workspaceId, scrollToBottom, updateThreadSession]
   );
 
   const handleImageUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement> | { target: { files: FileList | File[] | null } }) => {
@@ -1111,24 +869,50 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   }, []);
 
   const handleRetry = useCallback(async (text: string) => {
-    try {
-      setIsResponding(true);
+    const targetThreadId = threadId;
+    if (!targetThreadId) return;
 
+    try {
+      updateThreadSession(targetThreadId, (prev) => ({
+        ...prev,
+        isResponding: true,
+        isThinking: true,
+        hasUnreadCompletion: false,
+      }));
+
+      const { engine: activeEngine, model: activeEngineModel } = getSelectedAgentEngine();
       const formData = new FormData();
-      formData.append('thread_id', threadId || '');
+      formData.append('thread_id', targetThreadId);
       formData.append('account_id', user?.id || '');
       formData.append('user_message', text || '');
+      if (activeEngine && activeEngine !== 'native') {
+        formData.append('engine', activeEngine);
+        if (activeEngineModel) {
+          formData.append('engine_model', activeEngineModel);
+        }
+      }
       if (selectedContext.length > 0) {
         formData.append('rag_context', JSON.stringify(serializeSelectedContext(selectedContext)));
       }
 
-      await apiClient.post('/api/chat-form', formData);
+      const response = await apiClient.post('/api/chat-form', formData);
+      const responseTaskId = response.data?.taskId;
+      if (responseTaskId) {
+        updateThreadSession(targetThreadId, (prev) => ({
+          ...prev,
+          currentTaskId: responseTaskId,
+        }));
+      }
     } catch (error: any) {
       console.error('Error retrying message:', error);
       toast.error('Error al reenviar el mensaje');
-      setIsResponding(false);
+      updateThreadSession(targetThreadId, (prev) => ({
+        ...prev,
+        isResponding: false,
+        isThinking: false,
+      }));
     }
-  }, [threadId, user?.id, selectedContext, serializeSelectedContext]);
+  }, [threadId, user?.id, selectedContext, serializeSelectedContext, updateThreadSession]);
 
   const handleDeleteMessage = useCallback(async (message: ChatMessageType) => {
     try {
@@ -1230,9 +1014,12 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
         responseType: 'blob', // Importante para recibir el audio como Blob
       });
 
-      // Determinar el MIME type según el proveedor
-      const isCoqui = ttsPayload.provider === 'coquitts' || ttsPayload.provider === 'coqui';
-      const audioBlob = new Blob([response.data], { type: isCoqui ? 'audio/wav' : 'audio/mpeg' });
+      // Determinar el MIME type según la respuesta del servidor (más fiable) o el proveedor.
+      const responseContentType = (response.headers?.['content-type'] as string | undefined)?.split(';')[0]?.trim();
+      const provider = String(ttsPayload.provider || settings?.tts_provider || '').toLowerCase();
+      const isWavProvider = provider === 'coquitts' || provider === 'coqui' || provider === 'kokoro';
+      const mimeType = responseContentType || (isWavProvider ? 'audio/wav' : 'audio/mpeg');
+      const audioBlob = new Blob([response.data], { type: mimeType });
       const audioUrl = URL.createObjectURL(audioBlob);
       const audio = new Audio(audioUrl);
 
@@ -1375,60 +1162,106 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const handlePaste = useCallback(() => { }, []);
 
   const handleStopResponding = useCallback(async () => {
-    if (!currentTaskId) return;
+    const targetThreadId = threadId;
+    const taskIdToCancel = currentTaskId;
     try {
-      await apiClient.post(`/api/tasks/${currentTaskId}/cancel`);
+      if (taskIdToCancel) {
+        await apiClient.post(`/api/tasks/${taskIdToCancel}/cancel`);
+      }
     } catch (error) {
       console.error('Error cancelling task:', error);
     } finally {
-      setIsResponding(false);
-      setCurrentTaskId(null);
-      currentTaskIdRef.current = null;
+      isRespondingRef.current = false;
+      if (targetThreadId) {
+        updateThreadSession(targetThreadId, (prev) => ({
+          ...prev,
+          isResponding: false,
+          isThinking: false,
+          toolName: undefined,
+          reactState: undefined,
+          currentTaskId: null,
+        }));
+      } else {
+        setLocalIsResponding(false);
+      }
     }
-  }, [currentTaskId]);
+  }, [currentTaskId, threadId, updateThreadSession]);
 
   // Callback para remover imagen por índice
   const handleRemoveImageByIndex = useCallback((index: number) => {
     handleRemoveImage(index);
   }, [handleRemoveImage]);
 
-  // Main effect for loading a thread's data
+  // Main effect for loading a thread's data (con preservación de hilos activos en segundo plano)
   useEffect(() => {
+    let isCancelled = false;
+
     const fetchChatData = async () => {
       if (threadId && user) {
-        setIsLoading(true);
-        setMessages([]);
+        const existing = getThreadSession(threadId);
+        const alreadyHasMessages = (existing?.messages.length ?? 0) > 0;
+
+        // Si el hilo ya está cargado en memoria y respondiendo en vivo, mostrarlo al instante
+        // sin limpiar ni sobreescribir el stream en curso.
+        if (existing?.hasLoadedFromDb && existing.isResponding) {
+          setIsLoading(false);
+          setRenderedMessageCount(
+            Math.min(INITIAL_RENDERED_MESSAGES, existing.messages.length || INITIAL_RENDERED_MESSAGES)
+          );
+          return;
+        }
+
+        // Si ya tenemos el historial cacheado, mostrarlo al instante y sincronizar silenciosamente.
+        if (existing?.hasLoadedFromDb || alreadyHasMessages) {
+          setIsLoading(false);
+          setRenderedMessageCount(
+            Math.min(INITIAL_RENDERED_MESSAGES, (existing?.messages.length ?? 0) || INITIAL_RENDERED_MESSAGES)
+          );
+        } else {
+          setIsLoading(true);
+        }
+
         try {
-          // Cargamos los últimos 100 mensajes por defecto.
-          // La API ahora maneja la lógica de paginación de forma más robusta.
-          const limit = 60;
+          // Obtenemos todos los mensajes del hilo. El renderizado progresivo del cliente se encarga de la visualización fluida.
           const [messagesRes, threadRes] = await Promise.all([
-            apiClient.get(`/api/threads/${threadId}/messages`, { params: { skip: 0, limit: limit } }),
+            apiClient.get(`/api/threads/${threadId}/messages`),
             apiClient.get(`/api/threads/${threadId}`).catch(() => null),
           ]);
 
+          if (isCancelled) return;
+
           const { messages: newMessages, total } = messagesRes.data;
 
-          setMessages(newMessages);
+          hydrateThreadFromDb(threadId, {
+            messages: newMessages,
+            total,
+            title: threadRes?.data?.title,
+            workspaceId: threadRes?.data?.workspace_id ?? workspaceId ?? null,
+          });
           setRenderedMessageCount(Math.min(INITIAL_RENDERED_MESSAGES, newMessages.length || INITIAL_RENDERED_MESSAGES));
-          if (threadRes?.data?.title) {
-            setThreadTitle(threadRes.data.title);
-          }
-          // Si el total es mayor que el límite, significa que hay más mensajes para cargar.
-          setHasMoreMessages(total > limit);
         } catch (error) {
+          if (isCancelled) return;
           console.error('Error fetching chat data:', error);
-          setMessages([{ text: 'No se pudo cargar esta conversación.', sender: 'ai', created_at: new Date().toISOString() }]);
+          if (!alreadyHasMessages) {
+            setThreadMessages(threadId, [
+              { text: 'No se pudo cargar esta conversación.', sender: 'ai', created_at: new Date().toISOString() },
+            ]);
+          }
         } finally {
-          setIsLoading(false);
+          if (!isCancelled) {
+            setIsLoading(false);
+          }
         }
       } else {
         setIsLoading(false);
-        setMessages([]);
       }
     };
     fetchChatData();
-  }, [threadId, user]);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [threadId, user, workspaceId, getThreadSession, hydrateThreadFromDb, setThreadMessages]);
 
   // Effect for handling the initial message on a new thread
   useEffect(() => {
@@ -1796,7 +1629,7 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   return (
     <div className="flex h-full bg-transparent overflow-hidden">
       <div className="flex flex-col h-full w-full overflow-hidden">
-        <div ref={scrollAreaRef} className="flex-1 overflow-y-auto min-h-0 relative custom-scrollbar pr-1">
+        <div className="flex-1 min-h-0 relative flex flex-col">
           {/* Share Button */}
           {threadId && (
             <motion.button
@@ -1810,21 +1643,48 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
               <Share2 className="w-4 h-4" />
             </motion.button>
           )}
-          <div className="px-2 py-4 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 w-full md:max-w-4xl lg:max-w-5xl mx-auto">
-            <div>
-              {(hasMoreMessages || hasMoreRenderedMessages) && (
-                <div ref={topSentinelRef} className="flex justify-center p-4">
-                  {hasMoreRenderedMessages && !isLoadingMore && <p className="text-xs text-muted-foreground/60 font-medium">Mostrando mensajes recientes. Desplaza arriba para cargar más.</p>}
-                  {isLoadingMore && <p className="text-xs text-muted-foreground/60 font-medium">Cargando más mensajes...</p>}
-                </div>
-              )}
-              {chatRenderItems.map((item) => {
-                if (item.type === 'single') {
+
+          <div ref={scrollAreaRef} className="flex-1 overflow-y-auto min-h-0 custom-scrollbar pr-1">
+            <div className="px-2 py-4 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 w-full md:max-w-4xl lg:max-w-5xl mx-auto">
+              <div>
+                {(hasMoreMessages || hasMoreRenderedMessages) && (
+                  <div ref={topSentinelRef} className="flex justify-center p-4">
+                    {hasMoreRenderedMessages && !isLoadingMore && <p className="text-xs text-muted-foreground/60 font-medium">Mostrando mensajes recientes. Desplaza arriba para cargar más.</p>}
+                    {isLoadingMore && <p className="text-xs text-muted-foreground/60 font-medium">Cargando más mensajes...</p>}
+                  </div>
+                )}
+                {chatRenderItems.map((item) => {
+                  if (item.type === 'single') {
+                    return (
+                      <div key={item.key} className="py-1">
+                        <ChatMessage
+                          index={item.index}
+                          msg={item.message}
+                          handleCopyMessage={handleCopyMessage}
+                          handleRetry={handleRetry}
+                          handleDeleteMessage={handleDeleteMessage}
+                          handlePlayAudio={handlePlayAudio}
+                          isAudioLoading={isAudioLoading}
+                          playingMessageIndex={playingMessageIndex}
+                          isAudioPaused={isAudioPaused}
+                          onSourceClick={handleSourceClick as (source: Source) => void}
+                        />
+                      </div>
+                    );
+                  }
+
+                  const totalResponses = item.responses.length;
+                  const activeResponseIndex = Math.min(
+                    activeRetryResponseMap[item.key] ?? Math.max(0, totalResponses - 1),
+                    Math.max(0, totalResponses - 1)
+                  );
+                  const activeResponse = totalResponses > 0 ? item.responses[activeResponseIndex] : null;
+
                   return (
-                    <div key={item.key} className="py-1">
+                    <div key={item.key} className="py-1 space-y-1">
                       <ChatMessage
-                        index={item.index}
-                        msg={item.message}
+                        index={item.userIndex}
+                        msg={item.userMessage}
                         handleCopyMessage={handleCopyMessage}
                         handleRetry={handleRetry}
                         handleDeleteMessage={handleDeleteMessage}
@@ -1833,119 +1693,120 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
                         playingMessageIndex={playingMessageIndex}
                         isAudioPaused={isAudioPaused}
                         onSourceClick={handleSourceClick as (source: Source) => void}
-                        scrollToBottom={scrollToBottom}
                       />
+
+                      {activeResponse && (
+                        <ChatMessage
+                          index={activeResponse.index}
+                          msg={activeResponse.message}
+                          handleCopyMessage={handleCopyMessage}
+                          handleRetry={handleRetry}
+                          handleDeleteMessage={handleDeleteMessage}
+                          handlePlayAudio={handlePlayAudio}
+                          isAudioLoading={isAudioLoading}
+                          playingMessageIndex={playingMessageIndex}
+                          isAudioPaused={isAudioPaused}
+                          onSourceClick={handleSourceClick as (source: Source) => void}
+                          responsePosition={{
+                            current: activeResponseIndex + 1,
+                            total: totalResponses,
+                          }}
+                          onPrevResponse={() => {
+                            setActiveRetryResponseMap((prev) => ({
+                              ...prev,
+                              [item.key]: Math.max(0, activeResponseIndex - 1),
+                            }));
+                          }}
+                          onNextResponse={() => {
+                            setActiveRetryResponseMap((prev) => ({
+                              ...prev,
+                              [item.key]: Math.min(totalResponses - 1, activeResponseIndex + 1),
+                            }));
+                          }}
+                        />
+                      )}
                     </div>
                   );
-                }
-
-                const totalResponses = item.responses.length;
-                const activeResponseIndex = Math.min(
-                  activeRetryResponseMap[item.key] ?? Math.max(0, totalResponses - 1),
-                  Math.max(0, totalResponses - 1)
-                );
-                const activeResponse = totalResponses > 0 ? item.responses[activeResponseIndex] : null;
-
-                return (
-                  <div key={item.key} className="py-1 space-y-1">
-                    <ChatMessage
-                      index={item.userIndex}
-                      msg={item.userMessage}
-                      handleCopyMessage={handleCopyMessage}
-                      handleRetry={handleRetry}
-                      handleDeleteMessage={handleDeleteMessage}
-                      handlePlayAudio={handlePlayAudio}
-                      isAudioLoading={isAudioLoading}
-                      playingMessageIndex={playingMessageIndex}
-                      isAudioPaused={isAudioPaused}
-                      onSourceClick={handleSourceClick as (source: Source) => void}
-                      scrollToBottom={scrollToBottom}
-                    />
-
-                    {activeResponse && (
-                      <ChatMessage
-                        index={activeResponse.index}
-                        msg={activeResponse.message}
-                        handleCopyMessage={handleCopyMessage}
-                        handleRetry={handleRetry}
-                        handleDeleteMessage={handleDeleteMessage}
-                        handlePlayAudio={handlePlayAudio}
-                        isAudioLoading={isAudioLoading}
-                        playingMessageIndex={playingMessageIndex}
-                        isAudioPaused={isAudioPaused}
-                        onSourceClick={handleSourceClick as (source: Source) => void}
-                        scrollToBottom={scrollToBottom}
-                        responsePosition={{
-                          current: activeResponseIndex + 1,
-                          total: totalResponses,
-                        }}
-                        onPrevResponse={() => {
-                          setActiveRetryResponseMap((prev) => ({
-                            ...prev,
-                            [item.key]: Math.max(0, activeResponseIndex - 1),
-                          }));
-                        }}
-                        onNextResponse={() => {
-                          setActiveRetryResponseMap((prev) => ({
-                            ...prev,
-                            [item.key]: Math.min(totalResponses - 1, activeResponseIndex + 1),
-                          }));
-                        }}
+                })}
+                {(isResponding || toolName || isDeepResearchActive) && (
+                  <div className="-mt-4">
+                    {isDeepResearchActive && !messages[messages.length - 1]?.content_parts?.some(p => (p.tool_name === 'anthropological_deep_research' || p.tool_name === 'deep_research') && p.status === 'start') ? (
+                      <DeepResearchVisualizer
+                        progress={researchProgress}
+                        statusText={researchStatus}
+                        title={toolName === 'anthropological_deep_research' ? 'Investigación Antropológica' : 'Deep Research'}
+                        subtitle={toolName === 'anthropological_deep_research' ? 'ANÁLISIS CUALITATIVO Y MARCO TEÓRICO' : 'PROCESANDO CONOCIMIENTO GLOBAL'}
+                        isAnthropological={toolName === 'anthropological_deep_research'}
+                      />
+                    ) : (
+                      <LoadingIndicator
+                        isComprehensiveAnalysisActive={isComprehensiveAnalysisActive}
+                        isKnowledgeAnalysisActive={isKnowledgeAnalysisActive}
+                        isDeepResearchActive={isDeepResearchActive}
+                        toolName={toolName}
+                        reactState={reactState}
                       />
                     )}
                   </div>
-                );
-              })}
-              {(isResponding || toolName || isDeepResearchActive) && (
-                <div className="-mt-4">
-                  {isDeepResearchActive ? (
-                    <DeepResearchVisualizer
-                      progress={researchProgress}
-                      statusText={researchStatus}
-                    />
-                  ) : (
-                    <LoadingIndicator
-                      isComprehensiveAnalysisActive={isComprehensiveAnalysisActive}
-                      isKnowledgeAnalysisActive={isKnowledgeAnalysisActive}
-                      isDeepResearchActive={isDeepResearchActive}
-                      toolName={toolName}
-                      reactState={reactState}
-                    />
-                  )}
-                </div>
-              )}
-              {backgroundTasks.map((task) => (
-                <div key={task.taskId}>
-                  <BackgroundTaskIndicator task={task} />
-                </div>
-              ))}
-              <div ref={messagesEndRef} className="h-4 w-full" />
+                )}
+                {backgroundTasks.map((task) => (
+                  <div key={task.taskId}>
+                    <BackgroundTaskIndicator task={task} />
+                  </div>
+                ))}
+                <div ref={messagesEndRef} className="h-4 w-full" />
+              </div>
             </div>
           </div>
           
-          {/* Scroll to Bottom Button */}
-          <AnimatePresence>
-            {showScrollBottomButton && (
-              <motion.button
-                initial={{ opacity: 0, y: 10, scale: 0.8 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.8 }}
-                onClick={() => scrollToBottom('smooth')}
-                className="absolute bottom-4 right-4 z-50 p-2.5 rounded-full bg-primary text-primary-foreground shadow-lg border border-border/20 hover:bg-primary/90 transition-all hover:scale-105 flex items-center justify-center group"
-                aria-label="Ir al final"
-              >
-                <div className="relative flex items-center justify-center">
-                  <ArrowLeft className="w-5 h-5 -rotate-90 stroke-[3px]" />
-                  {isResponding && (
-                    <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary/40 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-primary"></span>
-                    </span>
-                  )}
-                </div>
-              </motion.button>
-            )}
-          </AnimatePresence>
+          {/* Floating Scroll to Bottom Button */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-end px-4 sm:px-6 md:px-8 max-w-4xl lg:max-w-5xl mx-auto w-full">
+            <AnimatePresence>
+              {showScrollBottomButton && (
+                <motion.button
+                  key="scroll-bottom-floating-btn"
+                  initial={{ opacity: 0, y: 20, scale: 0.8 }}
+                  animate={{
+                    opacity: 1,
+                    scale: 1,
+                    y: [0, -6, 0],
+                  }}
+                  exit={{
+                    opacity: 0,
+                    y: 16,
+                    scale: 0.75,
+                    transition: { duration: 0.2, ease: 'easeOut' },
+                  }}
+                  transition={{
+                    opacity: { duration: 0.25 },
+                    scale: { duration: 0.25 },
+                    y: {
+                      repeat: Infinity,
+                      repeatType: 'reverse',
+                      duration: 1.8,
+                      ease: 'easeInOut',
+                    },
+                  }}
+                  whileHover={{ scale: 1.12, transition: { duration: 0.15 } }}
+                  whileTap={{ scale: 0.92 }}
+                  onClick={handleScrollToBottom}
+                  className="pointer-events-auto relative p-3 rounded-full bg-primary text-primary-foreground shadow-xl border border-primary/20 hover:bg-primary/90 hover:shadow-2xl hover:shadow-primary/30 transition-all flex items-center justify-center group focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 dark:focus:ring-offset-background"
+                  aria-label="Ir al final del chat"
+                  title="Ir al final del chat"
+                >
+                  <div className="relative flex items-center justify-center">
+                    <ArrowDown className="w-5 h-5 stroke-[2.5px] transition-transform duration-200 group-hover:translate-y-0.5" />
+                    {isResponding && (
+                      <span className="absolute -top-1 -right-1 flex h-3 w-3">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary/40 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-3 w-3 bg-primary"></span>
+                      </span>
+                    )}
+                  </div>
+                </motion.button>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
         <div className="w-full md:max-w-6xl mx-auto px-1 pb-2 sm:px-4 sm:pb-6">
           <div className="relative">

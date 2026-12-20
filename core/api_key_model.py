@@ -10,7 +10,7 @@ desde aplicaciones externas, con compatibilidad OpenAI.
 import uuid
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import Column, String, DateTime, Text, Boolean, ForeignKey, Integer, text
+from sqlalchemy import Column, String, DateTime, Date, Text, Boolean, ForeignKey, Integer, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
@@ -38,6 +38,9 @@ class ApiKey(Base):
     created_at = Column(DateTime(timezone=True), server_default=text('CURRENT_TIMESTAMP'))
     expires_at = Column(DateTime(timezone=True), nullable=True, comment='Fecha de expiración opcional')
     last_used_at = Column(DateTime(timezone=True), nullable=True, comment='Última vez que se usó')
+    daily_quota = Column(Integer, nullable=True, comment='Cuota diaria de requests del gateway beta (NULL = sin cuota)')
+    daily_usage = Column(Integer, default=0, nullable=False, comment='Requests consumidas hoy (UTC)')
+    usage_date = Column(Date, nullable=True, comment='Fecha UTC del contador diario')
 
     account = relationship('Account', back_populates='api_keys')
 

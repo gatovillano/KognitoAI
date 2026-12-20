@@ -48,6 +48,21 @@ async def start(update: Update, context: CallbackContext) -> None:
         if jwt_token:
             context.chat_data['jwt_token'] = jwt_token
 
+        # Actualizar Menu Button individual con su token para acceso instantáneo
+        if config.webapp_url and jwt_token:
+            try:
+                from telegram import MenuButtonWebApp
+                raw_url = config.webapp_url.strip().rstrip('/')
+                panel_url = f"{raw_url}/telegram-panel" if not ("/telegram-panel" in raw_url or "/telegram-table" in raw_url) else raw_url
+                delimiter = '&' if '?' in panel_url else '?'
+                auth_panel_url = f"{panel_url}{delimiter}token={jwt_token}"
+                await context.bot.set_chat_menu_button(
+                    chat_id=user.id,
+                    menu_button=MenuButtonWebApp(text="🚀 Panel", web_app=WebAppInfo(url=auth_panel_url))
+                )
+            except Exception as e_btn:
+                logger.warning(f"No se pudo actualizar MenuButton individual para {user.id}: {e_btn}")
+
         welcome_message = (
             f"¡Hola {user.first_name}! 👋 Soy Kognito, tu asistente de IA personal. "
             "Puedes empezar a chatear conmigo directamente, "
@@ -55,6 +70,16 @@ async def start(update: Update, context: CallbackContext) -> None:
         )
 
         await update.message.reply_text(welcome_message)
+
+        # Si el usuario abrió el bot desde KognitoAI Desktop
+        if context.args and any('desk' in str(arg).lower() for arg in context.args) and jwt_token:
+            await update.message.reply_text(
+                f"💻 **Acceso a KognitoAI Desktop**\n\n"
+                f"Tu token de acceso es:\n\n"
+                f"`{jwt_token}`\n\n"
+                f"Copia y pega este código en la aplicación de escritorio para iniciar sesión.",
+                parse_mode="Markdown"
+            )
 
     except Exception as e:
         logger.error(f"Error en el handler /start para el usuario {user.id}: {e}", exc_info=True)
@@ -120,11 +145,21 @@ async def open_documents_panel(update: Update, context: CallbackContext) -> None
         return
 
     # La URL de nuestra WebApp.
-    web_app_url = config.webapp_url
-    if not web_app_url:
+    raw_url = (config.webapp_url or "https://kognitoai.cloud").strip()
+    if not raw_url:
         logger.error("❌ TELEGRAM_WEBAPP_URL no está configurada en .env. No se puede abrir el panel.")
         await update.message.reply_text("La función del panel de control no está configurada en este momento.")
         return
+
+    base_url = raw_url.rstrip("/")
+    if not ("/telegram-panel" in base_url or "/telegram-table" in base_url):
+        web_app_url = f"{base_url}/telegram-panel"
+    else:
+        web_app_url = base_url
+
+    if jwt_token:
+        delimiter = "&" if "?" in web_app_url else "?"
+        web_app_url = f"{web_app_url}{delimiter}token={jwt_token}"
 
     logger.info(f"Generando enlace a WebApp para {user.id} en la URL: {web_app_url}")
 
@@ -140,6 +175,33 @@ async def open_documents_panel(update: Update, context: CallbackContext) -> None
     )
 
 
+async def token_command(update: Update, context: CallbackContext) -> None:
+    """Envía el token JWT al usuario para su uso en aplicaciones de escritorio."""
+    if not update.message or not update.message.from_user:
+        return
+    user = update.message.from_user
+    try:
+        auth_data = await get_or_create_account(
+            platform_user_id=str(user.id),
+            first_name=user.first_name,
+            last_name=getattr(user, 'last_name', None),
+            username=user.username
+        )
+        if auth_data and auth_data.get('access_token'):
+            jwt_token = auth_data['access_token']
+            await update.message.reply_text(
+                f"🔑 **Tu Token de Acceso KognitoAI Desktop:**\n\n"
+                f"`{jwt_token}`\n\n"
+                f"Copia este código y pégalo en la app de escritorio.",
+                parse_mode="Markdown"
+            )
+        else:
+            await update.message.reply_text("No se pudo obtener el token. Por favor intenta con /start primero.")
+    except Exception as e:
+        logger.error(f"Error en token_command: {e}")
+        await update.message.reply_text("Ocurrió un error al generar tu token.")
+
+
 def register_command_handlers(application: Application, group: int = 2):
     """
     Registra todos los manejadores de comandos en la aplicación de Telegram.
@@ -149,6 +211,7 @@ def register_command_handlers(application: Application, group: int = 2):
         group: El grupo de prioridad para los handlers.
     """
     application.add_handler(CommandHandler("start", start), group=group)
+    application.add_handler(CommandHandler("token", token_command), group=group)
     application.add_handler(CommandHandler("help", help_command), group=group)
     application.add_handler(CommandHandler("documentos", open_documents_panel), group=group)
     logger.info("✅ Handlers de comandos registrados.")

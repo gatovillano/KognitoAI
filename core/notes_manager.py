@@ -22,6 +22,11 @@ def _to_uuid(val: Any) -> Any:
         return None
     if isinstance(val, uuid.UUID):
         return val
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if not cleaned or cleaned.lower() == "none":
+            return None
+        return uuid.UUID(cleaned)
     return uuid.UUID(val)
 
 
@@ -256,7 +261,10 @@ class NotesManager:
         if new_category is not None:
             update_data['category'] = sanitize_text(new_category)
         if new_workspace_id is not None:
-            update_data['workspace_id'] = _to_uuid(new_workspace_id)
+            try:
+                update_data['workspace_id'] = _to_uuid(new_workspace_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"El ID de workspace '{new_workspace_id}' proporcionado no es un UUID válido.")
         if is_starred is not None:
             update_data['is_starred'] = is_starred
 

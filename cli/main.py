@@ -1,6 +1,7 @@
 import os
 import json
 import threading
+import subprocess
 import sys
 import time
 from PIL import Image, ImageDraw
@@ -12,10 +13,37 @@ from pystray import MenuItem as item
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
-# Import the SyncManager
+# Import the SyncManager and integrated MCP Bridge
 from sync_logic import KognitoSyncManager
+from mcp_bridge_client import MCPBridgeRunner, ensure_allowlist_file
 
-CONFIG_PATH = os.path.expanduser("~/.config/kognito-sync/config.json")
+def get_resource_path(relative_path):
+    """Obtiene la ruta absoluta a un recurso, compatible con PyInstaller y ejecución normal."""
+    base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_path, relative_path)
+
+def get_config_dir():
+    """Retorna el directorio de configuración del usuario según el SO."""
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        path = os.path.join(base, "KognitoSync")
+    else:
+        path = os.path.expanduser("~/.config/kognito-sync")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+def get_data_dir():
+    """Retorna el directorio de almacenamiento local de datos/DB según el SO."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+        path = os.path.join(base, "KognitoSync")
+    else:
+        path = os.path.expanduser("~/.local/share/kognito-sync")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+CONFIG_PATH = os.path.join(get_config_dir(), "config.json")
+MCP_ALLOWLIST_PATH = os.path.join(get_config_dir(), "mcp-allowlist.json")
 
 def create_default_icon():
     image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -25,18 +53,40 @@ def create_default_icon():
     dc.ellipse([24, 24, 40, 40], fill=(255, 255, 255))
     return image
 
+def get_tray_icon_image():
+    """Carga el icono desde archivo si existe, o genera el procedural."""
+    for filename in ("icon.png", "icon.ico"):
+        p = get_resource_path(filename)
+        if os.path.exists(p):
+            try:
+                return Image.open(p)
+            except Exception:
+                pass
+    return create_default_icon()
+
 class SyncApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Kognito AI Sync")
-        self.geometry("550x550")
+        self.geometry("550x640")
         self.resizable(False, False)
+        
+        # Cargar icono nativo de ventana en Windows si está disponible
+        if sys.platform == "win32":
+            ico_path = get_resource_path("icon.ico")
+            if os.path.exists(ico_path):
+                try:
+                    self.iconbitmap(ico_path)
+                except Exception:
+                    pass
         
         self.sync_manager = None
         self.sync_thread = None
+        self.mcp_bridge = None
         self.tray_icon = None
         self.tray_thread = None
 
+        ensure_allowlist_file(MCP_ALLOWLIST_PATH)
         self.create_widgets()
         self.load_config()
 
@@ -80,9 +130,29 @@ class SyncApp(ctk.CTk):
         self.browse_button = ctk.CTkButton(self.folder_frame, text="Buscar...", width=70, command=self.browse_folder)
         self.browse_button.pack(side="left", padx=10, pady=10)
 
-        # Status Label
+        # MCP Bridge Option Frame
+        self.mcp_frame = ctk.CTkFrame(self)
+        self.mcp_frame.pack(fill="x", padx=30, pady=5)
+        self.mcp_bridge_var = ctk.BooleanVar(value=True)
+        self.mcp_checkbox = ctk.CTkCheckBox(
+            self.mcp_frame,
+            text="Activar puente MCP local (servidores stdio)",
+            variable=self.mcp_bridge_var,
+        )
+        self.mcp_checkbox.pack(side="left", padx=10, pady=10)
+        self.allowlist_button = ctk.CTkButton(
+            self.mcp_frame,
+            text="Allowlist MCP",
+            width=110,
+            command=self.open_mcp_allowlist,
+        )
+        self.allowlist_button.pack(side="right", padx=10, pady=10)
+
+        # Status Labels
         self.status_label = ctk.CTkLabel(self, text="Estado: No Sincronizado", font=("Helvetica", 13, "bold"), text_color="gray")
-        self.status_label.pack(pady=15)
+        self.status_label.pack(pady=(12, 2))
+        self.mcp_status_label = ctk.CTkLabel(self, text="Puente MCP: Inactivo", font=("Helvetica", 12), text_color="gray")
+        self.mcp_status_label.pack(pady=(0, 10))
 
         # Control Buttons
         self.buttons_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -101,10 +171,34 @@ class SyncApp(ctk.CTk):
         self.log_textbox.configure(state="disabled")
 
     def log(self, message):
-        self.log_textbox.configure(state="normal")
-        self.log_textbox.insert("end", f"{message}\n")
-        self.log_textbox.see("end")
-        self.log_textbox.configure(state="disabled")
+        def _append():
+            self.log_textbox.configure(state="normal")
+            self.log_textbox.insert("end", f"{message}\n")
+            self.log_textbox.see("end")
+            self.log_textbox.configure(state="disabled")
+        try:
+            self.after(0, _append)
+        except Exception:
+            pass
+
+    def set_mcp_status(self, text, color):
+        try:
+            self.after(0, lambda: self.mcp_status_label.configure(text=text, text_color=color))
+        except Exception:
+            pass
+
+    def open_mcp_allowlist(self):
+        path = str(ensure_allowlist_file(MCP_ALLOWLIST_PATH))
+        self.log(f"Allowlist MCP: {path}")
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as e:
+            self.log(f"No se pudo abrir automáticamente ({e}). Edítalo manualmente en: {path}")
 
     def browse_folder(self):
         folder = ctk.filedialog.askdirectory()
@@ -121,6 +215,7 @@ class SyncApp(ctk.CTk):
                     self.user_entry.insert(0, config.get("username", ""))
                     self.pass_entry.insert(0, config.get("password", ""))
                     self.folder_entry.insert(0, config.get("sync_dir", ""))
+                    self.mcp_bridge_var.set(bool(config.get("enable_mcp_bridge", True)))
             except Exception as e:
                 self.log(f"Error al cargar config: {e}")
 
@@ -130,7 +225,8 @@ class SyncApp(ctk.CTk):
             "server_url": self.url_entry.get(),
             "username": self.user_entry.get(),
             "password": self.pass_entry.get(),
-            "sync_dir": self.folder_entry.get()
+            "sync_dir": self.folder_entry.get(),
+            "enable_mcp_bridge": bool(self.mcp_bridge_var.get()),
         }
         try:
             with open(CONFIG_PATH, 'w') as f:
@@ -150,7 +246,7 @@ class SyncApp(ctk.CTk):
 
         self.save_config()
 
-        db_path = os.path.expanduser("~/.local/share/kognito-sync/metadata.db")
+        db_path = os.path.join(get_data_dir(), "metadata.db")
         self.sync_manager = KognitoSyncManager(server_url, username, password, sync_dir, db_path)
 
         self.log("Conectando con el servidor...")
@@ -159,23 +255,43 @@ class SyncApp(ctk.CTk):
         def conn_thread():
             if self.sync_manager.login():
                 self.log("Inicio de sesión correcto.")
-                self.status_label.configure(text="Estado: Sincronizando", text_color="green")
-                self.stop_button.configure(state="normal")
+                self.after(0, lambda: self.status_label.configure(text="Estado: Sincronizando", text_color="green"))
+                self.after(0, lambda: self.stop_button.configure(state="normal"))
                 
-                # Start loop
+                # Start sync loop
                 self.sync_thread = threading.Thread(target=self.sync_manager.run_sync_loop, daemon=True)
                 self.sync_thread.start()
+
+                # Start integrated MCP Bridge if enabled
+                if self.mcp_bridge_var.get():
+                    if self.mcp_bridge:
+                        self.mcp_bridge.stop()
+                    self.mcp_bridge = MCPBridgeRunner(
+                        server_url=server_url,
+                        token_provider=lambda: self.sync_manager.token if self.sync_manager else None,
+                        allowlist_path=MCP_ALLOWLIST_PATH,
+                        on_log=self.log,
+                        on_status=self.set_mcp_status,
+                    )
+                    self.set_mcp_status("Puente MCP: Conectando...", "orange")
+                    self.mcp_bridge.start()
+                else:
+                    self.set_mcp_status("Puente MCP: Desactivado", "gray")
             else:
                 self.log("Error: No se pudo conectar o iniciar sesión.")
-                self.start_button.configure(state="normal")
-                self.status_label.configure(text="Estado: Error de Conexión", text_color="red")
+                self.after(0, lambda: self.start_button.configure(state="normal"))
+                self.after(0, lambda: self.status_label.configure(text="Estado: Error de Conexión", text_color="red"))
         
         threading.Thread(target=conn_thread, daemon=True).start()
 
     def stop_sync(self):
+        if self.mcp_bridge:
+            self.mcp_bridge.stop()
+            self.mcp_bridge = None
+            self.set_mcp_status("Puente MCP: Inactivo", "gray")
         if self.sync_manager:
             self.sync_manager.stop()
-            self.log("Sincronización detenida.")
+            self.log("Sincronización y puente MCP detenidos.")
             self.status_label.configure(text="Estado: Detenido", text_color="orange")
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
@@ -186,7 +302,7 @@ class SyncApp(ctk.CTk):
             self.setup_tray()
 
     def setup_tray(self):
-        image = create_default_icon()
+        image = get_tray_icon_image()
         menu = (
             item('Abrir Configuración', self.restore_from_tray),
             item('Sincronizar ahora', self.sync_now_action),

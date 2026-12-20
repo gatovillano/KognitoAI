@@ -8,8 +8,8 @@ import secrets
 import httpx
 import jwt
 from datetime import datetime
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Request
+from typing import List, Optional, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Request, BackgroundTasks
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
@@ -36,7 +36,12 @@ from core.onlyoffice_storage import (
     resolve_onlyoffice_file_path,
 )
 from utils.document_parser import extract_text_and_metadata_from_document
-from core.memory_manager import delete_document_chunks, process_document_for_rag
+from core.memory_manager import (
+    delete_document_chunks,
+    process_document_for_rag,
+    process_multiple_documents_for_rag,
+    create_empty_collection,
+)
 
 def check_office_libs():
     """Verifica dinámicamente qué librerías de oficina están instaladas."""
@@ -83,6 +88,16 @@ class CreateFolderShareRequest(BaseModel):
 
 class DeleteDocumentShareResponse(BaseModel):
     message: str
+
+
+class SaveAsCopyRequest(BaseModel):
+    source_url: Optional[str] = None
+    document_id: Optional[str] = None
+    filename: str
+    folder_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    target_extension: str = "pdf"
+
 
 
 async def _is_folder_publicly_shared_with_token(
@@ -265,6 +280,41 @@ async def upload_document(
         if folder:
             ws_id = folder.workspace_id
 
+    # Comprobar si ya existe un documento con el mismo nombre en la misma carpeta/workspace
+    existing_stmt = select(Document).where(
+        Document.account_id == account_id_uuid,
+        Document.workspace_id == ws_id,
+        Document.folder_id == fid,
+        Document.filename == filename
+    )
+    existing_res = await db.execute(existing_stmt)
+    existing_doc = existing_res.scalars().first()
+
+    if existing_doc:
+        # Eliminar archivo físico anterior si es diferente
+        try:
+            old_physical = resolve_onlyoffice_file_path(existing_doc.file_path)
+            if old_physical.exists() and old_physical != file_path:
+                old_physical.unlink(missing_ok=True)
+        except Exception as e:
+            logger.warning(f"No se pudo limpiar archivo físico anterior de OnlyOffice: {e}")
+
+        existing_doc.file_path = build_onlyoffice_relative_path(current_account_id, unique_filename)
+        existing_doc.extension = extension
+        existing_doc.updated_at = datetime.now()
+        await db.commit()
+        await db.refresh(existing_doc)
+
+        logger.info(f"Documento '{filename}' ya existía (ID: {existing_doc.id}). Actualizado sin duplicar.")
+        return {
+            "message": "Documento actualizado correctamente",
+            "id": str(existing_doc.id),
+            "filename": filename,
+            "folder_id": str(existing_doc.folder_id) if existing_doc.folder_id else None,
+            "workspace_id": str(existing_doc.workspace_id) if existing_doc.workspace_id else None,
+            "updated_at": existing_doc.updated_at.isoformat() if existing_doc.updated_at else datetime.now().isoformat()
+        }
+
     # Guardar metadatos en la base de datos
     new_doc = Document(
         account_id=account_id_uuid,
@@ -278,7 +328,14 @@ async def upload_document(
     await db.commit()
     await db.refresh(new_doc)
     
-    return {"message": "Documento subido correctamente", "id": new_doc.id, "filename": filename}
+    return {
+        "message": "Documento subido correctamente",
+        "id": str(new_doc.id),
+        "filename": filename,
+        "folder_id": str(new_doc.folder_id) if new_doc.folder_id else None,
+        "workspace_id": str(new_doc.workspace_id) if new_doc.workspace_id else None,
+        "updated_at": new_doc.updated_at.isoformat() if new_doc.updated_at else datetime.now().isoformat()
+    }
 
 @router.get("/list")
 async def list_documents(
@@ -332,6 +389,57 @@ async def list_documents(
         })
     
     return documents
+
+
+@router.get("/document/{document_id}")
+async def get_document_info(
+    document_id: str,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Obtiene los metadatos de un documento OnlyOffice por ID (incluyendo documentos dentro de carpetas o compartidos)."""
+    from core.database import Workspace
+
+    try:
+        doc_uuid = uuid.UUID(document_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ID de documento inválido")
+
+    account_uuid = uuid.UUID(current_account_id)
+    shared_doc_ids_stmt = select(OnlyOfficeDocumentShare.document_id).where(
+        OnlyOfficeDocumentShare.shared_with_account_id == account_uuid
+    )
+
+    stmt = (
+        select(Document, Workspace)
+        .outerjoin(Workspace, Document.workspace_id == Workspace.id)
+        .where(
+            Document.id == doc_uuid,
+            or_(
+                Document.account_id == account_uuid,
+                Document.id.in_(shared_doc_ids_stmt),
+            ),
+        )
+    )
+    result = await db.execute(stmt)
+    row = result.first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Documento no encontrado o sin permisos")
+
+    doc, workspace = row
+    return {
+        "id": str(doc.id),
+        "filename": doc.filename,
+        "extension": doc.extension,
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
+        "workspace_id": str(doc.workspace_id) if doc.workspace_id else None,
+        "workspace_name": workspace.name if workspace else None,
+        "workspace_color": workspace.color if workspace else None,
+        "folder_id": str(doc.folder_id) if doc.folder_id else None,
+        "is_owner": str(doc.account_id) == current_account_id,
+    }
+
 
 @router.get("/folders")
 async def list_folders(
@@ -518,17 +626,17 @@ async def update_document_meta(
             filename = f"{filename}.{doc.extension}"
         doc.filename = filename
 
-    if workspace_id:
-        doc.workspace_id = uuid.UUID(workspace_id) if workspace_id != "null" else None
+    if workspace_id is not None:
+        doc.workspace_id = uuid.UUID(workspace_id) if workspace_id and workspace_id != "null" else None
     
-    if folder_id:
-        if folder_id == "null":
+    if folder_id is not None:
+        if not folder_id or folder_id == "null":
             doc.folder_id = None
         else:
             fid = uuid.UUID(folder_id)
             doc.folder_id = fid
-            # Inherit workspace_id from folder if not explicitly provided
-            if not workspace_id:
+            # Inherit workspace_id from folder if workspace_id not explicitly provided
+            if workspace_id is None:
                 folder = await db.get(DocumentFolder, fid)
                 if folder:
                     doc.workspace_id = folder.workspace_id
@@ -561,19 +669,19 @@ async def update_folder_meta(
     if name:
         folder.name = name
 
-    if workspace_id:
-        folder.workspace_id = uuid.UUID(workspace_id) if workspace_id != "null" else None
+    if workspace_id is not None:
+        folder.workspace_id = uuid.UUID(workspace_id) if workspace_id and workspace_id != "null" else None
         # Recursively update all subfolders and documents inside this folder
         await update_folder_workspace_recursive(folder.id, folder.workspace_id, db)
     
-    if parent_id:
-        if parent_id == "null":
+    if parent_id is not None:
+        if not parent_id or parent_id == "null":
             folder.parent_id = None
         else:
             pid = uuid.UUID(parent_id)
             folder.parent_id = pid
             # Inherit workspace from parent folder if not explicitly provided
-            if not workspace_id:
+            if workspace_id is None:
                 parent_folder = await db.get(DocumentFolder, pid)
                 if parent_folder:
                     folder.workspace_id = parent_folder.workspace_id
@@ -621,6 +729,258 @@ async def delete_folder(
     await db.delete(folder)
     await db.commit()
     return {"message": "Carpeta y contenido eliminados con éxito"}
+
+
+async def _async_vectorize_folder_task(
+    topic: str,
+    folder_id: uuid.UUID,
+    workspace_id: Optional[uuid.UUID],
+    doc_items: List[Dict[str, Any]],
+    account_id: str
+):
+    """Tarea en segundo plano para procesar e indexar múltiples documentos de una carpeta."""
+    from core.memory_manager import delete_document_chunks, process_multiple_documents_for_rag
+    from utils.document_parser import extract_text_and_metadata_from_document
+    from core.websocket_manager import send_personal_message
+
+    documents_to_process = []
+    skipped_count = 0
+
+    for item in doc_items:
+        try:
+            file_full_path_str = item["file_full_path"]
+            filename = item["filename"]
+            with open(file_full_path_str, "rb") as f:
+                file_content = f.read()
+
+            extracted_text, parser_metadata = await extract_text_and_metadata_from_document(filename, file_content)
+
+            if not extracted_text or not extracted_text.strip():
+                logger.warning(f"Doc {filename} sin texto extraíble, omitiendo.")
+                skipped_count += 1
+                continue
+
+            await delete_document_chunks(
+                account_id=account_id,
+                file_name=filename,
+                workspace_id=str(workspace_id) if workspace_id else None
+            )
+
+            metadata = {
+                "document_id": str(item["id"]),
+                "workspace_id": str(workspace_id) if workspace_id else None,
+                "folder_id": str(folder_id),
+                "extension": item["extension"],
+                "created_at": item["created_at_iso"],
+                "file_name": filename,
+            }
+            if parser_metadata:
+                metadata.update(parser_metadata)
+
+            documents_to_process.append({
+                "file_name": filename,
+                "extracted_text": extracted_text,
+                "topic": topic,
+                "account_id": account_id,
+                "metadata": metadata,
+                "workspace_id": str(workspace_id) if workspace_id else None,
+            })
+        except Exception as doc_err:
+            logger.error(f"Error preparando doc {item.get('filename')} para memoria: {doc_err}", exc_info=True)
+            skipped_count += 1
+
+    total_chunks = 0
+    processed_count = 0
+    if documents_to_process:
+        chunk_counts = await process_multiple_documents_for_rag(documents_to_process)
+        total_chunks = sum(c for c in chunk_counts if isinstance(c, int) and c > 0)
+        processed_count = sum(1 for c in chunk_counts if isinstance(c, int) and c > 0)
+
+    logger.info(f"Carpeta '{topic}' vectorizada: {processed_count} documentos, {total_chunks} fragmentos.")
+    await send_personal_message(account_id, {
+        "type": "folder_vectorization_completed",
+        "topic": topic,
+        "message": f"Carpeta '{topic}' indexada: {processed_count} de {len(doc_items)} documentos añadidos a la memoria ({total_chunks} fragmentos).",
+        "processed_count": processed_count,
+        "total_documents": len(doc_items),
+        "chunks_processed": total_chunks
+    })
+
+
+def build_onlyoffice_rag_topic(
+    *,
+    folder_id: Optional[uuid.UUID | str],
+    folder_name: Optional[str] = None,
+    workspace_id: Optional[uuid.UUID | str],
+    account_id: Optional[uuid.UUID | str] = None,
+) -> str:
+    """Clave de topic RAG única y estable para documentos de OnlyOffice.
+
+    - Con carpeta: usa el UUID de carpeta (estable ante renombres y sin colisiones,
+      incluso con mismo nombre en mismo workspace o sin workspace).
+    - Sin carpeta (raíz): separa por scope de workspace; si no hay workspace, separa
+      por cuenta para evitar mezclar raíces personales.
+    """
+    if folder_id:
+        return f"oo:folder:{folder_id}"
+    if workspace_id:
+        return f"oo:root:workspace:{workspace_id}"
+    if account_id:
+        return f"oo:root:personal:{account_id}"
+    return "oo:root:personal"
+
+
+def build_onlyoffice_rag_topic_label(
+    *,
+    folder_id: Optional[uuid.UUID | str],
+    folder_name: Optional[str],
+    workspace_id: Optional[uuid.UUID | str],
+) -> str:
+    """Etiqueta legible para mostrar en UI/logs."""
+    if folder_id:
+        return (folder_name or "Carpeta").strip() or "Carpeta"
+    return "General (sin carpeta)"
+
+
+@router.get("/rag-topic")
+async def get_onlyoffice_rag_topic(
+    folder_id: Optional[uuid.UUID] = Query(None),
+    workspace_id: Optional[str] = Query(None),
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """Devuelve la clave RAG (topic) única para una carpeta o para la raíz."""
+    if folder_id:
+        folder = await db.get(DocumentFolder, folder_id)
+        if not folder or not await _can_access_folder(folder, current_account_id, db):
+            raise HTTPException(status_code=404, detail="Carpeta no encontrada")
+        return {
+            "topic": build_onlyoffice_rag_topic(
+                folder_id=folder.id,
+                folder_name=folder.name,
+                workspace_id=folder.workspace_id,
+                account_id=folder.account_id,
+            ),
+            "label": build_onlyoffice_rag_topic_label(
+                folder_id=folder.id,
+                folder_name=folder.name,
+                workspace_id=folder.workspace_id,
+            ),
+            "folder_id": str(folder.id),
+            "workspace_id": str(folder.workspace_id) if folder.workspace_id else None,
+        }
+
+    ws_id = workspace_id
+    return {
+        "topic": build_onlyoffice_rag_topic(
+            folder_id=None,
+            folder_name=None,
+            workspace_id=ws_id,
+            account_id=current_account_id,
+        ),
+        "label": build_onlyoffice_rag_topic_label(
+            folder_id=None,
+            folder_name=None,
+            workspace_id=ws_id,
+        ),
+        "folder_id": None,
+        "workspace_id": ws_id,
+    }
+
+
+@router.post("/folders/{folder_id}/vectorize")
+async def vectorize_folder(
+    folder_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """Inicia la vectorización de todos los documentos de una carpeta en segundo plano."""
+    folder = await db.get(DocumentFolder, folder_id)
+    if not folder:
+        raise HTTPException(status_code=404, detail="Carpeta no encontrada")
+
+    if not await _can_access_folder(folder, current_account_id, db):
+        raise HTTPException(status_code=403, detail="No tienes acceso a esta carpeta")
+
+    topic = build_onlyoffice_rag_topic(
+        folder_id=folder.id,
+        folder_name=folder.name,
+        workspace_id=folder.workspace_id,
+        account_id=folder.account_id,
+    )
+    topic_label = build_onlyoffice_rag_topic_label(
+        folder_id=folder.id,
+        folder_name=folder.name,
+        workspace_id=folder.workspace_id,
+    )
+
+    # 1. Crear o asegurar la colección de conocimientos en UserDocumentTopic
+    try:
+        await create_empty_collection(
+            account_id=current_account_id,
+            topic_name=topic,
+            description=f"Colección creada a partir de la carpeta '{topic_label}'",
+            workspace_id=str(folder.workspace_id) if folder.workspace_id else None
+        )
+    except Exception as e:
+        logger.warning(f"No se pudo crear/verificar colección vacía '{topic_label}' ({topic}): {e}")
+
+    # 2. Obtener todas las carpetas descendientes (incluyendo la actual)
+    async def _get_all_subfolder_ids(fid: uuid.UUID) -> list[uuid.UUID]:
+        fids = [fid]
+        subfolders_stmt = select(DocumentFolder.id).where(DocumentFolder.parent_id == fid)
+        subfolder_ids = (await db.execute(subfolders_stmt)).scalars().all()
+        for sub_fid in subfolder_ids:
+            fids.extend(await _get_all_subfolder_ids(sub_fid))
+        return fids
+
+    folder_ids = await _get_all_subfolder_ids(folder.id)
+
+    # 3. Obtener todos los documentos dentro de esas carpetas
+    docs_stmt = select(Document).where(Document.folder_id.in_(folder_ids))
+    docs = (await db.execute(docs_stmt)).scalars().all()
+
+    if not docs:
+        return {
+            "message": f"Colección '{topic}' creada en la memoria, pero la carpeta no contiene documentos.",
+            "processed_count": 0,
+            "total_documents": 0,
+            "chunks_processed": 0,
+            "topic": topic
+        }
+
+    doc_items = []
+    for doc in docs:
+        try:
+            file_full_path = resolve_onlyoffice_file_path(doc.file_path)
+            if file_full_path.exists():
+                doc_items.append({
+                    "id": doc.id,
+                    "filename": doc.filename,
+                    "extension": doc.extension,
+                    "created_at_iso": doc.created_at.isoformat() if doc.created_at else None,
+                    "file_full_path": str(file_full_path)
+                })
+        except Exception as e:
+            logger.warning(f"No se pudo resolver ruta para doc {doc.id}: {e}")
+
+    background_tasks.add_task(
+        _async_vectorize_folder_task,
+        topic,
+        folder.id,
+        folder.workspace_id,
+        doc_items,
+        current_account_id
+    )
+
+    return {
+        "message": f"Vectorización de la carpeta '{topic}' ({len(doc_items)} documentos) iniciada en segundo plano.",
+        "status": "processing",
+        "total_documents": len(doc_items),
+        "topic": topic
+    }
+
 
 @router.get("/config/{document_id}")
 async def get_onlyoffice_config(
@@ -746,7 +1106,7 @@ async def get_onlyoffice_public_config(
     )
     backend_url = onlyoffice_internal_backend.rstrip('/')
 
-    file_url = f"{backend_url}/api/onlyoffice/download/{doc.id}"
+    file_url = f"{backend_url}/api/onlyoffice/share/document/{token}/download"
     callback_url = f"{backend_url}/api/onlyoffice/office-callback/{doc.id}"
 
     from hashlib import md5
@@ -794,7 +1154,55 @@ async def get_onlyoffice_public_config(
         token_value = jwt.encode(config, jwt_secret, algorithm="HS256")
         config["token"] = token_value if isinstance(token_value, str) else token_value.decode("utf-8")
 
-    return {"config": config, "onlyoffice_url": onlyoffice_api_url}
+    return {
+        "config": config,
+        "onlyoffice_url": onlyoffice_api_url,
+        "document": {
+            "id": str(doc.id),
+            "filename": doc.filename,
+            "extension": doc.extension,
+            "can_edit": share_entry.can_edit,
+        }
+    }
+
+
+@router.get("/share/document/{token}/download")
+async def download_shared_document(
+    token: str,
+    inline: bool = Query(False, description="Servir el archivo inline para previsualización"),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """Permite descargar o previsualizar un documento compartido públicamente sin requerir login."""
+    share_stmt = select(OnlyOfficeDocumentShare).where(
+        OnlyOfficeDocumentShare.token == token,
+        OnlyOfficeDocumentShare.is_public == True,
+    )
+    share_entry = (await db.execute(share_stmt)).scalars().first()
+    if not share_entry:
+        raise HTTPException(status_code=404, detail="Enlace de compartición no encontrado o no público")
+
+    doc = await db.get(Document, share_entry.document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Documento no encontrado")
+
+    try:
+        file_full_path = resolve_onlyoffice_file_path(doc.file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Ruta física del documento inválida") from exc
+
+    if not file_full_path.exists() or not file_full_path.is_file():
+        raise HTTPException(status_code=404, detail="Archivo físico del documento no encontrado")
+
+    media_type, _ = mimetypes.guess_type(doc.filename or "")
+    safe_filename = (doc.filename or "documento").replace('"', "")
+    disposition = "inline" if inline else "attachment"
+    response_headers = {"Content-Disposition": f'{disposition}; filename="{safe_filename}"'}
+
+    return FileResponse(
+        str(file_full_path),
+        media_type=media_type or "application/octet-stream",
+        headers=response_headers,
+    )
 
 
 @router.post("/{document_id}/share-links")
@@ -1427,9 +1835,9 @@ async def get_or_create_document_chat_link(
         db.add(share_link)
         await db.commit()
         await db.refresh(share_link)
-        logger.info(f"New share link created for thread {mapping.thread_id}: {share_link.token}")
+        logger.info(f"New share link created for thread {mapping.thread_id}")
     else:
-        logger.info(f"Existing share link found for thread {mapping.thread_id}: {share_link.token}")
+        logger.info(f"Existing share link found for thread {mapping.thread_id}")
 
     return {
         "thread_id": str(mapping.thread_id),
@@ -1443,6 +1851,7 @@ def get_document_type(ext: str) -> str:
     if ext in ['doc', 'docx', 'rtf', 'txt', 'odt', 'md']: return 'word'
     if ext in ['xls', 'xlsx', 'csv', 'ods']: return 'cell'
     if ext in ['ppt', 'pptx', 'odp']: return 'slide'
+    if ext in ['pdf', 'djvu', 'xps', 'oxps']: return 'pdf'
     return 'word'
 
 async def _get_document_by_id_or_key(
@@ -1524,6 +1933,19 @@ async def download_document(
             if user_id:
                 is_authenticated = True
                 logger.debug(f"Acceso a descarga de documento {document_id} verificado mediante JWT de usuario.")
+        except Exception:
+            pass
+
+    share_token = request.query_params.get("share_token") or token
+    if not is_authenticated and share_token:
+        try:
+            public_share_stmt = select(OnlyOfficeDocumentShare).where(
+                OnlyOfficeDocumentShare.token == share_token,
+                OnlyOfficeDocumentShare.is_public == True,
+            )
+            if (await db.execute(public_share_stmt)).scalars().first():
+                is_authenticated = True
+                logger.debug(f"Acceso a descarga de documento {document_id} verificado mediante token público.")
         except Exception:
             pass
             
@@ -1894,13 +2316,126 @@ async def delete_document(
     return {"message": "Documento eliminado con éxito."}
 
 
+async def _async_vectorize_document_task(
+    doc_id: uuid.UUID,
+    doc_filename: str,
+    doc_workspace_id: Optional[uuid.UUID],
+    doc_folder_id: Optional[uuid.UUID],
+    doc_extension: str,
+    doc_created_at_iso: Optional[str],
+    file_full_path_str: str,
+    account_id: str
+):
+    """Tarea en segundo plano que extrae texto, ejecuta OCR acelerado por GPU e indexa en RAG."""
+    from core.database import SessionLocal, DocumentFolder
+    from utils.document_parser import extract_text_and_metadata_from_document
+    from core.memory_manager import delete_document_chunks, process_document_for_rag
+    from core.websocket_manager import send_personal_message
+
+    try:
+        with open(file_full_path_str, "rb") as f:
+            file_content = f.read()
+
+        async def on_ocr_progress(current_page: int, total_pages: int, percent: float, eta_str: str):
+            try:
+                await send_personal_message(account_id, {
+                    "type": "document_ocr_progress",
+                    "filename": doc_filename,
+                    "current_page": current_page,
+                    "total_pages": total_pages,
+                    "percent": round(percent, 1),
+                    "eta": eta_str
+                })
+            except Exception:
+                pass
+
+        extracted_text, parser_metadata = await extract_text_and_metadata_from_document(
+            doc_filename,
+            file_content,
+            progress_callback=on_ocr_progress
+        )
+
+        if not extracted_text or not extracted_text.strip():
+            logger.warning(f"El documento {doc_filename} no contiene texto extraíble.")
+            await send_personal_message(account_id, {
+                "type": "document_vectorization_failed",
+                "filename": doc_filename,
+                "message": f"El documento '{doc_filename}' no contiene texto extraíble o legible."
+            })
+            return
+
+        topic = build_onlyoffice_rag_topic(
+            folder_id=None,
+            folder_name=None,
+            workspace_id=doc_workspace_id,
+            account_id=account_id,
+        )
+        async with SessionLocal() as db_session:
+            if doc_folder_id:
+                folder = await db_session.get(DocumentFolder, doc_folder_id)
+                if folder:
+                    topic = build_onlyoffice_rag_topic(
+                        folder_id=folder.id,
+                        folder_name=folder.name,
+                        workspace_id=folder.workspace_id or doc_workspace_id,
+                        account_id=folder.account_id or account_id,
+                    )
+
+        # Eliminar chunks previos del mismo documento para evitar duplicados
+        await delete_document_chunks(
+            account_id=account_id,
+            file_name=doc_filename,
+            workspace_id=str(doc_workspace_id) if doc_workspace_id else None
+        )
+
+        metadata = {
+            "document_id": str(doc_id),
+            "workspace_id": str(doc_workspace_id) if doc_workspace_id else None,
+            "folder_id": str(doc_folder_id) if doc_folder_id else None,
+            "extension": doc_extension,
+            "created_at": doc_created_at_iso,
+            "file_name": doc_filename,
+        }
+        if parser_metadata:
+            metadata.update(parser_metadata)
+
+        chunks_processed = await process_document_for_rag(
+            file_name=doc_filename,
+            extracted_text=extracted_text,
+            topic=topic,
+            account_id=account_id,
+            metadata=metadata,
+            workspace_id=str(doc_workspace_id) if doc_workspace_id else None
+        )
+
+        logger.info(f"Documento '{doc_filename}' vectorizado exitosamente ({chunks_processed} fragmentos).")
+        await send_personal_message(account_id, {
+            "type": "document_vectorization_success",
+            "filename": doc_filename,
+            "message": f"Documento '{doc_filename}' añadido a la memoria correctamente ({chunks_processed} fragmentos).",
+            "chunks_processed": chunks_processed,
+            "topic": topic
+        })
+    except Exception as e:
+        logger.error(f"Error vectorizando documento {doc_filename} en segundo plano: {e}", exc_info=True)
+        try:
+            await send_personal_message(account_id, {
+                "type": "document_vectorization_failed",
+                "filename": doc_filename,
+                "message": f"Error al procesar '{doc_filename}': {str(e)}"
+            })
+        except Exception:
+            pass
+
+
 @router.post("/{document_id}/vectorize")
 async def vectorize_document(
     document_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     current_account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session)
 ):
-    """Vectoriza e indexa un documento de OnlyOffice en el sistema RAG."""
+    """Inicia la vectorización e indexación de un documento de OnlyOffice en segundo plano."""
     doc = await db.get(Document, document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Documento no encontrado")
@@ -1917,69 +2452,24 @@ async def vectorize_document(
     if not file_full_path.exists():
         raise HTTPException(status_code=404, detail="Archivo físico no encontrado")
 
-    try:
-        with open(file_full_path, "rb") as f:
-            file_content = f.read()
-    except Exception as e:
-        logger.error(f"Error al leer el archivo para vectorización: {e}")
-        raise HTTPException(status_code=500, detail="Error al leer el archivo en el servidor")
-
-    from utils.document_parser import extract_text_and_metadata_from_document
-    from core.memory_manager import delete_document_chunks, process_document_for_rag
-
-    try:
-        extracted_text, parser_metadata = await extract_text_and_metadata_from_document(doc.filename, file_content)
-    except Exception as e:
-        logger.error(f"Error al extraer texto del documento: {e}")
-        raise HTTPException(status_code=500, detail="Error al extraer texto del documento")
-
-    if not extracted_text or not extracted_text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="El documento no contiene texto extraíble. Verifique que no esté vacío o que el formato sea soportado (ej. DOCX)."
-        )
-
-    # Determinar el topic (colección)
-    topic = "general_documents"
-    if doc.folder_id:
-        folder = await db.get(DocumentFolder, doc.folder_id)
-        if folder and folder.name:
-            topic = folder.name
-
-    # Eliminar chunks previos del mismo documento para evitar duplicados
-    await delete_document_chunks(
-        account_id=current_account_id,
-        file_name=doc.filename,
-        workspace_id=str(doc.workspace_id) if doc.workspace_id else None
-    )
-
-    # Preparar metadatos para el RAG
-    metadata = {
-        "document_id": str(doc.id),
-        "workspace_id": str(doc.workspace_id) if doc.workspace_id else None,
-        "folder_id": str(doc.folder_id) if doc.folder_id else None,
-        "extension": doc.extension,
-        "created_at": doc.created_at.isoformat() if doc.created_at else None,
-        "file_name": doc.filename,
-    }
-    if parser_metadata:
-        metadata.update(parser_metadata)
-
-    # Llamar a la función de procesamiento RAG
-    chunks_processed = await process_document_for_rag(
-        file_name=doc.filename,
-        extracted_text=extracted_text,
-        topic=topic,
-        account_id=current_account_id,
-        metadata=metadata,
-        workspace_id=str(doc.workspace_id) if doc.workspace_id else None
+    background_tasks.add_task(
+        _async_vectorize_document_task,
+        doc.id,
+        doc.filename,
+        doc.workspace_id,
+        doc.folder_id,
+        doc.extension,
+        doc.created_at.isoformat() if doc.created_at else None,
+        str(file_full_path),
+        current_account_id
     )
 
     return {
-        "message": "Documento vectorizado e indexado correctamente",
-        "chunks_processed": chunks_processed,
-        "topic": topic
+        "message": f"Procesamiento de '{doc.filename}' iniciado en segundo plano.",
+        "status": "processing",
+        "document_id": str(doc.id)
     }
+
 
 
 @router.put("/{document_id}")
@@ -2064,11 +2554,13 @@ async def update_document_content(
     if parser_metadata:
         metadata.update(parser_metadata)
 
-    topic = "general_documents"
-    if doc.folder_id:
-        folder = await db.get(DocumentFolder, doc.folder_id)
-        if folder and folder.name:
-            topic = folder.name
+    folder = await db.get(DocumentFolder, doc.folder_id) if doc.folder_id else None
+    topic = build_onlyoffice_rag_topic(
+        folder_id=doc.folder_id,
+        folder_name=folder.name if folder else None,
+        workspace_id=doc.workspace_id,
+        account_id=doc.account_id,
+    )
 
     await process_document_for_rag(
         file_name=doc.filename,
@@ -2084,3 +2576,188 @@ async def update_document_content(
         "document_id": str(doc.id),
         "updated_at": doc.updated_at.isoformat()
     }
+
+
+@router.post("/save-as-copy")
+async def save_as_copy(
+    payload: SaveAsCopyRequest,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """Guarda una copia o archivo convertido dentro de una carpeta seleccionada de la nube."""
+    account_id_uuid = uuid.UUID(current_account_id)
+
+    # 1. Verificar carpeta de destino si se especificó
+    target_folder_id: Optional[uuid.UUID] = None
+    if payload.folder_id and payload.folder_id not in ("null", "root", "none", ""):
+        try:
+            target_folder_id = uuid.UUID(payload.folder_id)
+            folder = await db.get(DocumentFolder, target_folder_id)
+            if not folder or not await _can_access_folder(folder, current_account_id, db):
+                raise HTTPException(status_code=403, detail="No tienes acceso a la carpeta seleccionada")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="ID de carpeta inválido")
+
+    # 2. Verificar workspace de destino si se especificó
+    target_ws_id: Optional[uuid.UUID] = None
+    if payload.workspace_id and payload.workspace_id not in ("none", "null", ""):
+        try:
+            target_ws_id = uuid.UUID(payload.workspace_id)
+            if not await check_workspace_permission(current_account_id, str(target_ws_id), db, required_roles=["owner", "editor"]):
+                raise HTTPException(status_code=403, detail="No tienes permisos en el workspace seleccionado")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="ID de workspace inválido")
+
+    # 3. Formatear extensión y nombre
+    target_ext = payload.target_extension.strip().lstrip('.').lower()
+    clean_name = payload.filename.strip()
+    if clean_name.lower().endswith(f".{target_ext}"):
+        filename = clean_name
+    else:
+        filename = f"{clean_name}.{target_ext}"
+
+    # 4. Obtener contenido binario del documento
+    file_bytes: Optional[bytes] = None
+
+    if payload.source_url:
+        try:
+            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+                res = await client.get(payload.source_url)
+                res.raise_for_status()
+                file_bytes = res.content
+        except Exception as e:
+            logger.error(f"Error descargando archivo desde source_url {payload.source_url}: {e}")
+            raise HTTPException(status_code=400, detail=f"No se pudo descargar el archivo desde OnlyOffice: {str(e)}")
+
+    if not file_bytes and payload.document_id:
+        source_doc_id = uuid.UUID(payload.document_id)
+        source_doc = await db.get(Document, source_doc_id)
+        if not source_doc or not await _can_access_document(source_doc, current_account_id, db):
+            raise HTTPException(status_code=404, detail="Documento original no encontrado o sin acceso")
+
+        source_path = resolve_onlyoffice_file_path(
+            account_id=str(source_doc.account_id),
+            filename=source_doc.filename,
+            stored_filepath=source_doc.filepath,
+        )
+
+        if not os.path.exists(source_path):
+            raise HTTPException(status_code=404, detail="Archivo físico original no encontrado")
+
+        if source_doc.extension.lower() == target_ext:
+            with open(source_path, "rb") as f:
+                file_bytes = f.read()
+        else:
+            # Invocar ConvertService de OnlyOffice para conversión de formato
+            onlyoffice_api_url = os.getenv("ONLYOFFICE_URL", "/onlyoffice")
+            onlyoffice_internal_backend = os.getenv("ONLYOFFICE_INTERNAL_BACKEND", settings.internal_api_server_url)
+            backend_url = onlyoffice_internal_backend.rstrip('/')
+
+            source_file_url = f"{backend_url}/api/onlyoffice/download/{source_doc.id}"
+
+            convert_url = f"{onlyoffice_api_url.rstrip('/')}/ConvertService.ashx"
+            convert_payload = {
+                "async": False,
+                "filetype": source_doc.extension.lower(),
+                "key": f"{source_doc.id}-{datetime.utcnow().timestamp()}",
+                "outputtype": target_ext,
+                "title": filename,
+                "url": source_file_url
+            }
+
+            jwt_secret = os.getenv("ONLYOFFICE_JWT_SECRET")
+            headers = {"Accept": "application/json", "Content-Type": "application/json"}
+            if jwt_secret:
+                token = jwt.encode(convert_payload, jwt_secret, algorithm="HS256")
+                token_str = token if isinstance(token, str) else token.decode("utf-8")
+                convert_payload["token"] = token_str
+                headers["Authorization"] = f"Bearer {token_str}"
+
+            try:
+                async with httpx.AsyncClient(timeout=90.0) as client:
+                    c_res = await client.post(convert_url, json=convert_payload, headers=headers)
+                    c_res.raise_for_status()
+                    c_data = c_res.json()
+                    converted_url = c_data.get("fileUrl")
+                    if converted_url:
+                        dl_res = await client.get(converted_url)
+                        dl_res.raise_for_status()
+                        file_bytes = dl_res.content
+            except Exception as cv_err:
+                logger.warning(f"ConvertService no disponible ({cv_err}), realizando copia directa: {cv_err}")
+                with open(source_path, "rb") as f:
+                    file_bytes = f.read()
+
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="No se pudo obtener ni generar el contenido del archivo")
+
+    # 5. Almacenar archivo físicamente
+    unique_filename = f"{uuid.uuid4()}.{target_ext}"
+    account_obj = await db.get(Account, account_id_uuid)
+    cloud_storage_path = getattr(account_obj, "cloud_storage_path", None)
+    user_dir = ensure_onlyoffice_account_dir(current_account_id, cloud_storage_path=cloud_storage_path)
+    file_path = user_dir / unique_filename
+
+    with open(file_path, "wb") as f:
+        f.write(file_bytes)
+
+    rel_path = build_onlyoffice_relative_path(current_account_id, unique_filename)
+
+    # 6. Crear entrada Document en la BD
+    new_doc = Document(
+        account_id=account_id_uuid,
+        folder_id=target_folder_id,
+        workspace_id=target_ws_id,
+        filename=filename,
+        file_path=rel_path,
+        extension=target_ext,
+        updated_at=datetime.utcnow()
+    )
+    db.add(new_doc)
+    await db.commit()
+    await db.refresh(new_doc)
+
+    # 7. RAG Indexing
+    try:
+        extracted_text, parser_metadata = extract_text_and_metadata_from_document(str(file_path))
+        if extracted_text and extracted_text.strip():
+            metadata = {
+                "document_id": str(new_doc.id),
+                "workspace_id": str(new_doc.workspace_id) if new_doc.workspace_id else None,
+                "folder_id": str(new_doc.folder_id) if new_doc.folder_id else None,
+                "extension": new_doc.extension,
+                "created_at": new_doc.created_at.isoformat() if new_doc.created_at else None,
+                "file_name": new_doc.filename,
+            }
+            if parser_metadata:
+                metadata.update(parser_metadata)
+
+            folder = await db.get(DocumentFolder, target_folder_id) if target_folder_id else None
+            topic = build_onlyoffice_rag_topic(
+                folder_id=target_folder_id,
+                folder_name=folder.name if folder else None,
+                workspace_id=target_ws_id or new_doc.workspace_id,
+                account_id=current_account_id,
+            )
+
+            await process_document_for_rag(
+                file_name=new_doc.filename,
+                extracted_text=extracted_text,
+                topic=topic,
+                account_id=current_account_id,
+                metadata=metadata,
+                workspace_id=str(new_doc.workspace_id) if new_doc.workspace_id else None
+            )
+    except Exception as rag_err:
+        logger.warning(f"Error procesando RAG para {filename}: {rag_err}")
+
+    return {
+        "id": str(new_doc.id),
+        "filename": new_doc.filename,
+        "extension": new_doc.extension,
+        "folder_id": str(new_doc.folder_id) if new_doc.folder_id else None,
+        "workspace_id": str(new_doc.workspace_id) if new_doc.workspace_id else None,
+        "created_at": new_doc.created_at.isoformat(),
+        "file_size": len(file_bytes)
+    }
+

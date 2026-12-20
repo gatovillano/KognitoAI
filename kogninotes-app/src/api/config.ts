@@ -2,11 +2,62 @@
 import axios from 'axios';
 import { storage } from '../utils/storage';
 
-// Cambia esta URL por la IP de tu servidor o dominio
-export const API_URL = 'https://apibase.cuerpolibre.cl/api';
+export const DEFAULT_API_URL = 'https://apibase.cuerpolibre.cl/api';
+const SERVER_URL_KEY = 'serverUrl';
+
+let currentApiUrl = DEFAULT_API_URL;
+
+/**
+ * Normaliza la URL de la instancia.
+ * Acepta formatos como:
+ * - https://apibase.cuerpolibre.cl
+ * - https://apibase.cuerpolibre.cl/
+ * - https://apibase.cuerpolibre.cl/api
+ * - apibase.cuerpolibre.cl
+ */
+export const normalizeApiUrl = (input: string): string => {
+    let url = (input || '').trim();
+    if (!url) return DEFAULT_API_URL;
+
+    // Añadir esquema si falta
+    if (!/^https?:\/\//i.test(url)) {
+        url = `https://${url}`;
+    }
+
+    // Quitar slashes finales
+    url = url.replace(/\/+$/, '');
+
+    // Asegurar sufijo /api (el backend lo espera como prefijo base)
+    if (!/\/api$/i.test(url)) {
+        url = `${url}/api`;
+    }
+
+    return url;
+};
+
+export const getApiUrl = (): string => currentApiUrl;
+
+export const setApiUrl = async (url: string): Promise<string> => {
+    const normalized = normalizeApiUrl(url);
+    currentApiUrl = normalized;
+    api.defaults.baseURL = normalized;
+    await storage.setItem(SERVER_URL_KEY, normalized);
+    return normalized;
+};
+
+export const loadApiUrl = async (): Promise<string> => {
+    try {
+        const saved = await storage.getItem(SERVER_URL_KEY);
+        currentApiUrl = saved ? normalizeApiUrl(saved) : DEFAULT_API_URL;
+    } catch {
+        currentApiUrl = DEFAULT_API_URL;
+    }
+    api.defaults.baseURL = currentApiUrl;
+    return currentApiUrl;
+};
 
 const api = axios.create({
-    baseURL: API_URL,
+    baseURL: currentApiUrl,
     headers: {
         'Content-Type': 'application/json',
     },
@@ -14,6 +65,8 @@ const api = axios.create({
 
 // Interceptor para añadir el token a las peticiones
 api.interceptors.request.use(async (config) => {
+    // Asegurar baseURL actualizada (por si se cargó después de crear la instancia)
+    config.baseURL = currentApiUrl;
     const token = await storage.getItem('userToken');
     if (token) {
         config.headers.Authorization = `Bearer ${token}`;
@@ -67,7 +120,7 @@ api.interceptors.response.use(
 
                 // Llamar al endpoint de refresh con el token actual
                 const refreshResponse = await axios.post(
-                    `${API_URL}/auth/refresh-token`,
+                    `${getApiUrl()}/auth/refresh-token`,
                     {},
                     { headers: { Authorization: `Bearer ${currentToken}` } }
                 );

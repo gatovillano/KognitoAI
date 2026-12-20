@@ -8,17 +8,25 @@ import { AgendaEvent, TaskResponse } from './types';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { toast } from 'sonner';
 import { GanttChartSquare, Info } from 'lucide-react';
+import { toZonedWallDate } from '@/lib/timezone';
 
-export function GanttView() {
+export function GanttView({ timeZone = 'UTC', workspaceId }: { timeZone?: string; workspaceId?: string }) {
   const [items, setItems] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const fetchItems = useCallback(async () => {
     setIsLoading(true);
     try {
+      const eventsPayload: { include_past: boolean; workspace_id?: string } = { include_past: true };
+      const tasksParams: { workspace_id?: string } = {};
+      if (workspaceId) {
+        eventsPayload.workspace_id = workspaceId;
+        tasksParams.workspace_id = workspaceId;
+      }
+
       const [eventsResponse, tasksResponse] = await Promise.all([
-        apiClient.post('/api/list-events', { include_past: true }),
-        apiClient.get('/api/tasks')
+        apiClient.post('/api/list-events', eventsPayload),
+        apiClient.get('/api/tasks', { params: tasksParams })
       ]);
 
       const columns = [
@@ -35,8 +43,8 @@ export function GanttView() {
       const rows: any[] = [];
 
       eventsResponse.data.filter((event: AgendaEvent) => event.status !== 'Completado').forEach((event: AgendaEvent) => {
-        const start = new Date(event.event_datetime_local);
-        const end = event.end_date ? new Date(event.end_date) : new Date(start.getTime() + 60 * 60 * 1000);
+        const start = toZonedWallDate(event.event_datetime_utc || event.event_datetime_local, timeZone);
+        const end = event.end_date ? toZonedWallDate(event.end_date, timeZone) : new Date(start.getTime() + 60 * 60 * 1000);
         
         rows.push([
           `event-${event.id}`,
@@ -51,8 +59,8 @@ export function GanttView() {
       });
 
       tasksResponse.data.filter((task: TaskResponse) => !task.is_completed).forEach((task: TaskResponse) => {
-        const start = task.start_date ? new Date(task.start_date) : new Date(task.created_at);
-        const end = task.end_date ? new Date(task.end_date) : (task.due_date ? new Date(task.due_date) : new Date(start.getTime() + 24 * 60 * 60 * 1000));
+        const start = task.start_date ? toZonedWallDate(task.start_date, timeZone) : toZonedWallDate(task.created_at, timeZone);
+        const end = task.end_date ? toZonedWallDate(task.end_date, timeZone) : (task.due_date ? toZonedWallDate(task.due_date, timeZone) : new Date(start.getTime() + 24 * 60 * 60 * 1000));
         
         rows.push([
           `task-${task.id}`,
@@ -73,7 +81,7 @@ export function GanttView() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [timeZone, workspaceId]);
 
   useEffect(() => {
     fetchItems();

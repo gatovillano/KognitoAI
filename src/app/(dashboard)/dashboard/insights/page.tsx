@@ -15,6 +15,7 @@ import Link from 'next/link';
 interface Insight {
   id: string;
   type: string;
+  title?: string;
   summary: string;
   created_at: string;
   related_items: any[];
@@ -78,7 +79,7 @@ export default function AllInsightsPage() {
                 <CardHeader>
                   <div className="flex items-center gap-2">
                      {getInsightIcon(insight.type)}
-                     <CardTitle className="text-base">{insight.type.charAt(0).toUpperCase() + insight.type.slice(1)}</CardTitle>
+                     <CardTitle className="text-base">{insight.title || (insight.type.charAt(0).toUpperCase() + insight.type.slice(1))}</CardTitle>
                   </div>
                 </CardHeader>
                 <CardContent className="flex-grow flex flex-col justify-between">

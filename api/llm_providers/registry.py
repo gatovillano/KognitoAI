@@ -17,6 +17,8 @@ from .azure_provider import AzureProvider
 from .kilocode_provider import KilocodeProvider
 from .nvidia_provider import NvidiaProvider
 from .huggingface_provider import HuggingFaceProvider
+from .inceptionlabs_provider import InceptionLabsProvider
+from .antigravity_provider import AntigravityProvider
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,9 @@ class ProviderRegistry:
 
     def __init__(self):
         self._providers: Dict[str, LLMProviderStrategy] = {
+            "antigravity": AntigravityProvider(),
+            "google_antigravity": AntigravityProvider(),
+            "google-antigravity": AntigravityProvider(),
             "openrouter": OpenRouterProvider(),
             "openai": OpenAIProvider(),
             "anthropic": AnthropicProvider(),
@@ -36,13 +41,19 @@ class ProviderRegistry:
             "cerebras": CerebrasProvider(),
             "ollama": OllamaProvider(),
             "ollama_cloud": OllamaCloudProvider(),
+            "ollama-cloud": OllamaCloudProvider(),
             "openai_compatible": OpenAICompatibleProvider(),
+            "openai-compatible": OpenAICompatibleProvider(),
             "azure": AzureProvider(),
             "kilocode": KilocodeProvider(),
             "nvidia": NvidiaProvider(),
             "huggingface": HuggingFaceProvider(),
+            "hugging-face": HuggingFaceProvider(),
+            "inceptionlabs": InceptionLabsProvider(),
             # Alias para compatibilidad con llamadas existentes
             "google": GeminiProvider(),
+            "google_ai_studio": GeminiProvider(),
+            "google-ai-studio": GeminiProvider(),
         }
 
     def register_provider(self, name: str, provider: LLMProviderStrategy):

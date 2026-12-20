@@ -1,10 +1,11 @@
 import { ShareAnalysisDialog } from '@/components/ShareAnalysisDialog';
 import { MessageSquare } from 'lucide-react';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useRouter } from 'next/navigation';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Analysis, AnalysisType, Insight, Question, CollectionAnalysis, DocumentAnalysisResult as SingleTextAnalysis, DocumentSummaryResult, CollectionConnection, ThemeReference, ThemeQuote, CodeAnalysisResultFrontend, NoteCollectionAnalysisResult, NoteAnalysisResult, DeepResearchAnalysisResult, ProactiveInsightResult, ComprehensiveWebAnalysisResult, ScopedRagAnalysisResult } from '@/lib/models';
-import { Lightbulb, Workflow, ScrollText, Megaphone, Target, BarChart3, TrendingUp, FlaskConical, Puzzle, Goal, LibraryBig, Bot, CircleCheck, Info, Sparkles, XCircle, FileWarning, HelpCircle, Brain, Network, Volume2, Loader2, Pause, Calendar, AlertTriangle, Expand, Atom, FileText, Settings, GitBranch, Activity, Trash2, Zap, ExternalLink, Download } from 'lucide-react';
+import { Lightbulb, Workflow, ScrollText, Megaphone, Target, BarChart3, TrendingUp, FlaskConical, Puzzle, Goal, LibraryBig, Bot, CircleCheck, Info, Sparkles, XCircle, FileWarning, HelpCircle, Brain, Network, Volume2, Loader2, Pause, Calendar, AlertTriangle, Expand, Atom, FileText, Settings, GitBranch, Activity, Trash2, Zap, ExternalLink, Download, Save } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -485,6 +486,11 @@ const getAnalysisTypeLabel = (type: AnalysisType) => {
   }
 };
 
+// Los insights proactivos muestran su mensaje completo dentro del contenido,
+// por lo que no se repite como descripción bajo el título del diálogo.
+const isProactiveInsightType = (type?: string | null) =>
+  type === 'insight' || type === 'proactive_insight' || type === 'proactive_insight_manual';
+
 
 interface AnalysisCommonFieldsProps {
   analysis: Analysis;
@@ -699,6 +705,7 @@ export const SectionTTSButton: React.FC<SectionTTSButtonProps> = ({
 
 
 export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ analysis: initialAnalysis, isOpen, onOpenChange, onAnalysisDeleted }) => {
+  const router = useRouter();
   const [currentAnalysis, setCurrentAnalysis] = useState<Analysis | null>(initialAnalysis);
   const [isQuestionsDialogOpen, setIsQuestionsDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('summary');
@@ -731,6 +738,7 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
   const exportToPdf = async () => {
     if (!currentAnalysis) return;
     setIsPdfExporting(true);
+    const toastId = toast.loading("Generando documento PDF y guardando en Documentos...");
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('token') : '';
 
@@ -777,7 +785,7 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
       }
 
       if (!content) {
-        toast.error("No se encontró contenido detallado para exportar.");
+        toast.error("No se encontró contenido detallado para exportar.", { id: toastId });
         setIsPdfExporting(false);
         return;
       }
@@ -786,18 +794,40 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
         title: currentAnalysis.title || "Informe de Análisis",
         final_report: content,
         sources: sources,
-        recommendations: recommendations
+        recommendations: recommendations,
+        workspace_id: (currentAnalysis as any).workspace_id || (currentAnalysis as any).result_payload?.workspace_id || null
       });
 
       const data = response.data;
-      if (data.url) {
-        window.open(data.url, '_blank');
+      if (data.status === "success" || data.document_id || data.url) {
+        toast.success("PDF guardado en Documentos exitosamente", {
+          id: toastId,
+          description: data.filename 
+            ? `Se guardó "${data.filename}" en tu nube de Documentos.` 
+            : "El informe está disponible en tu sección de Documentos.",
+          action: {
+            label: "Ver en Documentos",
+            onClick: () => {
+              if (data.document_id) {
+                router.push(`/documents?open=${data.document_id}`);
+              } else {
+                router.push('/documents');
+              }
+            }
+          }
+        });
       } else {
-        toast.error("No se pudo generar el PDF");
+        toast.error("No se pudo guardar el PDF en Documentos", {
+          id: toastId,
+          description: data.detail || "Ocurrió un error inesperado al generar el PDF."
+        });
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error exporting PDF:", error);
-      toast.error("Error al exportar PDF");
+      toast.error("Error al exportar PDF. Por favor, intenta de nuevo.", {
+        id: toastId,
+        description: error.response?.data?.detail || "Error en el servidor al generar el documento."
+      });
     } finally {
       setIsPdfExporting(false);
     }
@@ -1231,17 +1261,66 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
 
       case 'insight':
       case 'proactive_insight_manual':
-      case 'proactive_insight':
-        let insightData = currentAnalysis.full_data || currentAnalysis.result;
-        let actualInsightResult: ProactiveInsightResult;
+      case 'proactive_insight': {
+        let insightData: any = currentAnalysis.full_data || currentAnalysis.result || {};
 
-        // Si insightData es un objeto y tiene una propiedad 'insight', la usamos.
-        // Esto maneja el caso en que el backend lo envuelve.
-        if (typeof insightData === 'object' && insightData !== null && 'insight' in insightData) {
-          actualInsightResult = insightData.insight as ProactiveInsightResult;
-        } else {
-          actualInsightResult = insightData as ProactiveInsightResult;
+        // Algunos backends devuelven full_data como JSON serializado o envuelto en { insight: ... }
+        if (typeof insightData === 'string') {
+          try {
+            insightData = JSON.parse(insightData);
+          } catch {
+            insightData = {};
+          }
         }
+        if (insightData && typeof insightData === 'object' && 'insight' in insightData) {
+          insightData = insightData.insight || {};
+        }
+
+        const insightObj: Record<string, any> =
+          insightData && typeof insightData === 'object' ? insightData : {};
+
+        const normalizeRelatedItems = (value: any): any[] => {
+          if (Array.isArray(value)) return value;
+          if (value && typeof value === 'object' && Array.isArray(value.items)) return value.items;
+          return [];
+        };
+
+        const fromInsight = normalizeRelatedItems(insightObj.related_items);
+        const fromAnalysis = normalizeRelatedItems((currentAnalysis as any).related_items);
+        const relatedItems = fromInsight.length > 0 ? fromInsight : fromAnalysis;
+
+        const topConfidence = (currentAnalysis as any).confidence_score;
+        const rawConfidence =
+          insightObj.confidence_score ??
+          topConfidence;
+        let confidenceScore = rawConfidence === null || rawConfidence === undefined
+          ? Number.NaN
+          : Number(rawConfidence);
+        // Si el resultado embebido trae un 0 de relleno pero el análisis trae
+        // la confianza real, priorizar el dato real.
+        if ((!Number.isFinite(confidenceScore) || confidenceScore === 0) &&
+            typeof topConfidence === 'number' && topConfidence > 0) {
+          confidenceScore = topConfidence;
+        }
+
+        const actualInsightResult: ProactiveInsightResult = {
+          ...insightObj,
+          type: insightObj.type || insightObj.insight_type || currentAnalysis.type || 'insight',
+          insight_message:
+            insightObj.insight_message ||
+            insightObj.summary ||
+            currentAnalysis.summary ||
+            '',
+          confidence_score: confidenceScore,
+          action_suggestion:
+            insightObj.action_suggestion ||
+            (currentAnalysis as any).action_suggestion ||
+            '',
+          innovation_potential:
+            insightObj.innovation_potential ||
+            (currentAnalysis as any).innovation_potential,
+          related_items: relatedItems,
+        };
 
         return (
           <ProactiveInsightAnalysis
@@ -1252,6 +1331,7 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
             activeText={activeText}
           />
         );
+      }
 
       case 'comprehensive_web_analysis':
         const analysisData = currentAnalysis.full_data;
@@ -1377,19 +1457,25 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
                   )}
                 </Button>
               </div>
-              <DialogDescription className="mt-2 text-md text-muted-foreground" asChild>
-                <div className="break-words max-h-[100px] overflow-y-auto">
-                  {currentAnalysis.type === 'gap_development' ? (
-                    <span>{currentAnalysis.title}</span>
-                  ) : currentAnalysis.type === 'code' || currentAnalysis.type.startsWith('code_') ? (
-                    <span>Análisis técnico detallado de la estructura, dependencias y calidad del repositorio.</span>
-                  ) : (
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {currentAnalysis.summary || "Detalles del análisis."}
-                    </ReactMarkdown>
-                  )}
-                </div>
-              </DialogDescription>
+              {isProactiveInsightType(currentAnalysis.type) ? (
+                <DialogDescription className="sr-only">
+                  {currentAnalysis.title}
+                </DialogDescription>
+              ) : (
+                <DialogDescription className="mt-2 text-md text-muted-foreground" asChild>
+                  <div className="break-words max-h-[100px] overflow-y-auto">
+                    {currentAnalysis.type === 'gap_development' ? (
+                      <span>{currentAnalysis.title}</span>
+                    ) : currentAnalysis.type === 'code' || currentAnalysis.type.startsWith('code_') ? (
+                      <span>Análisis técnico detallado de la estructura, dependencias y calidad del repositorio.</span>
+                    ) : (
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {currentAnalysis.summary || "Detalles del análisis."}
+                      </ReactMarkdown>
+                    )}
+                  </div>
+                </DialogDescription>
+              )}
             </div>
             <div className="flex-shrink-0 flex items-center gap-1">
 
@@ -1475,8 +1561,8 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
                 disabled={isPdfExporting}
                 className="gap-2"
               >
-                {isPdfExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                Exportar PDF
+                {isPdfExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                Guardar PDF en Documentos
               </Button>
               {currentAnalysis && (currentAnalysis.type === 'neural_insight' || currentAnalysis.type === 'proactive_insight') ? (
                 <>

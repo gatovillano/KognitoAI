@@ -9,7 +9,10 @@ sys.path.append(os.getcwd())
 
 from core.database import SessionLocal
 from utils.db_session import DBSession
-from knowledge_graph.memory_graph_processor import process_memory_batches
+from knowledge_graph.memory_graph_processor import (
+    process_memory_batches,
+    reset_memories_processed_flag,
+)
 import logging
 
 # Configure logging
@@ -31,20 +34,9 @@ async def reprocess_memories():
             str_account_id = str(account_id)
             logger.info(f"🔄 [{i+1}/{len(account_ids)}] Procesando cuenta: {str_account_id}")
             
-            # 2. Resetear el flag is_graph_processed para memorias
-            reset_query = text("""
-                UPDATE langchain_pg_embedding
-                SET is_graph_processed = false
-                WHERE account_id = :account_id 
-                AND (
-                    cmetadata->>'type' IN ('user_memory', 'user_memory_proactive_llm', 'agent_memory', 'chat_summary')
-                )
-            """)
-            
-            result = await db.execute(reset_query, {"account_id": str_account_id})
-            count = result.rowcount
+            # 2. Resetear el flag is_graph_processed para todos los tipos de memoria soportados
+            count = await reset_memories_processed_flag(str_account_id)
             logger.info(f"   ↪️  Se marcaron {count} memorias para reprocesar en esta cuenta.")
-            await db.commit()
             
             # 3. Ejecutar el procesamiento por lotes
             if count > 0:

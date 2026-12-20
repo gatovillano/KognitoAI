@@ -1,0 +1,1034 @@
+/* ==========================================================================
+   Kognito A.I. (Kognito Cloud — Beta Gratuita)
+   Sistema Visual Oficial v3 — "Mesa de Trabajo Clara — Papel que Responde"
+   100% Modo Día · WCAG AA · Ergonomía TDAH
+   ========================================================================== */
+
+:root {
+  /* Superficies y bordes */
+  --k-bg: #F6F4EF;
+  --k-surface: #FFFFFF;
+  --k-border-subtle: #E7E2D6;
+  --k-border-hover: #CFC8B8;
+
+  /* Tipografía y texto */
+  --k-text-primary: #0A0F1A;
+  --k-text-secondary: #4B5563;
+  --k-text-muted: #5C677A;
+
+  /* Acción principal (CTA único) */
+  --k-blue: #2D5BFF;
+  --k-blue-hover: #1E46E0;
+
+  /* Traza de verificación y citas */
+  --k-trace-line: #0F9D8E;
+  --k-cite-text: #0E7C70;
+  --k-cite-bg: #E6F8F5;
+  --k-cite-border: #99E6DC;
+
+  /* Alerta "La Prueba del No" */
+  --k-warn-line: #B9720D;
+  --k-warn-text: #9A5B06;
+  --k-warn-bg: #FEF6E7;
+  --k-warn-border: #F5D69E;
+
+  /* Familias tipográficas */
+  --font-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Layout */
+  --container-max: 1152px;
+  --header-height: 64px;
+}
+
+/* Reset limpio y accesible */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  color-scheme: light;
+  background-color: var(--k-bg);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--k-bg);
+  color: var(--k-text-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3, h4, p, ul, ol, figure {
+  margin: 0;
+}
+
+ul, ol {
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--k-blue);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/* Enlace de salto para accesibilidad */
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 16px;
+  z-index: 200;
+  padding: 10px 16px;
+  background-color: var(--k-text-primary);
+  color: var(--k-surface);
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 8px;
+}
+
+.skip-link:focus {
+  top: 12px;
+}
+
+/* Contenedor principal */
+.k-container {
+  width: 100%;
+  max-width: var(--container-max);
+  margin-inline: auto;
+  padding-inline: 24px;
+}
+
+/* ==========================================================================
+   1. HEADER STICKY (64px)
+   ========================================================================== */
+.k-header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: var(--header-height);
+  background-color: var(--k-bg);
+  border-bottom: 1px solid var(--k-border-subtle);
+}
+
+.k-header-inner {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.k-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.k-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.k-brand-name {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--k-text-primary);
+  line-height: 1;
+}
+
+.k-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background-color: var(--k-surface);
+  border: 1px solid var(--k-border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--k-text-muted);
+  line-height: 1.2;
+}
+
+.k-nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+
+.k-nav-link {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--k-text-secondary);
+  transition: color 0.15s ease;
+}
+
+.k-nav-link:hover {
+  color: var(--k-text-primary);
+}
+
+/* Botones CTA */
+.k-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background-color: var(--k-blue);
+  color: #FFFFFF;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.k-cta:hover {
+  background-color: var(--k-blue-hover);
+}
+
+.k-cta:active {
+  transform: translateY(1px);
+}
+
+.k-cta--compact {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 13.5px;
+  border-radius: 8px;
+}
+
+.k-cta--primary {
+  height: 52px;
+  padding: 0 24px;
+  font-size: 15.5px;
+  border-radius: 10px;
+}
+
+/* ==========================================================================
+   2. HERO LANDING (12 COLS, MIN-HEIGHT 640px DESKTOP)
+   ========================================================================== */
+.k-hero-section {
+  padding-top: 40px;
+  padding-bottom: 48px;
+}
+
+.k-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 40px;
+  align-items: center;
+  min-height: 552px; /* + padding = >= 640px desktop */
+}
+
+.k-hero-copy {
+  grid-column: span 7;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.k-eyebrow-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background-color: var(--k-cite-bg);
+  border: 1px solid var(--k-cite-border);
+  color: var(--k-cite-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+  margin-bottom: 22px;
+}
+
+.k-hero-title {
+  font-family: var(--font-display);
+  font-size: 52px;
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  color: var(--k-text-primary);
+  max-width: 16ch;
+  margin-bottom: 20px;
+}
+
+.k-hero-subtitle {
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1.58;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+  margin-bottom: 28px;
+}
+
+.k-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.k-cta-note {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--k-cite-text);
+}
+
+.k-beta-notice {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--k-text-muted);
+  max-width: 54ch;
+}
+
+/* Columna derecha (5 cols) — Tarjeta "La Traza Doble" */
+.k-hero-card-col {
+  grid-column: span 5;
+}
+
+.k-trace-card {
+  background-color: var(--k-surface);
+  border: 1.5px solid var(--k-border-hover);
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.k-trace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--k-border-subtle);
+  flex-wrap: wrap;
+}
+
+.k-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: var(--k-cite-bg);
+  border: 1px solid var(--k-cite-border);
+  color: var(--k-cite-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.k-status-dot {
+  font-size: 9px;
+  line-height: 1;
+}
+
+.k-workspace-label {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--k-text-muted);
+}
+
+.k-trace-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Estado 1: Conector vertical sólido 2px #0F9D8E */
+.k-trace-flow {
+  position: relative;
+  padding-left: 16px;
+  border-left: 2px solid var(--k-trace-line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.k-trace-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.k-trace-step-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--k-text-muted);
+  text-transform: uppercase;
+}
+
+.k-trace-question {
+  font-size: 14.5px;
+  font-style: italic;
+  line-height: 1.5;
+  color: var(--k-text-secondary);
+}
+
+.k-trace-answer-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.k-trace-answer {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--k-text-primary);
+  line-height: 1.3;
+}
+
+.k-cite-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background-color: var(--k-cite-bg);
+  border: 1px solid var(--k-cite-border);
+  color: var(--k-cite-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+/* Estado 2: Sub-banda "La Prueba del No" */
+.k-no-proof {
+  background-color: var(--k-warn-bg);
+  border: 1px solid var(--k-warn-border);
+  border-left: 3px dashed var(--k-warn-line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.k-no-proof-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--k-warn-text);
+  text-transform: uppercase;
+}
+
+.k-no-proof-text {
+  font-size: 13.5px;
+  font-style: italic;
+  line-height: 1.5;
+  color: var(--k-warn-text);
+}
+
+/* Pie — Constancia de Fuente Fase 1 (2x2, JetBrains Mono 11px) */
+.k-trace-footer {
+  background-color: var(--k-bg);
+  border-top: 1px solid var(--k-border-subtle);
+  padding: 12px 18px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--k-text-muted);
+}
+
+.k-trace-meta-item strong {
+  font-weight: 500;
+  color: var(--k-text-primary);
+}
+
+/* ==========================================================================
+   FRANJA DE CONFIANZA (AL PIE DEL HERO)
+   ========================================================================== */
+.k-trust-strip {
+  margin-top: 40px;
+  background-color: var(--k-surface);
+  border: 1px solid var(--k-border-subtle);
+  border-radius: 14px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  scroll-margin-top: 88px;
+}
+
+.k-trust-item {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.k-trust-item + .k-trust-item {
+  border-left: 1px solid var(--k-border-subtle);
+}
+
+.k-trust-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.k-trust-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background-color: var(--k-cite-bg);
+  color: var(--k-cite-text);
+  flex-shrink: 0;
+}
+
+.k-trust-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--k-text-primary);
+}
+
+.k-trust-desc {
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+}
+
+/* ==========================================================================
+   3. SECCIÓN "LA PIEZA DEL ALIVIO" (#como-funciona)
+   ========================================================================== */
+.k-section {
+  padding-block: 72px;
+  border-top: 1px solid var(--k-border-subtle);
+  scroll-margin-top: 64px;
+}
+
+.k-eyebrow {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-text-muted);
+  margin-bottom: 16px;
+}
+
+.k-relief-box {
+  background-color: var(--k-surface);
+  border: 1px solid var(--k-border-subtle);
+  border-radius: 16px;
+  padding: 40px 36px;
+  text-align: center;
+}
+
+.k-relief-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px 18px;
+  margin-bottom: 24px;
+}
+
+.k-relief-item {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--k-text-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: var(--k-border-hover);
+}
+
+.k-relief-sep {
+  color: var(--k-border-hover);
+  font-weight: 400;
+  user-select: none;
+}
+
+.k-relief-close {
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--k-cite-text);
+  line-height: 1.2;
+}
+
+.k-relief-sub {
+  margin-top: 8px;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--k-text-primary);
+}
+
+/* ==========================================================================
+   4. SECCIÓN "6 MÓDULOS ACTIVOS DEL MVP" (#que-incluye)
+   ========================================================================== */
+.k-section-header {
+  margin-bottom: 36px;
+}
+
+.k-section-title {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--k-text-primary);
+  max-width: 26ch;
+}
+
+.k-section-subtitle {
+  margin-top: 12px;
+  font-size: 16.5px;
+  line-height: 1.58;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+}
+
+/* ==========================================================================
+   3B. SECCIÓN "MEMORIA EN 3 CAPAS" (#memoria)
+   ========================================================================== */
+.k-memory-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.k-memory-card {
+  background-color: var(--k-surface);
+  border: 1.5px solid var(--k-border-hover);
+  border-radius: 14px;
+  padding: 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.k-memory-layer {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--k-cite-text);
+}
+
+.k-memory-title {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+  color: var(--k-text-primary);
+}
+
+.k-memory-desc {
+  font-size: 14.5px;
+  line-height: 1.58;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+}
+
+.k-memory-closing {
+  margin-top: 24px;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--k-text-muted);
+  text-align: center;
+}
+
+/* ==========================================================================
+   4B. SECCIÓN "¿PARA QUIÉN ESTÁ PENSADO?" (#sectores)
+   ========================================================================== */
+.k-sectors-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.k-sector-card {
+  background-color: var(--k-surface);
+  border: 1px solid var(--k-border-subtle);
+  border-radius: 14px;
+  padding: 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s ease;
+}
+
+.k-sector-card:hover {
+  border-color: var(--k-border-hover);
+}
+
+.k-sector-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.k-sector-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background-color: var(--k-cite-bg);
+  color: var(--k-cite-text);
+  flex-shrink: 0;
+}
+
+.k-sector-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--k-text-primary);
+}
+
+.k-sector-desc {
+  font-size: 14.5px;
+  line-height: 1.58;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+}
+
+.k-sectors-note {
+  margin-top: 20px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--k-text-muted);
+}
+
+.k-modules-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.k-module-card {
+  background-color: var(--k-surface);
+  border: 1px solid var(--k-border-subtle);
+  border-radius: 14px;
+  padding: 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s ease;
+}
+
+.k-module-card:hover {
+  border-color: var(--k-border-hover);
+}
+
+.k-module-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background-color: var(--k-bg);
+  border: 1px solid var(--k-border-subtle);
+  color: var(--k-cite-text);
+}
+
+.k-module-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--k-text-primary);
+}
+
+.k-module-desc {
+  font-size: 14.5px;
+  line-height: 1.58;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+}
+
+/* ==========================================================================
+   5. BLOQUE CIERRE — ACCESO A LA BETA GRATUITA
+   ========================================================================== */
+.k-closing-card {
+  background-color: var(--k-surface);
+  border: 1.5px solid var(--k-border-hover);
+  border-radius: 16px;
+  padding: 48px 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.k-closing-title {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--k-text-primary);
+}
+
+.k-closing-text {
+  font-size: 17px;
+  line-height: 1.6;
+  color: var(--k-text-secondary);
+  max-width: 54ch;
+}
+
+.k-closing-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+/* ==========================================================================
+   6. FOOTER SOBRIO + DISCLAIMERS LEGALES
+   ========================================================================== */
+.k-footer {
+  border-top: 1px solid var(--k-border-subtle);
+  padding-block: 40px;
+  background-color: var(--k-bg);
+}
+
+.k-footer-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.k-footer-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 14px;
+  color: var(--k-text-secondary);
+}
+
+.k-footer-brand {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--k-text-primary);
+}
+
+.k-footer-sep {
+  color: var(--k-border-hover);
+}
+
+.k-footer-link {
+  color: var(--k-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--k-border-hover);
+}
+
+.k-footer-link:hover {
+  text-decoration-color: var(--k-text-primary);
+}
+
+.k-footer-disclaimer {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--k-text-muted);
+  max-width: 78ch;
+}
+
+/* ==========================================================================
+   RESPONSIVE: TABLET (<= 980px) Y MOBILE (<= 640px)
+   ========================================================================== */
+@media (max-width: 980px) {
+  .k-hero-grid {
+    grid-template-columns: 1fr;
+    gap: 32px;
+    min-height: auto;
+  }
+
+  .k-hero-copy,
+  .k-hero-card-col {
+    grid-column: auto;
+  }
+
+  .k-hero-title {
+    font-size: 42px;
+    max-width: none;
+  }
+
+  .k-trust-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .k-trust-item + .k-trust-item {
+    border-left: none;
+    border-top: 1px solid var(--k-border-subtle);
+  }
+
+  .k-modules-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .k-memory-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .k-nav {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .k-container {
+    padding-inline: 18px;
+  }
+
+  .k-brand-pill {
+    display: none;
+  }
+
+  .k-cta--compact {
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+
+  .k-hero-section {
+    padding-top: 28px;
+    padding-bottom: 36px;
+  }
+
+  .k-eyebrow-pill {
+    font-size: 10.5px;
+    padding: 5px 10px;
+    margin-bottom: 16px;
+  }
+
+  .k-hero-title {
+    font-size: 30px;
+    line-height: 1.12;
+    margin-bottom: 14px;
+  }
+
+  .k-hero-subtitle {
+    font-size: 15px;
+    margin-bottom: 22px;
+  }
+
+  .k-hero-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .k-cta--primary {
+    width: 100%;
+    min-height: 48px;
+    height: auto;
+    padding: 13px 18px;
+    font-size: 15px;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .k-cta-note {
+    text-align: center;
+    font-size: 13.5px;
+  }
+
+  .k-trace-footer {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .k-section {
+    padding-block: 48px;
+  }
+
+  .k-relief-box {
+    padding: 28px 20px;
+  }
+
+  .k-relief-item {
+    font-size: 17px;
+  }
+
+  .k-relief-close {
+    font-size: 25px;
+  }
+
+  .k-relief-sub {
+    font-size: 16px;
+  }
+
+  .k-section-title,
+  .k-closing-title {
+    font-size: 26px;
+  }
+
+  .k-modules-grid,
+  .k-memory-grid,
+  .k-sectors-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .k-closing-card {
+    padding: 28px 20px;
+  }
+
+  .k-closing-actions {
+    width: 100%;
+  }
+}

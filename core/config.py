@@ -23,10 +23,26 @@ from typing import Optional, List
 from utils.docker_secrets import get_secret
 
 # Carga las variables de entorno desde un archivo .env en la raíz del proyecto o ~/.kognito/config/.env.
+#
+# NOTA (fix 2026-10-21): `load_dotenv()` sin argumentos usa `find_dotenv()`, que en
+# modo "interactivo" (python -m, entrypoint sin __file__, debugger) busca el .env
+# relativo al CWD y NO a la ruta del módulo. Eso rompía al servidor MCP cuando
+# KogniTerm lo lanzaba desde /home/gato/KogniTerm: el .env de KognitoAI no se
+# encontraba y `Config._validate_config()` abortaba con
+#   ValueError: ERROR CRÍTICO: DATABASE_URL no está definido.
+# Por eso resolvemos el .env por ABSOLUTA PATH desde la raíz del proyecto.
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 user_env_path = os.getenv("KOGNITO_ENV_PATH", os.path.expanduser("~/.kognito/config/.env"))
 if os.path.exists(user_env_path):
     load_dotenv(user_env_path, override=True)
-load_dotenv(override=True)
+
+_project_env = os.path.join(_PROJECT_ROOT, ".env")
+if os.path.exists(_project_env):
+    load_dotenv(_project_env, override=True)
+else:
+    # Fallback: búsqueda clásica (solo si no encontramos el .env del proyecto).
+    load_dotenv(override=True)
 
 def get_model_name_from_provider_format(model_string: str) -> str:
     """
@@ -53,18 +69,18 @@ class Config:
         # --- Configuración de Modelos de Lenguaje (LiteLLM) ---
         # El LLM principal para el agente (texto y razonamiento).
         # Ejemplo: "gemini/gemini-1.5-pro", "openai/gpt-4o", "anthropic/claude-3-opus"
-        self.llm_model: str = os.getenv("LLM_MODEL", "gemini/gemini-2.0-flash")
+        self.llm_model: Optional[str] = os.getenv("LLM_MODEL")
         
         # El LLM para tareas rápidas y económicas como la sumarización.
         # Ejemplo: "gemini/gemini-1.5-flash", "openai/gpt-3.5-turbo"
-        self.fast_llm_model: str = os.getenv("FAST_LLM_MODEL", "gemini/gemini-2.0-flash")
+        self.fast_llm_model: Optional[str] = os.getenv("FAST_LLM_MODEL")
 
         # Base URL para modelos personalizados (ej. Ollama, LM Studio)
         self.llm_api_base: Optional[str] = os.getenv("LLM_API_BASE")
 
         # Mantener compatibilidad hacia atrás (deprecated)
-        self.google_main_model_name: str = get_model_name_from_provider_format(os.getenv("LLM_MODEL", "gemini-2.0-flash"))
-        self.google_summary_model_name: str = get_model_name_from_provider_format(os.getenv("FAST_LLM_MODEL", "gemini-2.0-flash"))
+        self.google_main_model_name: str = get_model_name_from_provider_format(os.getenv("LLM_MODEL", "")) if os.getenv("LLM_MODEL") else ""
+        self.google_summary_model_name: str = get_model_name_from_provider_format(os.getenv("FAST_LLM_MODEL", "")) if os.getenv("FAST_LLM_MODEL") else ""
         
         # El modelo de Vertex AI para la generación de imágenes (ej. Imagen 3).
         self.google_image_generation_model_name: str = os.getenv("GOOGLE_IMAGE_GENERATION_MODEL_NAME", "imagen-3.0-generate-002")
@@ -85,10 +101,28 @@ class Config:
         self.embedding_device: Optional[str] = os.getenv("EMBEDDING_DEVICE") # Dispositivo para SentenceTransformer local (ej. cpu, cuda)
         self.llm_request_timeout: int = int(os.getenv("LLM_REQUEST_TIMEOUT", 300)) # Nuevo: Tiempo de espera para las solicitudes al LLM en segundos
         self.llm_max_retries: int = int(os.getenv("LLM_MAX_RETRIES", 3)) # Nuevo: Número máximo de reintentos para llamadas al LLM
-        self.max_agent_loops: int = int(os.getenv("MAX_AGENT_LOOPS", 20)) # Nuevo: Límite de iteraciones para el agente de herramientas
+        self.max_agent_loops: int = int(os.getenv("MAX_AGENT_LOOPS", 0)) # Límite de iteraciones agénticas (0 o <= 0 = sin límite / desactivado)
         self.agent_history_limit_default: int = int(os.getenv("AGENT_HISTORY_LIMIT_DEFAULT", 24))
         self.agent_history_limit_ollama: int = int(os.getenv("AGENT_HISTORY_LIMIT_OLLAMA", 24))
         self.thread_title_update_concurrency: int = max(1, int(os.getenv("THREAD_TITLE_UPDATE_CONCURRENCY", 3)))
+
+        # --- Extracción Periódica de Memorias Conversacionales hacia el Grafo ---
+        # Permite que el agente extraiga y guarde memorias atómicas en la DB vectorial
+        # y las integre automáticamente en el Grafo de Conocimiento (Neo4j) cada N turnos.
+        self.auto_memory_extraction_enabled: bool = os.getenv("AUTO_MEMORY_EXTRACTION_ENABLED", "True").lower() in ('true', '1', 't')
+        self.auto_memory_turn_interval: int = max(1, int(os.getenv("AUTO_MEMORY_TURN_INTERVAL", 5)))
+        self.auto_memory_min_chars: int = max(0, int(os.getenv("AUTO_MEMORY_MIN_CHARS", 80)))
+        self.auto_memory_dedup_threshold: float = float(os.getenv("AUTO_MEMORY_DEDUP_THRESHOLD", 0.88))
+        self.auto_memory_max_per_window: int = max(1, int(os.getenv("AUTO_MEMORY_MAX_PER_WINDOW", 5)))
+
+        # --- Timeouts de herramientas / MCP ---
+        # Sin estos límites, una herramienta MCP colgada (p.ej. Playwright
+        # esperando a que arranque el navegador) bloquea el turno del agente
+        # indefinidamente y la UI se queda girando en "cargando herramienta".
+        self.tool_execution_timeout: int = int(os.getenv("TOOL_EXECUTION_TIMEOUT", 180))  # Timeout genérico por herramienta (s)
+        self.mcp_connect_timeout: int = int(os.getenv("MCP_CONNECT_TIMEOUT", 60))      # Timeout de conexión + initialize (s)
+        self.mcp_call_timeout: int = int(os.getenv("MCP_CALL_TIMEOUT", 150))           # Timeout de cada call_tool MCP (s)
+        self.mcp_list_tools_timeout: int = int(os.getenv("MCP_LIST_TOOLS_TIMEOUT", 45))  # Timeout de list_tools / load_mcp_tools (s)
         
         # --- Configuración de Rate Limiting y Tokens ---
         self.rate_limit_enabled: bool = os.getenv("RATE_LIMIT_ENABLED", "True").lower() in ('true', '1', 't')
@@ -174,6 +208,48 @@ class Config:
         # --- API Keys y Credenciales de Servicios ---
         # Clave principal para las APIs de Google (GenAI Studio, etc.).
         self.google_api_key: Optional[str] = os.getenv("GOOGLE_API_KEY")
+        # --- Gateway público beta (Candados 3 y 5) — Kilo Code ---
+        # Proveedor FIJO del gateway público: Kilo Code (modelos gratuitos).
+        # La clave beta dedicada es OPCIONAL: si no se define, el gateway
+        # usa la clave KILOCODE_API_KEY guardada en la cuenta administradora
+        # (mismo origen que la app interna). NUNCA se usa la clave global de
+        # Google (google_api_key) como fallback en la ruta pública.
+        # Fail-closed: sin clave Kilo efectiva, el gateway responde 503.
+        self.beta_kilocode_api_key: Optional[str] = get_secret("beta_kilocode_api_key", "BETA_KILOCODE_API_KEY")
+        # Compatibilidad: nombre histórico del secreto beta (solo lectura
+        # heredada; ya no se escribe). Si BETA_GOOGLE_API_KEY trae un valor,
+        # se ignora salvo que el proveedor beta sea explícitamente gemini.
+        self.beta_google_api_key: Optional[str] = get_secret("beta_google_api_key", "BETA_GOOGLE_API_KEY")
+        # Proveedor del gateway beta: FIJO "kilocode" (B3). BETA_LLM_PROVIDER
+        # se conserva solo como compatibilidad de lectura; la ruta pública
+        # beta ignora cualquier otro valor (nunca Gemini/Google).
+        self.beta_llm_provider: Optional[str] = os.getenv("BETA_LLM_PROVIDER") or "kilocode"
+        # Candado 5 (T3): el modelo beta sale de BETA_LLM_MODEL si está
+        # definido; si no, de la cuenta administradora (su llm_model ya
+        # configurado en Kilo). Nunca se deriva del LLM_MODEL global del
+        # sistema: sin modelo beta ni de admin, el gateway es fail-closed.
+        self.beta_llm_model: Optional[str] = os.getenv("BETA_LLM_MODEL")
+        # Allowlist T3 del gateway público beta (CSV, ej.
+        # "meta/muse-ember-1.1:free"). Vacío = solo el modelo beta
+        # configurado. Ver core/beta_model_allowlist.py.
+        self.beta_allowed_models: Optional[str] = os.getenv("BETA_ALLOWED_MODELS")
+        self.beta_daily_quota_default: int = int(os.getenv("BETA_DAILY_QUOTA_DEFAULT", "100"))
+        self.beta_auto_provision_api_key: bool = os.getenv("BETA_AUTO_PROVISION_API_KEY", "false").lower() in ("true", "1", "t", "yes", "on")
+        # Registro beta cerrada: sin ALLOW_OPEN_REGISTRATION=true, el alta
+        # exige invitación single-use (ver api/invitations.py). Default
+        # cerrado: prod debe declararlo explícito en .env.prod.
+        self.allow_open_registration: bool = os.getenv("ALLOW_OPEN_REGISTRATION", "false").lower() in ("true", "1", "t", "yes", "on")
+        # MCP stdio en el servidor: fail-closed por defecto. Solo un despliegue
+        # local de confianza (Instancia 1 en la PC del propio usuario) puede
+        # ponerlo en true; en beta/prod queda false y el stdio se delega al
+        # puente local del usuario (ver core/mcp_bridge.py). Nunca heredar
+        # el entorno del backend hacia un proceso lanzado por un usuario.
+        self.allow_user_stdio_mcp: bool = os.getenv("ALLOW_USER_STDIO_MCP", "false").lower() in ("true", "1", "t", "yes", "on")
+        # Puente MCP local (WebSocket saliente desde la PC del usuario).
+        # Token dedicado y revocable por cuenta; si está vacío, el puente
+        # no acepta conexiones (fail-closed).
+        self.mcp_bridge_token: Optional[str] = get_secret("mcp_bridge_token", "MCP_BRIDGE_TOKEN")
+        self.mcp_bridge_timeout: int = int(os.getenv("MCP_BRIDGE_TIMEOUT", "150"))
         
         # ID del proyecto en Google Cloud (necesario para Vertex AI).
         self.google_project_id: Optional[str] = os.getenv("GOOGLE_PROJECT_ID")

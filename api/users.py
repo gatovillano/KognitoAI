@@ -5,6 +5,7 @@ import logging
 import uuid
 from typing import List, Optional, AsyncGenerator
 from datetime import datetime, timezone
+import pytz
 
 from fastapi import APIRouter, HTTPException, Depends, status, Query, Body
 from pydantic import BaseModel, EmailStr
@@ -18,6 +19,8 @@ from api.schemas import UserSettingsResponse, UserSettingsUpdateRequest, UserPas
 from utils.security import get_password_hash, verify_password
 from core.repositories.secret_repository import SecretRepository
 from utils.sanitization import sanitize_text
+from core.api_key_service import ensure_default_beta_api_key
+from core.mvp_modules import is_mvp_module_disabled
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -39,7 +42,7 @@ class UserProfileResponse(BaseModel):
     id: str
     account_id: str # Añadido account_id
     name: Optional[str]
-    email: Optional[EmailStr]
+    email: Optional[str] = None
     username: Optional[str]
     telegram_id: Optional[int] = None  # Añadimos para el frontend
     is_admin: bool = False  # Añadimos el campo is_admin
@@ -166,6 +169,31 @@ async def update_user_ai_profile(
 
 
 # --- Endpoints de Configuración de Usuario ---
+
+async def _resolve_effective_llm_model(account: Account, db: AsyncSession) -> Optional[str]:
+    """Resuelve el modelo LLM efectivo que usa la cuenta (propio o global/admin)."""
+    try:
+        from core.llm_manager import get_llm_for_user, get_global_llm_settings, get_main_llm
+
+        llm = await get_llm_for_user(str(account.id), purpose="main")
+        resolved = getattr(llm, "model_name", None) or getattr(llm, "model", None) if llm else None
+        if resolved:
+            return str(resolved)
+        if account.llm_model:
+            return account.llm_model
+        main_llm = get_main_llm()
+        if main_llm:
+            main_model = getattr(main_llm, "model_name", None) or getattr(main_llm, "model", None)
+            if main_model:
+                return str(main_model)
+        global_cfg = await get_global_llm_settings(db)
+        if isinstance(global_cfg, dict) and global_cfg.get("llm_model"):
+            return str(global_cfg["llm_model"])
+    except Exception as e:
+        logger.warning(f"No se pudo resolver effective_llm_model para account {account.id}: {e}")
+    return account.llm_model
+
+
 @router.get("/users/me/settings", response_model=UserSettingsResponse, summary="Obtener configuración del usuario actual")
 async def get_user_settings(current_account_id: str = Depends(get_current_account_id), db: AsyncSession = Depends(get_db_session)):
     """
@@ -188,21 +216,25 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
     email_password_secret = None
     try:
         repo = SecretRepository(db)
-        secret = await repo.get_secret(
+        email_password_secret = await repo.get_decrypted_secret(
             account_id=uuid.UUID(current_account_id),
             key_name="email_password"
         )
-        email_password_secret = secret.value if secret else None
     except Exception as e:
         logger.warning(f"No se pudo obtener el secreto email_password: {e}")
 
+    # Fuente única de verdad: DB. Nunca inferir instalación desde el filesystem:
+    # la imagen siempre trae extensions/ (COPY . .), por lo que eso marcaba
+    # todo como instalado aunque la cuenta nunca lo instaló (bug beta).
     installed_exts = list(account.installed_extensions or [])
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for ext_name in ["kognito_chat", "fediverso", "email_management", "jitsi_meet", "gallery_selection_panel"]:
-        if ext_name not in installed_exts:
-            ext_path = os.path.join(project_root, "extensions", ext_name)
-            if os.path.exists(ext_path):
-                installed_exts.append(ext_name)
+    if is_mvp_module_disabled("extensions_runtime"):
+        installed_exts = []
+    else:
+        from api.extensions import get_global_installed_extensions
+        global_exts = await get_global_installed_extensions(db)
+        installed_exts = list(dict.fromkeys(global_exts + installed_exts))
+
+    effective_llm_model = await _resolve_effective_llm_model(account, db)
 
     return UserSettingsResponse(
         name=account.name,
@@ -210,17 +242,19 @@ async def get_user_settings(current_account_id: str = Depends(get_current_accoun
         phone=account.phone,
         bio=account.bio,
         profiles_enabled=account.profiles_enabled,
-        galleries_enabled=account.galleries_enabled,
-        forms_enabled=account.forms_enabled,
+        galleries_enabled=False if is_mvp_module_disabled("galleries") else account.galleries_enabled,
+        forms_enabled=False if is_mvp_module_disabled("forms") else account.forms_enabled,
         skills_enabled=account.skills_enabled,
         heartbeat_enabled=account.heartbeat_enabled,
         theme=account.theme,
         notifications_email=account.notifications_email,
         notifications_push=account.notifications_push,
         language=account.language,
+        timezone=account.timezone or "UTC",
         privacy_data_sharing=account.privacy_data_sharing,
         llm_provider=account.llm_provider,
         llm_model=account.llm_model,
+        effective_llm_model=effective_llm_model,
         llm_temperature=account.llm_temperature,
         llm_api_base=account.llm_api_base,
         fast_llm_model=account.fast_llm_model,
@@ -276,6 +310,44 @@ async def update_user_settings(
 
     update_data = settings_update.dict(exclude_unset=True)
     email_password_secret = update_data.pop("email_password_secret", None)
+
+    # MVP (beta cerrada): los módulos deshabilitados no se pueden reactivar
+    # por API directa, y `installed_extensions` nunca se acepta por esta vía
+    # (solo POST /api/extensions/install, admin-only).
+    update_data.pop("installed_extensions", None)
+    if is_mvp_module_disabled("galleries"):
+        update_data.pop("galleries_enabled", None)
+    if is_mvp_module_disabled("forms"):
+        update_data.pop("forms_enabled", None)
+
+    if "timezone" in update_data and update_data["timezone"] is not None:
+        tz_value = str(update_data["timezone"]).strip()
+        if not tz_value:
+            update_data["timezone"] = "UTC"
+        else:
+            try:
+                pytz.timezone(tz_value)
+                update_data["timezone"] = tz_value
+            except pytz.UnknownTimeZoneError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Zona horaria inválida: {tz_value}"
+                )
+
+    if update_data.get("llm_api_base"):
+        provider = (
+            update_data.get("llm_provider")
+            or account.llm_provider
+            or "openai"
+        )
+        try:
+            from utils.url_safety import SSRFValidationError, require_safe_llm_api_base
+
+            update_data["llm_api_base"] = require_safe_llm_api_base(
+                update_data["llm_api_base"], provider
+            )
+        except SSRFValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     # Extraer campos de correo electrónico para manejarlos por separado
     email_fields_map = {
@@ -380,12 +452,14 @@ async def update_user_settings(
             logger.error(f"Error al reprogramar heartbeat tras actualización de configuración: {e}")
 
     installed_exts = list(account.installed_extensions or [])
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for ext_name in ["kognito_chat", "kognichat", "fediverso", "email_management", "jitsi_meet", "gallery_selection_panel"]:
-        if ext_name not in installed_exts:
-            ext_path = os.path.join(project_root, "extensions", ext_name)
-            if os.path.exists(ext_path):
-                installed_exts.append(ext_name)
+    if is_mvp_module_disabled("extensions_runtime"):
+        installed_exts = []
+    else:
+        from api.extensions import get_global_installed_extensions
+        global_exts = await get_global_installed_extensions(db)
+        installed_exts = list(dict.fromkeys(global_exts + installed_exts))
+
+    effective_llm_model = await _resolve_effective_llm_model(account, db)
 
     return UserSettingsResponse(
         name=account.name,
@@ -393,17 +467,19 @@ async def update_user_settings(
         phone=account.phone,
         bio=account.bio,
         profiles_enabled=account.profiles_enabled,
-        galleries_enabled=account.galleries_enabled,
-        forms_enabled=account.forms_enabled,
+        galleries_enabled=False if is_mvp_module_disabled("galleries") else account.galleries_enabled,
+        forms_enabled=False if is_mvp_module_disabled("forms") else account.forms_enabled,
         skills_enabled=account.skills_enabled,
         heartbeat_enabled=account.heartbeat_enabled,
         theme=account.theme,
         notifications_email=account.notifications_email,
         notifications_push=account.notifications_push,
         language=account.language,
+        timezone=account.timezone or "UTC",
         privacy_data_sharing=account.privacy_data_sharing,
         llm_provider=account.llm_provider,
         llm_model=account.llm_model,
+        effective_llm_model=effective_llm_model,
         llm_temperature=account.llm_temperature,
         llm_api_base=account.llm_api_base,
         fast_llm_model=account.fast_llm_model,
@@ -539,7 +615,7 @@ async def set_user_secret(
         updated_at=secret_obj.updated_at.isoformat()
     )
 
-@router.delete("/users/me/secrets/{key_name}", summary="Eliminar un secreto")
+@router.delete("/users/me/secrets/{key_name:path}", summary="Eliminar un secreto")
 async def delete_user_secret(
     key_name: str,
     current_account_id: str = Depends(get_current_account_id),
@@ -608,9 +684,14 @@ async def create_user_by_admin(
         is_admin=request.is_admin
     )
     db.add(new_account)
+    await db.flush()
+    provisioned_api_key = await ensure_default_beta_api_key(db, new_account.id)
     await db.commit()
     await db.refresh(new_account)
-    return {"message": "Usuario creado correctamente.", "id": str(new_account.id)}
+    response = {"message": "Usuario creado correctamente.", "id": str(new_account.id)}
+    if provisioned_api_key is not None:
+        response["api_key"] = provisioned_api_key
+    return response
 
 
 @router.put("/admin/users/{user_id}", summary="Actualizar información o privilegios de un usuario (solo admin)")
