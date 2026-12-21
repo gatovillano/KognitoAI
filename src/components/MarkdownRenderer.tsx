@@ -6,7 +6,11 @@ import { motion } from 'framer-motion';
 import { sentImage } from '@/lib/imageUtils';
 import { toast } from 'sonner';
 import Prism from 'prismjs';
-import 'prismjs/themes/prism-okaidia.css';
+
+// Importar gramáticas base primero (requeridas por lenguajes derivados en bundles ESM/Next.js)
+import 'prismjs/components/prism-markup';
+import 'prismjs/components/prism-clike';
+import 'prismjs/components/prism-markup-templating';
 
 // Importar lenguajes de programación comunes
 import 'prismjs/components/prism-docker';
@@ -29,6 +33,9 @@ import 'prismjs/components/prism-bash';
 import 'prismjs/components/prism-powershell';
 import 'prismjs/components/prism-json';
 import 'prismjs/components/prism-yaml';
+import 'prismjs/components/prism-toml';
+import 'prismjs/components/prism-ini';
+import 'prismjs/components/prism-diff';
 import 'prismjs/components/prism-xml-doc';
 import 'prismjs/components/prism-markdown';
 import 'prismjs/components/prism-css';
@@ -178,32 +185,57 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
                       // Devolver el HTML directamente. El contenedor de marked ya maneja el layout.
                       return text;
                     }            // ------------------------------------------------
-        let language = lang ? lang.toLowerCase() : 'markup';
+        // Normalizar etiqueta de lenguaje (ej: "python title=app.py" -> "python")
+        const rawLang = (lang || '').trim().split(/[\s:{]/)[0].toLowerCase();
+        let language = rawLang || '';
         const languageMap: Record<string, string> = {
-          'dockerfile': 'docker', 'js': 'javascript', 'ts': 'typescript', 'py': 'python',
-          'cs': 'csharp', 'c++': 'cpp', 'sh': 'bash', 'shell': 'bash', 'ps1': 'powershell',
-          'yml': 'yaml', 'xml': 'xml-doc', 'html': 'markup', 'md': 'markdown', 'rs': 'rust',
-          'rb': 'ruby', 'kt': 'kotlin', 'jl': 'julia', 'vim': 'vim', 'tex': 'latex',
-          'r': 'r', 'm': 'matlab', 'markup-templating': 'markup'
+          'dockerfile': 'docker', 'js': 'javascript', 'mjs': 'javascript', 'cjs': 'javascript',
+          'ts': 'typescript', 'mts': 'typescript', 'py': 'python', 'py3': 'python', 'python3': 'python',
+          'cs': 'csharp', 'c#': 'csharp', 'c++': 'cpp', 'cc': 'cpp', 'cxx': 'cpp', 'h': 'c', 'hpp': 'cpp',
+          'sh': 'bash', 'shell': 'bash', 'zsh': 'bash', 'console': 'bash', 'terminal': 'bash',
+          'ps1': 'powershell', 'pwsh': 'powershell',
+          'yml': 'yaml', 'xml': 'markup', 'html': 'markup', 'svg': 'markup',
+          'md': 'markdown', 'rs': 'rust', 'rb': 'ruby', 'kt': 'kotlin', 'kts': 'kotlin',
+          'jl': 'julia', 'vim': 'vim', 'tex': 'latex', 'r': 'r', 'm': 'matlab',
+          'jsonc': 'json', 'json5': 'json', 'env': 'ini', 'cfg': 'ini', 'conf': 'ini',
+          'markup-templating': 'markup'
         };
-        if (language === 'markup-templating') language = 'markup';
-        else if (languageMap[language]) language = languageMap[language];
+        if (languageMap[language]) {
+          language = languageMap[language];
+        }
+
+        // Si no se especificó lenguaje, inferir uno razonable para no dejar código sin color
+        if (!language) {
+          const trimmed = text.trim();
+          if (/^[\[{][\s\S]*[\]}]$/.test(trimmed) && /"[^"]+"\s*:/.test(trimmed)) {
+            language = 'json';
+          } else if (/\b(def |import |from .+ import |elif |async def )\b/.test(text)) {
+            language = 'python';
+          } else if (/\b(const |let |var |function |interface |type |export |import .+ from )\b/.test(text)) {
+            language = 'typescript';
+          } else if (/^\s*(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|WITH)\b/im.test(text)) {
+            language = 'sql';
+          } else if (/^\s*<[a-zA-Z][^>]*>/.test(trimmed)) {
+            language = 'markup';
+          } else {
+            language = 'clike';
+          }
+        }
 
         let prismLanguage = Prism.languages[language];
         if (!prismLanguage) {
-          // console.warn(`Language '${language}' not found in Prism, falling back to markup.`);
-          prismLanguage = Prism.languages.markup;
-          language = 'markup';
+          prismLanguage = Prism.languages.clike || Prism.languages.markup;
         }
-        const finalLanguage = prismLanguage || Prism.languages.markup;
 
         let highlightedCode = text;
         try {
-          if (finalLanguage) {
-            highlightedCode = Prism.highlight(text, finalLanguage, language);
+          if (prismLanguage) {
+            highlightedCode = Prism.highlight(text, prismLanguage, language);
           }
         } catch (e) { /* Suppress errors */ }
-        return `<pre data-language="${language}" style="white-space: pre-wrap; word-break: break-all;"><code class="language-${language}">${highlightedCode}</code></pre>`;
+        const displayLang = rawLang || (language === 'clike' ? 'code' : language);
+        const copyButtonHtml = `<button type="button" class="code-copy-button" aria-label="Copiar código" title="Copiar código"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Copiar</span></button>`;
+        return `<pre class="language-${language}" data-language="${displayLang}" style="white-space: pre-wrap; word-break: break-word;">${copyButtonHtml}<code class="language-${language}">${highlightedCode}</code></pre>`;
       };
 
       // Preprocesar símbolos y expresiones LaTeX ($...$, $$...$$) antes de marked.parse
@@ -227,11 +259,16 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
         return sanitizeMarkdownHtml(html);
       }
 
-      const regex = /\[(\d+)\]/g;
-
       // Incrustar el badge de cita directamente en el HTML para evitar
       // parpadeo y saltos de layout por hidratación diferida durante el streaming.
-      const finalHtml = html.replace(regex, (match, numStr) => {
+      // Se omiten bloques de código (<pre>, <code>) y etiquetas HTML para no
+      // renderizar fuentes dentro de código (ej. índices de arrays como arr[1]).
+      const tokenRegex = /(<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>)|\[(\d+)\]/gi;
+
+      const finalHtml = html.replace(tokenRegex, (match, ignoredHtml, numStr) => {
+        if (ignoredHtml) {
+          return ignoredHtml;
+        }
         const citationNumber = parseInt(numStr, 10);
         const source = citationByNumberMap.get(citationNumber);
         if (source) {
@@ -268,6 +305,32 @@ const MarkdownRendererComponent = ({ content, contentParts, fontSize, isStreamin
 
   const handleContainerClick = useCallback((event: React.MouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement | null;
+
+    // Botón Copiar en bloques de código
+    const copyButton = target?.closest('.code-copy-button') as HTMLButtonElement | null;
+    if (copyButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      const pre = copyButton.closest('pre');
+      const codeEl = pre?.querySelector('code');
+      const codeText = codeEl?.textContent ?? '';
+      if (codeText && navigator.clipboard) {
+        navigator.clipboard.writeText(codeText).then(() => {
+          const labelSpan = copyButton.querySelector('span');
+          const prevText = labelSpan?.textContent || 'Copiar';
+          copyButton.classList.add('copied');
+          if (labelSpan) labelSpan.textContent = 'Copiado';
+          setTimeout(() => {
+            copyButton.classList.remove('copied');
+            if (labelSpan) labelSpan.textContent = prevText;
+          }, 2000);
+        }).catch(() => {
+          toast.error('No se pudo copiar el código');
+        });
+      }
+      return;
+    }
+
     const button = target?.closest('.source-citation-trigger') as HTMLElement | null;
     if (!button) return;
 

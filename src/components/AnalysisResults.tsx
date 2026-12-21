@@ -41,8 +41,11 @@ import { AnalysisDetailDialog } from '@/app/(dashboard)/analysis/analysis-detail
 import { DeepResearchDetailDialog } from '@/app/(dashboard)/analysis/deep-research-detail-dialog';
 import { DraftDetailDialog } from '@/app/(dashboard)/analysis/draft-detail-dialog'; // NUEVO
 
+// Los insights "de bandeja" se ocultan aquí; los neural_insight sí se muestran como tarjetas en Resultados.
+const INBOX_INSIGHT_TYPES = ['insight', 'proactive_insight_manual', 'proactive_insight'];
 const INSIGHT_ANALYSIS_TYPES = ['insight', 'proactive_insight_manual', 'neural_insight', 'proactive_insight'];
 
+const isInboxInsightAnalysis = (analysis: Analysis) => INBOX_INSIGHT_TYPES.includes(analysis.type);
 const isInsightAnalysis = (analysis: Analysis) => INSIGHT_ANALYSIS_TYPES.includes(analysis.type);
 
 const getAnalysisIcon = (type: string) => {
@@ -163,9 +166,10 @@ export function AnalysisResults() {
             const visibleAnalyses: Analysis[] = [];
             let hasMoreRaw = false;
 
-            // Los insights se muestran únicamente en la Bandeja de entrada. Como el backend
+            // Los insights de bandeja se muestran únicamente en la Bandeja de entrada. Como el backend
             // los mezcla con el resto en "Todos", seguimos pidiendo páginas hasta reunir
             // suficientes análisis visibles (o agotar los resultados).
+            // Los neural_insight SÍ se muestran aquí como tarjetas.
             for (let page = 0; page < MAX_PAGES_PER_LOAD && visibleAnalyses.length < PAGE_SIZE; page++) {
                 const response = await apiClient.post('/api/get-all-analysis', {
                     limit: PAGE_SIZE,
@@ -177,7 +181,7 @@ export function AnalysisResults() {
 
                 const data: AnalysisResponse = response.data;
                 const batch = data.analysis || [];
-                visibleAnalyses.push(...batch.filter(analysis => !isInsightAnalysis(analysis)));
+                visibleAnalyses.push(...batch.filter(analysis => !isInboxInsightAnalysis(analysis)));
                 currentOffset += batch.length;
                 hasMoreRaw = !!data.has_more && batch.length > 0;
 
@@ -296,6 +300,7 @@ export function AnalysisResults() {
         { value: 'code', label: 'Código' },
         { value: 'semantic', label: 'Semántico' },
         { value: 'semantic_summary', label: 'Resumen Semántico' },
+        { value: 'neural_insight', label: 'Neural Insight' },
         { value: 'gap_development', label: 'Investigación Profunda' },
         { value: 'deep_research', label: 'Investigación Profunda' },
         { value: 'anthropological_deep_research', label: 'Investigación Antropológica' },
@@ -547,7 +552,7 @@ export function AnalysisResults() {
                                                     <Clock className="h-3 w-3" />
                                                     {analysis.created_at ? formatDate(analysis.created_at) : 'N/A'}
                                                 </div>
-                                                {(analysis.type === 'neural_insight' || analysis.type === 'insight' || analysis.type === 'proactive_insight') ? (
+                                                {(analysis.type === 'insight' || analysis.type === 'proactive_insight') ? (
                                                     <div className="flex gap-1">
                                                         <Button
                                                             variant="ghost"
@@ -568,7 +573,7 @@ export function AnalysisResults() {
                                                                 e.stopPropagation();
                                                                 if (confirm('¿Eliminar insight?')) {
                                                                     try {
-                                                                        if (analysis.type === 'insight' || analysis.type === 'neural_insight' || analysis.type === 'proactive_insight') {
+                                                                        if (analysis.type === 'insight' || analysis.type === 'proactive_insight') {
                                                                             await apiClient.delete('/api/delete-proactive-insight', { 
                                                                                 data: { insight_id: analysis.id } 
                                                                             });

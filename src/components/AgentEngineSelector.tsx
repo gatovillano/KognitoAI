@@ -84,7 +84,11 @@ export function getSelectedAgentEngine(): { engine: string; model: string } {
   return { engine, model };
 }
 
-export function setStoredAgentEngine(engine: string, model?: string) {
+export function setStoredAgentEngine(
+  engine: string,
+  model?: string,
+  options?: { syncRemote?: boolean }
+) {
   if (typeof window === 'undefined') return;
   localStorage.setItem(ENGINE_STORAGE_KEY, engine);
   if (model !== undefined && engine !== 'native') {
@@ -94,11 +98,22 @@ export function setStoredAgentEngine(engine: string, model?: string) {
       localStorage.removeItem(`${ENGINE_MODEL_STORAGE_PREFIX}${engine}`);
     }
   }
+  const current = getSelectedAgentEngine();
   window.dispatchEvent(
     new CustomEvent(AGENT_ENGINE_CHANGE_EVENT, {
-      detail: getSelectedAgentEngine(),
+      detail: current,
     })
   );
+  if (options?.syncRemote !== false) {
+    void apiClient
+      .put('/api/agent-engines/preference', {
+        engine: current.engine,
+        model: current.model || null,
+      })
+      .catch((err) => {
+        console.warn('No se pudo sincronizar el motor de agente en el servidor:', err);
+      });
+  }
 }
 
 const EngineIcon: React.FC<{ engineId: string; className?: string }> = ({
@@ -132,6 +147,24 @@ export const AgentEngineSelector: React.FC = () => {
       if (Array.isArray(res?.data?.engines) && res.data.engines.length > 0) {
         const fetched: AgentEngineInfo[] = res.data.engines;
         setEngines(fetched);
+        const storedRaw =
+          typeof window !== 'undefined'
+            ? localStorage.getItem(ENGINE_STORAGE_KEY)
+            : null;
+        if (!storedRaw && res?.data?.selected_engine) {
+          const remoteMatch = fetched.find(
+            (e) => e.id === res.data.selected_engine && e.available
+          );
+          if (remoteMatch) {
+            setSelectedEngine(remoteMatch.id);
+            setStoredAgentEngine(
+              remoteMatch.id,
+              res.data.selected_model || undefined,
+              { syncRemote: false }
+            );
+            return;
+          }
+        }
         const current = getSelectedAgentEngine();
         if (current.engine && current.engine !== 'native') {
           const match = fetched.find((e) => e.id === current.engine);

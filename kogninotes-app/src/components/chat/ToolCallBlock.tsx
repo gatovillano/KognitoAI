@@ -1,7 +1,7 @@
 // src/components/chat/ToolCallBlock.tsx
-import React from 'react';
-import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
-import { Folder, Loader2 } from 'lucide-react-native';
+import React, { useEffect, useRef } from 'react';
+import { View, Text, StyleSheet, Animated, Easing } from 'react-native';
+import { Wrench, Cog, X } from 'lucide-react-native';
 
 interface Props {
   part: {
@@ -14,26 +14,55 @@ interface Props {
 
 export const ToolCallBlock: React.FC<Props> = ({ part, isDarkMode, theme }) => {
   const isPending = part.status === 'start' || !part.status;
+  const isError = part.status === 'error';
+  const rotation = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!isPending) {
+      rotation.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(rotation, {
+        toValue: 1,
+        duration: 1200,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isPending, rotation]);
+
+  const spin = rotation.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '360deg'],
+  });
 
   return (
     <View style={[
-      styles.container, 
-      { 
-        backgroundColor: theme.primary + '08', 
-        borderColor: theme.primary + '20' 
+      styles.container,
+      {
+        backgroundColor: theme.primary + '08',
+        borderColor: theme.primary + '20'
       }
     ]}>
       <View style={styles.iconContainer}>
         {isPending ? (
-          <ActivityIndicator size="small" color={theme.primary} />
+          <Animated.View style={{ transform: [{ rotate: spin }] }}>
+            <Cog size={16} color={theme.primary} />
+          </Animated.View>
+        ) : isError ? (
+          <X size={16} color="#ef4444" />
         ) : (
-          <Folder size={16} color={theme.primary} />
+          <Wrench size={16} color={theme.primary} />
         )}
       </View>
       <View style={styles.textContainer}>
-        <Text style={[styles.toolText, { color: theme.primary }]}>
+        <Text style={[styles.toolText, { color: isError ? '#ef4444' : theme.primary }]}>
           {part.tool_name ? `Herramienta: ${part.tool_name}` : 'Ejecutando herramienta...'}
           {part.status === 'end' && ' - Completado'}
+          {part.status === 'error' && ' - Falló'}
         </Text>
       </View>
     </View>

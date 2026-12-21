@@ -8,11 +8,11 @@ import { motion, AnimatePresence } from 'framer-motion'; // Importar motion
 import { ChatAvatar } from './ChatAvatar';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
-import { BrainCircuit, ChevronDown, ChevronUp, Check, X, Edit3, ChevronLeft, ChevronRight, Trash2, ExternalLink, Globe } from 'lucide-react';
-import { Copy, Play, Loader2, Pause, RefreshCw, Folder, File as FileIcon, FileText, Network, Download } from 'lucide-react';
+import { BrainCircuit, ChevronDown, ChevronUp, Check, X, Edit3, ChevronLeft, ChevronRight, Trash2, ExternalLink, Globe, GraduationCap } from 'lucide-react';
+import { Copy, Play, Loader2, Pause, RefreshCw, Folder, File as FileIcon, FileText, Network, Download, Wrench, Cog } from 'lucide-react';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import DeepResearchVisualizer from '@/components/DeepResearchVisualizer';
-import { Source, SourceButton, ContentPart } from '@/components/SourceButton';
+import { Source, SourceButton, ContentPart, isAcademicSource } from '@/components/SourceButton';
 import { processMessageWithCitations, collectSourcesFromMessage, getSourceIdentityKey } from '@/lib/chatUtils';
 import { useUserSettings } from '@/contexts/UserSettingsContext';
 import PtyTerminalEmbedded from '@/components/terminal/PtyTerminalEmbedded';
@@ -365,11 +365,11 @@ const ToolCallBlock = ({ part }: { part: MessageContentPart }) => {
           className="flex items-center gap-2 w-full text-left"
         >
           {part.status === 'start' ? (
-            <Loader2 className="h-3.5 w-3.5 text-primary animate-spin" />
+            <Cog className="h-3.5 w-3.5 text-primary animate-spin" />
           ) : isError ? (
             <X className="h-3.5 w-3.5 text-destructive" />
           ) : (
-            <Folder className="h-3.5 w-3.5 text-primary" />
+            <Wrench className="h-3.5 w-3.5 text-primary" />
           )}
           <p className={`text-[11px] font-medium flex-1 ${isError ? 'text-destructive font-semibold' : 'text-primary/80'}`}>
             {part.tool_name ? `Herramienta: ${part.tool_name}` : 'Ejecutando herramienta...'}
@@ -469,7 +469,14 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   }, [citationText, citationSources]);
 
   const citationNumberBySource = useMemo(() => {
-    return new Map(resolvedSources.map((source, index) => [getSourceIdentityKey(source), index + 1]));
+    return new Map(resolvedSources.map((source, index) => {
+      const numericId = Number(source.id);
+      const citationNumber =
+        source.id !== undefined && source.id !== null && source.id !== '' && !Number.isNaN(numericId)
+          ? numericId
+          : index + 1;
+      return [getSourceIdentityKey(source), citationNumber];
+    }));
   }, [resolvedSources]);
 
   const displaySources = parsedCitedSources.length > 0
@@ -890,11 +897,20 @@ const SourcesList: React.FC<{
 }> = ({ sources, citationNumberBySource, onSourceClick }) => {
   const [open, setOpen] = useState(false);
 
-  // Separar fuentes de búsqueda web / externas de fuentes locales (documentos, notas, memorias)
-  const searchSources = sources.filter(s => (s.type === 'web' || s.type === 'github') && s.url?.startsWith('http'));
-  const localSources = sources.filter(s => !((s.type === 'web' || s.type === 'github') && s.url?.startsWith('http')));
+  // Separar fuentes académicas verificadas, fuentes locales (documentos, notas, memorias) y búsqueda web
+  const academicSources = sources.filter(s => isAcademicSource(s));
+  const remainingSources = sources.filter(s => !isAcademicSource(s));
+  const searchSources = remainingSources.filter(s => (s.type === 'web' || s.type === 'github') && s.url?.startsWith('http'));
+  const localSources = remainingSources.filter(s => !((s.type === 'web' || s.type === 'github') && s.url?.startsWith('http')));
 
-  const hasBoth = localSources.length > 0 && searchSources.length > 0;
+  const localOffset = academicSources.length;
+  const webOffset = academicSources.length + localSources.length;
+  const summaryParts = [
+    academicSources.length > 0 ? `${academicSources.length} académicas` : null,
+    localSources.length > 0 ? `${localSources.length} locales` : null,
+    searchSources.length > 0 ? `${searchSources.length} web` : null,
+  ].filter(Boolean);
+  const summaryLabel = summaryParts.length > 0 ? summaryParts.join(' · ') : '0 fuentes';
 
   return (
     <div className="mt-3 -mx-0.5 w-full">
@@ -903,6 +919,11 @@ const SourcesList: React.FC<{
         className="flex items-center gap-2 text-xs font-medium text-muted-foreground px-3 h-8 rounded-full hover:bg-muted/60 transition-colors border border-border/30"
       >
         <div className="flex items-center gap-1">
+          {academicSources.length > 0 && (
+            <span className="flex items-center justify-center w-4 h-4 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400" title="Fuentes académicas verificadas">
+              <GraduationCap className="w-2.5 h-2.5" />
+            </span>
+          )}
           {localSources.length > 0 && (
             <span className="flex items-center justify-center w-4 h-4 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-400" title="Fuentes locales">
               <FileText className="w-2.5 h-2.5" />
@@ -924,13 +945,7 @@ const SourcesList: React.FC<{
           )}
         </div>
 
-        <span>
-          {hasBoth
-            ? `${localSources.length} locales · ${searchSources.length} web`
-            : localSources.length > 0
-              ? (localSources.length === 1 ? '1 fuente local' : `${localSources.length} fuentes locales`)
-              : (searchSources.length === 1 ? '1 fuente web' : `${searchSources.length} fuentes web`)}
-        </span>
+        <span>{summaryLabel}</span>
 
         {open ? <ChevronUp className="h-3 w-3 ml-0.5" /> : <ChevronDown className="h-3 w-3 ml-0.5" />}
       </button>
@@ -946,6 +961,34 @@ const SourcesList: React.FC<{
             className="overflow-hidden mt-3 pt-2"
           >
             <div className="flex flex-col gap-4 pl-1 max-w-xl w-full">
+              {/* Sección de Fuentes Académicas Verificadas */}
+              {academicSources.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400 uppercase tracking-wider pl-0.5">
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    <span>Fuentes Académicas Verificadas ({academicSources.length})</span>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    {academicSources.map((source, idx) => (
+                      <motion.div
+                        key={`academic-${source.id}-${idx}`}
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.2, delay: idx * 0.02, ease: 'easeOut' }}
+                      >
+                        <SourceButton
+                          source={source}
+                          citationNumber={citationNumberBySource.get(getSourceIdentityKey(source)) ?? idx + 1}
+                          onSourceClick={onSourceClick}
+                          showTitle={true}
+                        />
+                      </motion.div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Sección de Fuentes Locales */}
               {localSources.length > 0 && (
                 <div className="space-y-1.5">
@@ -960,11 +1003,11 @@ const SourcesList: React.FC<{
                         initial={{ opacity: 0, y: -6 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -6 }}
-                        transition={{ duration: 0.2, delay: idx * 0.02, ease: 'easeOut' }}
+                        transition={{ duration: 0.2, delay: (localOffset + idx) * 0.02, ease: 'easeOut' }}
                       >
                         <SourceButton
                           source={source}
-                          citationNumber={citationNumberBySource.get(getSourceIdentityKey(source)) ?? idx + 1}
+                          citationNumber={citationNumberBySource.get(getSourceIdentityKey(source)) ?? localOffset + idx + 1}
                           onSourceClick={onSourceClick}
                           showTitle={true}
                         />
@@ -988,11 +1031,11 @@ const SourcesList: React.FC<{
                         initial={{ opacity: 0, y: -6 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -6 }}
-                        transition={{ duration: 0.2, delay: (localSources.length + idx) * 0.02, ease: 'easeOut' }}
+                        transition={{ duration: 0.2, delay: (webOffset + idx) * 0.02, ease: 'easeOut' }}
                       >
                         <SourceButton
                           source={source}
-                          citationNumber={citationNumberBySource.get(getSourceIdentityKey(source)) ?? (localSources.length + idx + 1)}
+                          citationNumber={citationNumberBySource.get(getSourceIdentityKey(source)) ?? (webOffset + idx + 1)}
                           onSourceClick={onSourceClick}
                           showTitle={true}
                         />

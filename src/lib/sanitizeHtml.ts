@@ -10,7 +10,7 @@ const FEDIVERSE_SANITIZE_OPTIONS: Config = {
 };
 
 const MARKDOWN_SANITIZE_OPTIONS: Config = {
-  USE_PROFILES: { html: true },
+  USE_PROFILES: { html: true, svg: true, svgFilters: true },
   ADD_ATTR: [
     'target',
     'rel',
@@ -23,11 +23,13 @@ const MARKDOWN_SANITIZE_OPTIONS: Config = {
     'width',
     'height',
     'decoding',
+    'loading',
     'data-language',
     'data-mermaid-code',
     'data-hydrated',
     'data-citation-number',
     'data-citation-favicon',
+    'data-source-type',
     'data-cmd',
     'data-session-id',
     'aria-hidden',
@@ -60,6 +62,15 @@ function configureLinkSafetyHooks(): void {
   if (linkHooksConfigured) {
     return;
   }
+
+  // Los atributos de geometría SVG (`d`, `points`) pueden ser eliminados por
+  // algunas combinaciones de perfil/config en DOMPurify aunque estén en ADD_ATTR.
+  // Son seguros aquí (solo definen formas) y son necesarios para los iconos de cita.
+  DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
+    if (data.attrName === 'd' || data.attrName === 'points') {
+      data.forceKeepAttr = true;
+    }
+  });
 
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'A') {

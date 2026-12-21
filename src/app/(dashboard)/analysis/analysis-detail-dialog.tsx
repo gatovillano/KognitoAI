@@ -47,7 +47,7 @@ export interface GapSource {
   title?: string;
   snippet?: string;
   relevance?: number;
-  type?: 'web' | 'document' | 'memory' | 'code' | 'database' | 'note' | 'graph';
+  type?: 'web' | 'document' | 'memory' | 'code' | 'database' | 'note' | 'graph' | 'academic';
 }
 
 export const GapSourceButton: React.FC<{ source: GapSource; citationNumber: number }> = ({ source, citationNumber }) => {

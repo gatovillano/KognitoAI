@@ -13,7 +13,7 @@ export interface Source {
   title: string;
   url: string;
   snippet: string;
-  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github';
+  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github' | 'academic';
   metadata?: Record<string, any>;
 }
 
@@ -573,17 +573,24 @@ export function ChatThreadsProvider({ children }: { children: React.ReactNode })
               nextSession.currentTaskId = taskId;
             }
             if (taskId && messageIndex === -1) {
-              updatedMessages.push({
-                text: '',
-                sender: 'ai',
-                created_at: new Date().toISOString(),
-                model_name: defaultModelName,
-                sources: [],
-                chunks: [],
-                reasoning_chunks: [],
-                content_parts: [],
-                taskId: taskId,
-              });
+              // Reusar un placeholder AI en streaming sin taskId (evita burbujas duplicadas)
+              const lastIdx = updatedMessages.length - 1;
+              const last = updatedMessages[lastIdx];
+              if (last && last.sender === 'ai' && last.chunks !== undefined && !last.taskId) {
+                updatedMessages[lastIdx] = { ...last, taskId };
+              } else {
+                updatedMessages.push({
+                  text: '',
+                  sender: 'ai',
+                  created_at: new Date().toISOString(),
+                  model_name: defaultModelName,
+                  sources: [],
+                  chunks: [],
+                  reasoning_chunks: [],
+                  content_parts: [],
+                  taskId: taskId,
+                });
+              }
             }
             break;
           }

@@ -15,12 +15,13 @@ import {
   File as FileIcon, 
   Share2, 
   Notebook as NotebookText, 
-  Github, 
-  ChevronRight, 
+  Github,
+  ChevronRight,
   X,
   Database,
   BrainCircuit,
-  Code
+  Code,
+  GraduationCap
 } from 'lucide-react-native';
 import { spacing, borderRadius } from '../theme/colors';
 import { useAuth } from '../context/AuthContext';
@@ -31,7 +32,7 @@ export interface Source {
   title: string;
   url: string;
   snippet: string;
-  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github';
+  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github' | 'academic';
   metadata?: Record<string, any>;
   name?: string;
   is_cited?: boolean;
@@ -113,6 +114,14 @@ export const SourceButton: React.FC<SourceButtonProps> = ({ source, citationNumb
           borderColor: 'rgba(99,102,241,0.3)',
           label: 'GitHub'
         };
+      case 'academic':
+        return {
+          icon: <GraduationCap size={12} color="#f43f5e" />,
+          color: isDarkMode ? 'rgba(244,63,94,0.15)' : 'rgba(244,63,94,0.1)',
+          textColor: '#f43f5e',
+          borderColor: 'rgba(244,63,94,0.3)',
+          label: 'Académica'
+        };
       default:
         return {
           icon: <FileIcon size={12} color={theme.primary} />,
@@ -127,7 +136,7 @@ export const SourceButton: React.FC<SourceButtonProps> = ({ source, citationNumb
   const { icon, color, label, textColor, borderColor } = getTypeStyles();
 
   const handleOpenSource = () => {
-    if (source.url && (source.type === 'web' || source.type === 'github')) {
+    if (source.url && (source.type === 'web' || source.type === 'github' || source.type === 'academic')) {
       Linking.openURL(source.url);
     } else {
       setModalVisible(true);
