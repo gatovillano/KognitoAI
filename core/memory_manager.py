@@ -69,6 +69,7 @@ from core.database import (
 from utils.db_session import DBSession
 from utils.embeddings import get_embedding_model
 from core.config import settings
+from core.memory_lifecycle import apply_lifecycle_postprocessing
 from core.onlyoffice_storage import resolve_onlyoffice_file_path
 from urllib.parse import unquote
 from core.citation_models import ToolOutputWithSources, Source, SourceType, create_document_source, format_context_with_sources
@@ -164,6 +165,7 @@ async def _run_semantic_search(
     category: Optional[str] = None,
     explicit_document_ids: Optional[List[str]] = None,
     db_session: Optional[AsyncSession] = None, # Optimization: Reuse session
+    include_superseded: bool = False,
 ) -> List[Tuple[LCDocument, float]]:
     """
     Realiza una búsqueda semántica en la base de datos vectorial, filtrando por account_id y content_types.
@@ -229,6 +231,11 @@ async def _run_semantic_search(
             if category:
                 filter_clauses.append("category = :category")
                 query_params["category"] = category
+
+            if not include_superseded and getattr(settings, "memory_exclude_superseded_in_search", True):
+                filter_clauses.append(
+                    "(content_type = 'user_documents' OR COALESCE(cmetadata->>'memory_status', 'active') != 'superseded')"
+                )
 
             if filter_clauses:
                 sql_query += " AND " + " AND ".join(filter_clauses)
@@ -310,9 +317,15 @@ async def _run_semantic_search(
                     )
                     processed_results.append((doc, similarity))
 
-        # Ordenar todos los resultados combinados por score
-        processed_results.sort(key=lambda x: x[1], reverse=True)
-        
+        # Post-procesamiento de ciclo de vida (exclusión de superseded y penalización de contested)
+        exclude_sup = (not include_superseded) and getattr(settings, "memory_exclude_superseded_in_search", True)
+        penalty = getattr(settings, "memory_contested_score_penalty", 0.75)
+        processed_results = apply_lifecycle_postprocessing(
+            processed_results,
+            exclude_superseded=exclude_sup,
+            contested_score_penalty=penalty,
+        )  # type: ignore[assignment]
+
         return processed_results[:k]
 
     except Exception as e:
@@ -330,6 +343,7 @@ async def _run_fts_search(
     category: Optional[str] = None,
     explicit_document_ids: Optional[List[str]] = None,
     db_session: Optional[AsyncSession] = None, # Optimization: Reuse session
+    include_superseded: bool = False,
 ) -> List[LCDocument]:
     """
     Realiza una búsqueda de texto completo (FTS) en la base de datos, filtrando por account_id y content_types.
@@ -385,6 +399,11 @@ async def _run_fts_search(
             if category:
                 filter_clauses.append("category = :category")
                 query_params["category"] = category
+
+            if not include_superseded and getattr(settings, "memory_exclude_superseded_in_search", True):
+                filter_clauses.append(
+                    "(content_type = 'user_documents' OR COALESCE(cmetadata->>'memory_status', 'active') != 'superseded')"
+                )
 
             if filter_clauses:
                 sql_query += " AND " + " AND ".join(filter_clauses)
@@ -469,8 +488,14 @@ async def _run_fts_search(
                 )
                 processed_results.append(doc)
 
-        # Ordenar todos los resultados combinados por rank_score
-        processed_results.sort(key=lambda doc: doc.metadata.get('rank_score', 0), reverse=True)
+        # Post-procesamiento de ciclo de vida (exclusión de superseded y penalización de contested)
+        exclude_sup = (not include_superseded) and getattr(settings, "memory_exclude_superseded_in_search", True)
+        penalty = getattr(settings, "memory_contested_score_penalty", 0.75)
+        processed_results = apply_lifecycle_postprocessing(
+            processed_results,
+            exclude_superseded=exclude_sup,
+            contested_score_penalty=penalty,
+        )  # type: ignore[assignment]
 
         return processed_results[:k]
 
@@ -638,6 +663,7 @@ async def get_relevant_memories(
     category: Optional[str] = None,
     similarity_threshold: float = 0.7,
     explicit_document_ids: Optional[List[str]] = None,
+    include_superseded: bool = False,
 ) -> ToolOutputWithSources:
     """
     Recupera memorias, documentos y/o notas relevantes, los formatea para citación
@@ -674,6 +700,7 @@ async def get_relevant_memories(
             category: Optional[str] = None
             explicit_document_ids: Optional[List[str]] = None
             db_session: Optional[Any] = None # Optimization - Changed to Any to avoid Pydantic validation issues with AsyncSession
+            include_superseded: bool = False
 
             # Validator to normalize workspace_id to string or None
             @validator('workspace_id', pre=True, always=True)
@@ -707,6 +734,7 @@ async def get_relevant_memories(
                     category=self.category,
                     explicit_document_ids=self.explicit_document_ids,
                     db_session=self.db_session, # Optimization
+                    include_superseded=self.include_superseded,
                 )
                 return [doc for doc, score in semantic_results_with_scores]
 
@@ -722,6 +750,7 @@ async def get_relevant_memories(
             category: Optional[str] = None
             explicit_document_ids: Optional[List[str]] = None
             db_session: Optional[Any] = None # Optimization - Changed to Any to avoid Pydantic validation issues with AsyncSession
+            include_superseded: bool = False
 
             # Validator to normalize workspace_id to string or None
             @validator('workspace_id', pre=True, always=True)
@@ -747,6 +776,7 @@ async def get_relevant_memories(
                     content_types=self.content_types, # Pasado
                     category=self.category,
                     explicit_document_ids=self.explicit_document_ids,
+                    include_superseded=self.include_superseded,
                 )
         
         # Eliminar la lógica de obtener collection_obj y collection_id específica
@@ -766,7 +796,8 @@ async def get_relevant_memories(
                 content_types=content_types, # Pasado
                 category=category,
                 explicit_document_ids=explicit_document_ids,
-                db_session=session_semantic
+                db_session=session_semantic,
+                include_superseded=include_superseded,
             )
 
             fts_retriever = KognitoFTSRetriever(
@@ -778,7 +809,8 @@ async def get_relevant_memories(
                 content_types=content_types, # Pasado
                 category=category,
                 explicit_document_ids=explicit_document_ids,
-                db_session=session_fts
+                db_session=session_fts,
+                include_superseded=include_superseded,
             )
 
             class LocalEnsembleRetriever:
@@ -1100,7 +1132,12 @@ async def add_memory_to_vector_db(
         )
 
         final_topic = topic.strip() if isinstance(topic, str) and topic.strip() else "general"
-        final_category = category.strip() if isinstance(category, str) and category.strip() else "general"
+        raw_category = category.strip() if isinstance(category, str) and category.strip() else "general"
+        try:
+            from core.memory_taxonomy import normalize_memory_category
+            final_category = normalize_memory_category(raw_category)
+        except Exception:
+            final_category = raw_category
 
         metadata = {
             "account_id": str(account_id),

@@ -91,7 +91,7 @@ class GraphDB:
         if self._driver is not None and not getattr(self._driver, 'closed', False):
             try:
                 self._driver.verify_connectivity()
-                logger.warning("⚠️ La conexión a GraphDB ya existe y está abierta y funcional. Reutilizando la conexión existente.")
+                logger.debug("La conexión a GraphDB ya existe y está abierta. Reutilizando la conexión existente.")
                 return
             except exceptions.ServiceUnavailable:
                 logger.warning("🔄 La conexión existente a GraphDB está inactiva. Intentando reconectar...")
