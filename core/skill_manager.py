@@ -320,6 +320,31 @@ class SkillManager:
             import numpy as _np3
             self._skill_md_embeddings_dict[cache_key] = _np3.zeros((0, 384), dtype=_np3.float32)
 
+    async def get_full_skill_manual(
+        self,
+        skill_id: str,
+        account_id: Optional[str] = None,
+        workspace_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Recupera el manual completo (sin truncar) de una skill por `id` o `name` normalizado
+        para carga progresiva bajo demanda (P3).
+        """
+        if not skill_id or not str(skill_id).strip():
+            return None
+
+        target = str(skill_id).strip().lower()
+        target_norm = target.replace("_skill", "").replace("-skill", "")
+
+        all_mds = await self._load_skill_markdowns(account_id, workspace_name)
+        for s in all_mds:
+            sid = str(s.get("id") or "").strip().lower()
+            sname = str(s.get("name") or "").strip().lower()
+            sid_norm = sid.replace("_skill", "").replace("-skill", "")
+            if target in (sid, sname, sid_norm) or target_norm in (sid, sname, sid_norm):
+                return dict(s)
+        return None
+
     async def search_skills_semantic(
         self,
         query: str,

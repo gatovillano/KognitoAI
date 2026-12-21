@@ -375,7 +375,10 @@ class AcademicCitationTool(BaseTool):
             # Formatear contexto verificado para el LLM y generar Source objects
             output_lines = [
                 f"### RESULTADOS DE VERIFICACIÓN CIENTÍFICA OFICIAL ({len(unique_records)} obras encontradas):",
-                "Usa EXCLUSIVAMENTE los siguientes datos exactos. Queda prohibido alterar revistas o autores.\n"
+                "Usa EXCLUSIVAMENTE los siguientes datos exactos. Queda prohibido alterar revistas o autores.",
+                "IMPORTANTE: Para citar cada obra en tu respuesta final usa exactamente el número entre corchetes "
+                "que aparece junto a 'Cita APA 7 Oficial Verificada' (por ejemplo [1]). No reutilices numeraciones "
+                "internas de otras fuentes ni inventes números nuevos.\n",
             ]
             sources: List[Source] = []
 
@@ -401,9 +404,10 @@ class AcademicCitationTool(BaseTool):
                     title=f"{rec.get('title')} ({rec.get('year')})",
                     url=rec.get("doi_url") or f"academic://{rec.get('doi')}",
                     snippet=f"Referencia verificada en {rec.get('source_db')}: {apa_ref}",
-                    type=SourceType.DOCUMENT,
+                    type=SourceType.ACADEMIC,
                     metadata={
                         "academic_verified": True,
+                        "source_origin": "academic",
                         "doi": rec.get("doi"),
                         "journal": rec.get("journal"),
                         "authors": authors_names,

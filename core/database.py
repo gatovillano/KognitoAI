@@ -195,6 +195,8 @@ class Account(Base):
     vision_llm_model = Column(String(255), nullable=True, comment="Modelo de LLM para tareas de visión.")
     vision_llm_provider = Column(String(50), nullable=True, comment="Proveedor de LLM para tareas de visión.")
     use_prompt_tooling = Column(Boolean, default=False, nullable=False, comment="Si es True, fuerza el uso de documentación de herramientas en el prompt en lugar de Function Calling nativo.")
+    agent_engine = Column(String(50), nullable=True, default="native", comment="Motor de agente preferido (native, antigravity, opencode).")
+    agent_engine_model = Column(String(255), nullable=True, comment="Modelo preferido para el motor de agente ACP.")
 
     # Configuraciones de TTS Personalizadas
     tts_provider = Column(String(50), nullable=True, comment="Proveedor de TTS preferido (e.g., 'openai', 'elevenlabs').")
@@ -1520,6 +1522,8 @@ async def create_tables():
                 migrations = [
                     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS cloud_storage_path VARCHAR",
                     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS local_base_path VARCHAR",
+                    "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS agent_engine VARCHAR(50) DEFAULT 'native'",
+                    "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS agent_engine_model VARCHAR(255)",
                     "ALTER TABLE langchain_pg_embedding ADD COLUMN IF NOT EXISTS is_graph_processed BOOLEAN NOT NULL DEFAULT false",
                     "UPDATE accounts SET installed_extensions = installed_extensions - 'email_management' WHERE installed_extensions ? 'email_management'",
                     "ALTER TABLE user_email_configs ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid()",

@@ -1339,6 +1339,9 @@ class TTSServiceFactory:
 
 # Instancia global del cliente (singleton)
 _tts_client: Optional[TTSService] = None
+# Configuración con la que se construyó `_tts_client` (para saber si se puede
+# reutilizar). Ver get_tts_client.
+_tts_client_config: Optional[tuple] = None
 
 
 async def get_tts_client(
@@ -1366,44 +1369,59 @@ async def get_tts_client(
     Returns:
             Instancia de TTSService
     """
-    global _tts_client
+    global _tts_client, _tts_client_config
     # Si no se especifica un proveedor, o si el proveedor es el mismo que el cliente global
     # y la configuración es la misma, devolver la instancia global.
     # Esto es una simplificación, en un sistema más complejo se podría querer
     # un singleton por cada combinación de proveedor/configuración.
-    # Obtener el tipo de servicio esperado según el proveedor
-    expected_class = None
-    p_lower = provider.lower()
+    # Obtener el tipo de servicio esperado según el proveedor.
+    # IMPORTANTE: no importar las clases dentro de la función. Un
+    # `from core.tts_manager import X` dentro del cuerpo la convierte en variable
+    # local, y cualquier referencia fuera de esa rama lanza UnboundLocalError.
+    p_lower = (provider or "").lower()
     if p_lower in ["google", "google-tts"]:
-        from core.tts_manager import GoogleTTSService
         expected_class = GoogleTTSService
     elif p_lower in ["azure", "azure-tts"]:
-        from core.tts_manager import AzureTTSService
         expected_class = AzureTTSService
     elif p_lower in ["openai", "openai-compatible"]:
-        if model and "kokoro" in model.lower():
-            from core.tts_manager import KokoroTTSService
-            expected_class = KokoroTTSService
-        else:
-            from core.tts_manager import OpenAITTSService
-            expected_class = OpenAITTSService
+        # Si el modelo es "kokoro", la fábrica usa el servicio dedicado de Kokoro.
+        expected_class = (
+            KokoroTTSService
+            if model and "kokoro" in model.lower()
+            else OpenAITTSService
+        )
     elif p_lower == "kokoro":
-        from core.tts_manager import KokoroTTSService
         expected_class = KokoroTTSService
     elif p_lower in ["coquitts", "coqui"]:
-        from core.tts_manager import CoquiTTSService
         expected_class = CoquiTTSService
     elif p_lower in ["elevenlabs", "eleven-labs"]:
-        from core.tts_manager import ElevenLabsTTSService
         expected_class = ElevenLabsTTSService
+    else:
+        raise ValueError(f"Proveedor de TTS '{provider}' no soportado.")
 
-    # Si no hay cliente, o es de otro tipo, o cambió la config
-    # (para ElevenLabs también si cambió la cuenta: su key es por usuario)
-    _account_mismatch = (
-        expected_class is ElevenLabsTTSService
-        and getattr(_tts_client, "account_id", None) != (str(account_id) if account_id else None)
+    # Firma de la configuración con la que se construyó el cliente global.
+    # Se compara contra esta firma (y no contra atributos del cliente) porque
+    # algunos servicios reescriben `api_base` para Docker (Kokoro, Coqui) o
+    # aplican valores por defecto a `model` (ElevenLabs), lo que hacía que el
+    # cliente se reconstruyera en cada petición.
+    # La cuenta solo importa cuando la API key se resuelve por usuario.
+    uses_user_secret = expected_class not in (KokoroTTSService, CoquiTTSService)
+    config_key = (
+        expected_class,
+        cache_enabled,
+        cache_dir,
+        api_key_name,
+        region,
+        str(account_id) if (account_id and uses_user_secret) else None,
+        api_base,
+        model,
     )
-    if _tts_client is None or not isinstance(_tts_client, expected_class) or _account_mismatch or getattr(_tts_client, "api_base", None) != api_base or getattr(_tts_client, "model", None) != model:
+
+    if (
+        _tts_client is None
+        or not isinstance(_tts_client, expected_class)
+        or _tts_client_config != config_key
+    ):
         _tts_client = await TTSServiceFactory.get_service(
             provider=provider, 
             cache_enabled=cache_enabled, 
@@ -1414,6 +1432,7 @@ async def get_tts_client(
             api_base=api_base,
             model=model
         )
+        _tts_client_config = config_key
     return _tts_client
 
 

@@ -1219,13 +1219,21 @@ async def text_to_speech(
         if not effective_model:
             effective_model = account.tts_model
         effective_api_base = account.tts_api_base
-        logger.info(
-            f"🎤 [TTS Trace] Config: voice={effective_voice}, model={effective_model}, base={effective_api_base}"
-        )
     else:
         # Fallback total si no hay cuenta ni datos en request
         effective_provider = effective_provider or "google"
         effective_speed = effective_speed if effective_speed is not None else 1.0
+
+    # Kokoro/Coqui cargan su propio modelo en el servicio; el campo `model` de
+    # TTS pertenece a otros proveedores (p. ej. ElevenLabs). Ignorarlo evita
+    # arrastrar un modelo incompatible (eleven_multilingual_v2, etc.) al usar
+    # Kokoro y que termine contaminando logs/caché.
+    if effective_provider and effective_provider.lower() in ["kokoro", "coquitts", "coqui"]:
+        effective_model = None
+
+    logger.info(
+        f"🎤 [TTS Trace] Config: provider={effective_provider}, voice={effective_voice}, model={effective_model}, base={effective_api_base}"
+    )
 
     # Asegurarnos de que tenemos una voz por defecto si sigue siendo None.
     # Solo para Google/Azure: el resto de proveedores (p. ej. ElevenLabs, con
@@ -1285,14 +1293,41 @@ async def text_to_speech(
                 logger.error(
                     f"DEBUG TTS: provider={effective_provider}, model_val={effective_model}"
                 )
-            raise HTTPException(
-                status_code=500, detail=f"Error al generar audio: {str(e)}"
-            )
+            # La respuesta HTTP ya se envió (las cabeceras del stream salieron
+            # al primer chunk o al iniciar). Lanzar HTTPException aquí provoca
+            # "Caught handled exception, but response already started" en
+            # Starlette. Se corta el stream y el error queda en el log; los
+            # fallos de configuración se detectan antes (ver warm-up abajo).
+            return
 
     # Determinar el tipo de medio según el proveedor
     media_type = "audio/mpeg"
     if effective_provider.lower() in ["coquitts", "coqui", "kokoro"]:
         media_type = "audio/wav"
+
+    # Resolver el cliente antes de abrir el stream: así los errores de
+    # configuración (proveedor no soportado, API key ausente) se devuelven como
+    # una respuesta HTTP limpia en lugar de romper una respuesta ya iniciada.
+    try:
+        await get_tts_client(
+            provider=effective_provider,
+            region=effective_region,
+            account_id=uuid.UUID(current_account_id),
+            api_base=effective_api_base,
+            model=effective_model,
+        )
+    except ValueError as e:
+        logger.error(
+            f"❌ Configuración de TTS inválida para {effective_provider}: {e}"
+        )
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(
+            f"❌ Error inicializando el cliente TTS {effective_provider}: {e}"
+        )
+        raise HTTPException(
+            status_code=500, detail=f"Error al generar audio: {str(e)}"
+        )
 
     return StreamingResponse(generate_audio_stream(), media_type=media_type)
 
@@ -1309,7 +1344,7 @@ async def get_tts_cache_stats(
     Endpoint para obtener estadísticas del caché de audios TTS para un proveedor específico.
     """
     try:
-        client = get_tts_client(provider=provider)
+        client = await get_tts_client(provider=provider)
         stats = client.get_cache_stats()
 
         if stats:
@@ -1341,7 +1376,7 @@ async def clear_tts_cache(
     Endpoint para limpiar las entradas expiradas del caché de TTS para un proveedor específico.
     """
     try:
-        client = get_tts_client(provider=provider)
+        client = await get_tts_client(provider=provider)
         client.clear_cache()
 
         return {
@@ -2142,6 +2177,26 @@ async def create_and_run_agent_streaming(
         )
 
         # --- Preparación Inicial ---
+        # Si no vino motor explícito (ej. desde Telegram), usar la preferencia guardada del usuario
+        if not engine:
+            try:
+                async with SessionLocal() as db_pref:
+                    account_pref = await db_pref.scalar(
+                        select(Account).where(Account.id == uuid.UUID(account_id))
+                    )
+                    if account_pref and account_pref.agent_engine:
+                        engine = account_pref.agent_engine
+                        if not engine_model and account_pref.agent_engine_model:
+                            engine_model = account_pref.agent_engine_model
+                        logger.info(
+                            f"⚙️ Usando motor de agente guardado para {account_id}: "
+                            f"engine={engine}, model={engine_model}"
+                        )
+            except Exception as pref_err:
+                logger.warning(
+                    f"⚠️ No se pudo leer preferencia de motor de agente para {account_id}: {pref_err}"
+                )
+
         # Seleccionar motor de agente (native | antigravity | opencode)
         agent_app = get_agent_runner(engine=engine, model=engine_model)
         db_sync_url = get_postgres_history_connection_url(settings.database_url)
@@ -2532,6 +2587,14 @@ async def create_and_run_agent_streaming(
         if final_sources:
             additional_kwargs["sources"] = final_sources
 
+        final_referenced_sources = (
+            final_ai_message.additional_kwargs.get("referenced_sources")
+            or final_node_output.get("referenced_sources")
+            or []
+        )
+        if final_referenced_sources:
+            additional_kwargs["referenced_sources"] = final_referenced_sources
+
         # Sanitizar el contenido del mensaje antes de guardarlo
         sanitized_additional_kwargs = sanitize_json_content(additional_kwargs)
         sanitized_ai_message = AIMessage(
@@ -2636,6 +2699,7 @@ async def create_and_run_agent_streaming(
                 "text": full_response_text,
                 "reasoning": final_reasoning,
                 "sources": final_sources,
+                "referenced_sources": final_referenced_sources,
                 "model_name": final_model_name,
             },
             connection_type=conn_type,

@@ -3,10 +3,8 @@
 """
 Gestor de Lógica de Negocio para Recordatorios Simples.
 
-Este módulo se especializa en manejar recordatorios rápidos y, a menudo, relativos
-en el tiempo (ej. "en 20 minutos"). Se diferencia del `agenda_manager` en que
-estos recordatorios no se consideran "eventos" formales en la agenda, sino
-alertas puntuales.
+Este módulo maneja recordatorios puntuales (no eventos de agenda) programados
+con fecha y hora exactas.
 
 La arquitectura sigue el patrón establecido:
 -   La lógica de negocio (`set_simple_reminder`) opera con el `account_id`
@@ -20,7 +18,6 @@ import logging
 import uuid
 from datetime import datetime
 import pytz
-import dateparser
 from typing import Tuple, Optional
 
 from sqlalchemy import select
@@ -62,23 +59,49 @@ async def set_simple_reminder(
     account_id: str, 
     telegram_id: int, 
     text: str, 
-    natural_language_time: str,
+    reminder_date: str,
+    reminder_time: str,
     workspace_id: Optional[str] = None,
     thread_id: Optional[str] = None
 ) -> Tuple[bool, str]:
     """
-    Programa un nuevo recordatorio simple.
+    Programa un nuevo recordatorio simple usando fecha y hora exactas.
+
+    Args:
+        account_id: ID de la cuenta del usuario.
+        telegram_id: ID de Telegram para la entrega.
+        text: Texto del recordatorio.
+        reminder_date: Fecha exacta en formato YYYY-MM-DD.
+        reminder_time: Hora exacta en formato HH:MM (24 horas).
+        workspace_id: Workspace opcional.
+        thread_id: Hilo opcional.
     """
     async with DBSession(SessionLocal) as db:
         try:
-            # Para recordatorios relativos ('en 20 minutos'), no necesitamos la
-            # zona horaria del usuario. dateparser los interpreta correctamente en UTC.
-            date_settings = {'RETURN_AS_TIMEZONE_AWARE': True, 'TO_TIMEZONE': 'UTC'}
-            due_datetime_utc = dateparser.parse(natural_language_time, **date_settings)
+            account = await db.get(Account, account_id)
+            user_tz_str = account.timezone if account and account.timezone else "UTC"
+            try:
+                user_tz = pytz.timezone(user_tz_str)
+            except pytz.UnknownTimeZoneError:
+                logger.warning(f"Timezone inválida '{user_tz_str}' para cuenta {account_id}. Usando UTC.")
+                user_tz = pytz.utc
+                user_tz_str = "UTC"
 
-            if not due_datetime_utc:
-                logger.warning(f"Dateparser no pudo entender '{natural_language_time}'.")
-                return False, f"No pude entender el tiempo '{natural_language_time}'. Intenta con 'en 20 minutos', 'en 1 hora', 'a las 10pm', etc."
+            # Parsear fecha y hora exactas.
+            try:
+                naive_dt = datetime.strptime(f"{reminder_date.strip()} {reminder_time.strip()}", "%Y-%m-%d %H:%M")
+            except ValueError:
+                try:
+                    # Permitir HH:MM:SS por compatibilidad.
+                    naive_dt = datetime.strptime(f"{reminder_date.strip()} {reminder_time.strip()}", "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    return False, (
+                        "Formato de fecha/hora inválido. "
+                        "Usa reminder_date='YYYY-MM-DD' y reminder_time='HH:MM' (24h)."
+                    )
+
+            local_dt = user_tz.localize(naive_dt)
+            due_datetime_utc = local_dt.astimezone(pytz.utc)
 
             # Asegurarse de que la fecha/hora no está en el pasado.
             now_utc = datetime.now(pytz.utc)
@@ -114,19 +137,8 @@ async def set_simple_reminder(
             await db.commit()
             
             # Formatear una respuesta amigable para el usuario.
-            account = await db.get(Account, account_id)
-            user_tz_str = account.timezone if account else None
-            
-            display_time_str = ""
-            if user_tz_str:
-                try:
-                    user_tz = pytz.timezone(user_tz_str)
-                    display_time = due_datetime_utc.astimezone(user_tz)
-                    display_time_str = f" a las {display_time.strftime('%H:%M:%S del %d-%m-%Y')} ({user_tz_str})"
-                except pytz.UnknownTimeZoneError:
-                    display_time_str = f" a las {due_datetime_utc.strftime('%H:%M:%S UTC del %d-%m-%Y')}"
-            else:
-                display_time_str = f" a las {due_datetime_utc.strftime('%H:%M:%S UTC del %d-%m-%Y')}"
+            display_time = due_datetime_utc.astimezone(user_tz)
+            display_time_str = f" a las {display_time.strftime('%H:%M:%S del %d-%m-%Y')} ({user_tz_str})"
 
             return True, f"¡Entendido! Te recordaré '{text}'{display_time_str}."
 

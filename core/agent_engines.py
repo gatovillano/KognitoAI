@@ -417,9 +417,22 @@ async def _build_acp_kai_system_prompt(
     return (
         "[INSTRUCCIONES DE SISTEMA DE KAI (KOGNITOAI) — ADOPTA ESTA IDENTIDAD, "
         "CONTEXTO Y REGLAS DURANTE TODA LA SESIÓN]\n"
-        "Nota de integración ACP: Estás operando como KAI dentro de KognitoAI mediante ACP. "
-        "Combina tus herramientas nativas con las herramientas del servidor MCP `kognitoai` "
-        "cuando necesites consultar o modificar notas, documentos, memoria o datos del usuario.\n\n"
+        "Nota de integración ACP: Estás operando como KAI dentro de KognitoAI mediante ACP.\n\n"
+        "PRIORIDAD OBLIGATORIA DE HERRAMIENTAS (KOGNITOAI MCP):\n"
+        "- Para consultar o modificar notas, documentos RAG, documentos OnlyOffice, memoria, "
+        "grafos de conocimiento, agenda, análisis, búsqueda web, investigación profunda, "
+        "fuentes académicas o cualquier dato del usuario, USA SIEMPRE PRIMERO las herramientas "
+        "del servidor MCP `kognitoai`.\n"
+        "- NO uses tus herramientas nativas equivalentes (búsqueda web propia, lectura de archivos "
+        "locales, navegación propia, etc.) cuando exista una herramienta de KognitoAI capaz de "
+        "resolverlo. Usa herramientas nativas solo si la herramienta de KognitoAI falla o no cubre "
+        "la necesidad.\n"
+        "- Las herramientas de KognitoAI devuelven contexto con etiquetas de fuente como "
+        "`Contexto [N] (...)`. Cuando uses información de ese contexto, DEBES citarla al final de "
+        "la oración o párrafo con el formato exacto [N] (ejemplo: \"... según el documento [2].\").\n"
+        "- Si combinas varias fuentes, cita cada una por separado: [1] [2] [3].\n"
+        "- NO inventes números de cita ni cites fuentes que no aparezcan en el contexto recibido.\n"
+        "- Si una respuesta se basa en resultados de herramientas MCP de KognitoAI, la cita es obligatoria.\n\n"
         f"{system_prompt_content}\n"
         "[FIN DE INSTRUCCIONES DE SISTEMA DE KAI]"
     )
@@ -471,6 +484,60 @@ class ACPAgentRunner:
             )
 
         prompt_blocks = _extract_user_prompt_blocks(state)
+        # Recordatorio por turno: refuerza prioridad de herramientas MCP KognitoAI y citación.
+        reminder = (
+            "[RECORDATORIO KOGNITOAI MCP] Prioriza SIEMPRE las herramientas del servidor MCP "
+            "`kognitoai` sobre herramientas nativas equivalentes (búsqueda web, lectura de archivos, etc.). "
+            "Si usas resultados de herramientas de KognitoAI, cita con el formato [N] indicado en su contexto."
+        )
+        if prompt_blocks and prompt_blocks[0].get("type") == "text":
+            prompt_blocks[0]["text"] = reminder + "\n\n" + (prompt_blocks[0].get("text") or "")
+        else:
+            prompt_blocks.insert(0, {"type": "text", "text": reminder})
+
+        # Preparar store de fuentes: mantener catálogo acumulado y marcar inicio del turno.
+        previous_turn_sources: List[Dict[str, Any]] = []
+        try:
+            from core.acp_source_store import reset_turn_sources, get_previous_turn_sources, get_cumulative_sources, seed_sources_if_empty
+
+            # Sembrar desde historial si el store está vacío (primera ejecución/migración).
+            if thread_id and not get_cumulative_sources(thread_id):
+                _hist_sources = []
+                for _msg in messages:
+                    if not isinstance(_msg, AIMessage):
+                        continue
+                    _prev = (getattr(_msg, "additional_kwargs", {}) or {}).get("sources") or []
+                    if isinstance(_prev, list):
+                        _hist_sources.extend([s for s in _prev if isinstance(s, dict)])
+                if _hist_sources:
+                    seed_sources_if_empty(thread_id, _hist_sources)
+
+            reset_turn_sources(thread_id, task_id=str(task_id) if task_id else None)
+            previous_turn_sources = get_previous_turn_sources(thread_id)
+        except Exception as _src_reset_err:
+            logger.debug(f"[ACP] No se pudo preparar store de fuentes: {_src_reset_err}")
+
+        # Catálogo compacto de fuentes anteriores para que el LLM pueda citarlas por ID global.
+        if previous_turn_sources:
+            _prev_lines = [
+                "[FUENTES DE TURNOS ANTERIORES — CITABLES POR ID GLOBAL]",
+                "Puedes citar estas fuentes si son relevantes. No inventes IDs nuevos.",
+            ]
+            for _ps in previous_turn_sources[-40:]:
+                if not isinstance(_ps, dict):
+                    continue
+                _pid = _ps.get("id", "")
+                _st = _ps.get("type", "fuente")
+                _title = str(_ps.get("title") or "Fuente")[:140]
+                _url = str(_ps.get("url") or "")[:180]
+                _prev_lines.append(f"[{_pid}] ({_st}) {_title}" + (f" — {_url}" if _url else ""))
+            _prev_lines.append("Las fuentes nuevas de este turno tendrán IDs nuevos y vendrán en el contexto de herramientas MCP.")
+            _prev_catalog = "\n".join(_prev_lines)
+            if prompt_blocks and prompt_blocks[0].get("type") == "text":
+                prompt_blocks[0]["text"] = _prev_catalog + "\n\n" + (prompt_blocks[0].get("text") or "")
+            else:
+                prompt_blocks.insert(0, {"type": "text", "text": _prev_catalog})
+
         thread_lock = acp_pool.get_thread_lock(self.spec.id, thread_id)
 
         full_text = ""
@@ -491,6 +558,7 @@ class ACPAgentRunner:
                 thread_id=thread_id,
                 account_id=account_id,
                 workspace_id=workspace_id,
+                extra_env={"KOGNITO_THREAD_ID": thread_id} if thread_id else None,
             )
 
             # Si el usuario eligió un modelo específico dentro del motor ACP, aplicarlo
@@ -615,6 +683,27 @@ class ACPAgentRunner:
                     if event.usage:
                         usage_info = event.usage
 
+        # Cargar fuentes citadas en este turno (pueden venir de turnos anteriores).
+        turn_sources: List[Dict[str, Any]] = []
+        referenced_sources: List[Dict[str, Any]] = []
+        try:
+            import re as _re
+            from core.acp_source_store import get_cumulative_sources
+
+            all_known = get_cumulative_sources(thread_id)
+            cited_nums = set(_re.findall(r"\[(\d+)\]", full_text or ""))
+            if cited_nums:
+                cited_sources = [
+                    s for s in all_known
+                    if isinstance(s, dict) and str(s.get("id")) in cited_nums
+                ]
+            else:
+                cited_sources = []
+            turn_sources = cited_sources
+            referenced_sources = cited_sources
+        except Exception as _src_load_err:
+            logger.debug(f"[ACP] No se pudieron cargar fuentes del turno: {_src_load_err}")
+
         additional_kwargs: Dict[str, Any] = {
             "agent_engine": self.spec.id,
             "acp_session_id": acp_session_id,
@@ -622,14 +711,18 @@ class ACPAgentRunner:
         if self.model_id:
             additional_kwargs["agent_engine_model"] = self.model_id
             additional_kwargs["model_name"] = self.model_id
-        elif self.spec.label:
-            additional_kwargs["model_name"] = self.spec.label
+        elif self.spec.short_name:
+            additional_kwargs["model_name"] = self.model_id or self.spec.short_name
         if full_reasoning:
             additional_kwargs["reasoning"] = full_reasoning
         if tool_traces:
             additional_kwargs["acp_tool_traces"] = tool_traces
         if usage_info:
             additional_kwargs["usage"] = usage_info
+        if turn_sources:
+            additional_kwargs["sources"] = turn_sources
+        if referenced_sources:
+            additional_kwargs["referenced_sources"] = referenced_sources
 
         final_ai_msg = AIMessage(
             content=full_text or "(Sin respuesta textual del agente ACP)",
@@ -639,7 +732,8 @@ class ACPAgentRunner:
         yield {
             "generateResponse": {
                 "messages": messages + [final_ai_msg],
-                "sources": [],
+                "sources": turn_sources,
+                "referenced_sources": referenced_sources,
             }
         }
 

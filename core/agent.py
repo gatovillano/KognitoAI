@@ -57,8 +57,14 @@ from core.citation_models import (
     ToolOutputWithSources,
     create_onlyoffice_source,
     format_context_with_sources,
+    remap_citation_labels_in_text,
 )
 from core.config import settings
+from core.context_compactor import (
+    TurnBudgetTracker,
+    compact_turn_messages,
+    estimate_messages_tokens,
+)
 from core.database import Account, ChatThread, CustomHeartbeat, SessionLocal, Workspace
 from core.enhanced_memory_manager import EnhancedMemoryManager
 from core.llm_manager import (
@@ -116,6 +122,200 @@ TOOL_EXECUTION_TIMEOUT = float(getattr(settings, "tool_execution_timeout", 180))
 _graph_db_instance: Optional[GraphDB] = None
 _enhanced_memory_manager_instance: Optional[EnhancedMemoryManager] = None
 _TOOL_SCHEMA_CACHE: Dict[str, Dict[str, Any]] = {}
+
+# Tiempo máximo para la recuperación automática de contexto del grafo.
+# Se ejecuta en paralelo con RAG y herramientas para no bloquear el turno.
+GRAPH_CONTEXT_TIMEOUT = float(getattr(settings, "graph_context_timeout", 20))
+
+# Palabras clave que activan la indagación automática en el grafo de conocimiento.
+# Restaurado del antiguo unified_context_node para volver a inyectar graph_context
+# y graph_sources según la consulta del usuario.
+_GRAPH_REASONING_KEYWORDS = (
+    "relacion",
+    "relación",
+    "conexion",
+    "conexión",
+    "conecta",
+    "vinculo",
+    "vínculo",
+    "grafo",
+    "mapa",
+    "estructura",
+    "depende",
+    "impacta",
+    "quien",
+    "quién",
+    "historia",
+    "contexto",
+    "analiza",
+    "analisis",
+    "análisis",
+    "profundo",
+    "explic",
+    "resum",
+    "proyecto",
+    "arquitectura",
+    "base de datos",
+    "sistema",
+    "codigo",
+    "código",
+)
+
+
+def should_use_graph_context(user_message: str) -> bool:
+    """Decide heurísticamente si la consulta amerita razonamiento sobre el grafo."""
+    if not user_message:
+        return False
+    text = user_message.strip()
+    if len(text) < 5:
+        return False
+    lower = text.lower()
+    if any(keyword in lower for keyword in _GRAPH_REASONING_KEYWORDS):
+        return True
+    return len(text.split()) > 6
+
+
+def _default_graph_dataset(datasets_list: List[str]) -> List[str]:
+    """Fallback de dataset cuando el router no selecciona ninguno válido."""
+    agent_memory_dataset = "Agent Memories"
+    if agent_memory_dataset in datasets_list:
+        return [agent_memory_dataset]
+    return datasets_list[:1]
+
+
+async def _select_graph_target_datasets(
+    graph_db: GraphDB,
+    account_id: Optional[str],
+    workspace_id: Optional[str],
+    user_message: str,
+) -> List[str]:
+    """
+    Router de datasets del grafo. Usa el LLM rápido para elegir qué datasets
+    (memorias del agente vs. conocimiento de documentos) son relevantes para la consulta.
+    """
+    agent_memory_dataset = "Agent Memories"
+    try:
+        datasets_info = await graph_db.get_available_datasets(
+            account_id, workspace_id=workspace_id
+        )
+    except Exception as e:
+        logger.warning(f"⚠️ No se pudieron obtener datasets del grafo: {e}")
+        return [agent_memory_dataset]
+
+    datasets_list = [
+        str(d.get("name"))
+        for d in (datasets_info or [])
+        if isinstance(d, dict) and d.get("name")
+    ]
+    if not datasets_list:
+        return [agent_memory_dataset]
+    if len(datasets_list) == 1:
+        return datasets_list
+
+    llm = None
+    try:
+        if account_id:
+            llm = await get_llm_for_user(account_id, purpose="fast")
+        if not llm:
+            llm = get_fast_llm() or get_main_llm()
+    except Exception as e:
+        logger.warning(f"⚠️ No se pudo obtener LLM rápido para router de grafo: {e}")
+
+    if not llm:
+        return _default_graph_dataset(datasets_list)
+
+    prompt = f"""
+Analiza la siguiente pregunta del usuario y decide qué datasets del grafo de conocimiento son relevantes para responder con precisión.
+
+**Datasets Disponibles**:
+{json.dumps(datasets_list, indent=2)}
+
+**Pregunta del Usuario**: "{user_message}"
+
+**Instrucciones de Clasificación**:
+1.  **{agent_memory_dataset}**: Selecciona este dataset si la pregunta es sobre el usuario, sus gustos, su historia personal, sus tareas, sus contactos o cualquier cosa que el asistente deba "recordar" sobre él.
+2.  **Datasets de Conocimiento**: Selecciona los nombres de los datasets que correspondan a temas técnicos, documentos específicos o colecciones de información externa que el usuario haya cargado.
+
+**Reglas**:
+- Puedes seleccionar varios datasets.
+- Si la pregunta es general o ambigua, incluye siempre `{agent_memory_dataset}`.
+- Responde ÚNICAMENTE con una lista JSON de los nombres de los datasets relevantes.
+
+**Respuesta (solo JSON)**:
+"""
+    try:
+        response = await llm.ainvoke(prompt)
+        content = extract_text_content(getattr(response, "content", response))
+        from core.utils.llm_utils import safe_json_loads
+
+        selected = safe_json_loads(content)
+        if isinstance(selected, dict):
+            selected = selected.get("datasets") or selected.get("target_datasets") or []
+        target_datasets = [
+            str(d) for d in (selected or []) if str(d) in datasets_list
+        ]
+        if not target_datasets:
+            target_datasets = _default_graph_dataset(datasets_list)
+        logger.info(
+            f"🎯 Router de Grafo: Datasets seleccionados para indagación: {target_datasets}"
+        )
+        return target_datasets
+    except Exception as e:
+        logger.warning(f"⚠️ Error en router de datasets del grafo: {e}")
+        return _default_graph_dataset(datasets_list)
+
+
+async def retrieve_graph_context(
+    user_message: str,
+    account_id: Optional[str],
+    workspace_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Recupera automáticamente contexto y fuentes del grafo de conocimiento para la
+    consulta del usuario. Se ejecuta en paralelo con RAG y devuelve las claves
+    graph_context / graph_sources / mermaid_diagram producidas por GraphReasoningNode.
+    """
+    if not should_use_graph_context(user_message):
+        return {}
+
+    try:
+        graph_db, _ = await get_shared_graph_dependencies()
+    except Exception as e:
+        logger.warning(f"⚠️ No se pudieron inicializar dependencias del grafo: {e}")
+        return {}
+
+    if not graph_db:
+        return {}
+
+    try:
+        from knowledge_graph.graph_reasoning_node import GraphReasoningNode
+
+        target_datasets = await _select_graph_target_datasets(
+            graph_db=graph_db,
+            account_id=account_id,
+            workspace_id=workspace_id,
+            user_message=user_message,
+        )
+        reasoning_node = GraphReasoningNode(graph_db)
+        synthetic_state = {
+            "messages": [HumanMessage(content=user_message)],
+            "account_id": account_id,
+            "workspace_id": workspace_id,
+            "target_datasets": target_datasets,
+        }
+        graph_output = await reasoning_node.ainvoke(
+            synthetic_state, target_datasets=target_datasets
+        )
+        if not graph_output:
+            return {}
+        logger.info(
+            "🕸️ Contexto de grafo recuperado automáticamente: "
+            f"{len(graph_output.get('graph_sources') or [])} fuentes"
+        )
+        return graph_output
+    except Exception as e:
+        logger.warning(f"⚠️ Error recuperando contexto automático del grafo: {e}")
+        return {}
 
 
 async def get_shared_graph_dependencies() -> Tuple[Optional[GraphDB], Optional[EnhancedMemoryManager]]:
@@ -200,13 +400,14 @@ async def fetch_relevant_procedural_skills(
                     s = id_to_skill[tag_clean]
                     if s.get("id") not in seen_ids:
                         seen_ids.add(s.get("id"))
-                        relevant_skills.append(s)
+                        relevant_skills.append({**s, "match_source": "explicit_tag"})
 
         # 2. Búsqueda semántica
         if len(user_message.strip()) > 3:
+            max_semantic = getattr(settings, "skill_prompt_max_semantic_skills", 3)
             semantic_results = await skill_mgr.search_skills_semantic(
                 query=user_message,
-                top_k=3,
+                top_k=max_semantic,
                 account_id=account_id,
                 workspace_name=workspace_name,
             )
@@ -214,7 +415,7 @@ async def fetch_relevant_procedural_skills(
                 r_id = res.get("id")
                 if r_id and r_id not in seen_ids:
                     seen_ids.add(r_id)
-                    relevant_skills.append(res)
+                    relevant_skills.append({**res, "match_source": "semantic"})
 
         # 3. Emparejamiento directo por palabras clave académicas críticas
         academic_kws = ["cita", "citas", "citar", "bibliograf", "referencia", "paper", "tesina", "coautor", "fuente"]
@@ -227,7 +428,7 @@ async def fetch_relevant_procedural_skills(
                     if "academic" in sid or "academic" in sname or "citation" in sid or "citation" in sname:
                         if s.get("id") not in seen_ids:
                             seen_ids.add(s.get("id"))
-                            relevant_skills.append(s)
+                            relevant_skills.append({**s, "match_source": "critical_keyword"})
                             break
     except Exception as e:
         logger.warning(f"Error recuperando procedural skills: {e}")
@@ -809,22 +1010,44 @@ class NativeAgentRunner:
                 explicit_document_ids=explicit_doc_ids or None,
                 k=8,
             )
+        # Capa 4: Grafo de conocimiento (razonamiento automático según la consulta)
+        graph_task = None
+        if should_use_graph_context(user_message_text):
+            graph_task = asyncio.wait_for(
+                retrieve_graph_context(
+                    user_message=user_message_text,
+                    account_id=account_id,
+                    workspace_id=workspace_id,
+                ),
+                timeout=GRAPH_CONTEXT_TIMEOUT,
+            )
 
         gather_tasks = [user_profile_task, llm_task, tools_task, skills_task]
+        gather_task_names = ["user_profile", "llm", "tools", "skills"]
         if rag_task:
             gather_tasks.append(rag_task)
+            gather_task_names.append("rag")
+        if graph_task:
+            gather_tasks.append(graph_task)
+            gather_task_names.append("graph")
 
         results = await asyncio.gather(*gather_tasks, return_exceptions=True)
+        results_by_name = dict(zip(gather_task_names, results))
 
-        user_profile = results[0] if not isinstance(results[0], Exception) else None
-        llm = results[1] if not isinstance(results[1], Exception) else None
-        toolbox = results[2] if not isinstance(results[2], Exception) and results[2] else []
-        relevant_procedural_skills = (
-            results[3] if not isinstance(results[3], Exception) and results[3] else []
-        )
-        rag_output = (
-            results[4] if len(results) > 4 and not isinstance(results[4], Exception) else None
-        )
+        def _result_or_none(name: str) -> Any:
+            value = results_by_name.get(name)
+            if isinstance(value, Exception):
+                logger.warning(f"⚠️ Tarea de contexto '{name}' falló: {value}")
+                return None
+            return value
+
+        user_profile = _result_or_none("user_profile")
+        llm = _result_or_none("llm")
+        toolbox_raw = _result_or_none("tools")
+        toolbox = toolbox_raw if toolbox_raw else []
+        relevant_procedural_skills = _result_or_none("skills") or []
+        rag_output = _result_or_none("rag")
+        graph_output = _result_or_none("graph")
 
         if not llm:
             llm = get_main_llm()
@@ -834,9 +1057,76 @@ class NativeAgentRunner:
         active_model_name = getattr(llm, "model_name", None) or getattr(llm, "model", None)
 
         # 4. Formatear fuentes RAG para System Prompt
-        sources_list: List[Source] = []
-        seen_source_ids = set()
+        # Cargar fuentes de turnos anteriores para permitir citación acumulada.
+        # No se incluyen en sources_list (indicador del turno), pero sí en el catálogo del prompt.
+        previous_sources_for_prompt: List[Source] = []
+        previous_source_key_to_id: Dict[str, str] = {}
+        seen_prev_keys: set[str] = set()
+        for _msg in messages:
+            if not isinstance(_msg, AIMessage):
+                continue
+            _prev_kwargs = getattr(_msg, "additional_kwargs", {}) or {}
+            _prev_sources = _prev_kwargs.get("sources") or []
+            if not isinstance(_prev_sources, list):
+                continue
+            for _ps in _prev_sources:
+                try:
+                    _ps_obj = Source(**_ps) if isinstance(_ps, dict) else (_ps if isinstance(_ps, Source) else None)
+                except Exception:
+                    continue
+                if _ps_obj is None:
+                    continue
+                _k = get_source_identifier(_ps_obj)
+                if _k in seen_prev_keys:
+                    continue
+                seen_prev_keys.add(_k)
+                previous_sources_for_prompt.append(_ps_obj)
+                previous_source_key_to_id[_k] = str(_ps_obj.id)
+
+        source_id_offset = 0
+        for _ps in previous_sources_for_prompt:
+            try:
+                source_id_offset = max(source_id_offset, int(str(_ps.id)))
+            except Exception:
+                # IDs no numéricos: no afectan offset secuencial
+                pass
+
+        sources_list: List[Source] = []  # Solo fuentes nuevas de este turno (indicador UI)
+        seen_source_ids = set()  # claves de fuentes nuevas del turno
         relevant_memories_text = ""
+
+        def _next_turn_source_id() -> int:
+            return source_id_offset + len(sources_list) + 1
+
+        def _build_turn_sources_payload(final_text: str = "") -> tuple[list, list]:
+            """Devuelve (fuentes_citadas_en_este_turno, fuentes_referenciadas_en_texto).
+
+            - fuentes_citadas_en_este_turno: solo fuentes cuyos IDs aparecen citados en la respuesta
+              de este turno. Pueden ser fuentes nuevas o de turnos anteriores. (indicador UI)
+            - fuentes_referenciadas: mismo conjunto, usable para resolución de citas.
+            """
+            turn = [
+                s.model_dump() if hasattr(s, "model_dump") else (s.dict() if hasattr(s, "dict") else s)
+                for s in sources_list
+            ]
+            all_known = list(turn)
+            seen_ids = {str(s.get("id")) for s in all_known if isinstance(s, dict)}
+            for _ps in previous_sources_for_prompt:
+                _pid = str(_ps.id)
+                if _pid in seen_ids:
+                    continue
+                _d = _ps.model_dump() if hasattr(_ps, "model_dump") else (_ps.dict() if hasattr(_ps, "dict") else _ps)
+                if isinstance(_d, dict):
+                    all_known.append({**_d, "from_previous_turn": True})
+                    seen_ids.add(_pid)
+
+            cited_nums = set(re.findall(r"\[(\d+)\]", final_text or ""))
+            if cited_nums:
+                cited = [s for s in all_known if isinstance(s, dict) and str(s.get("id")) in cited_nums]
+            else:
+                # Sin citas explícitas en texto: no mostrar indicador de fuentes citadas.
+                cited = []
+            return cited, cited
 
         def _register_source(src: Union[Source, Dict[str, Any]]) -> Optional[Source]:
             try:
@@ -850,11 +1140,21 @@ class NativeAgentRunner:
                 logger.warning(f"Error parseando fuente para LLM: {e}")
                 return None
             ident = get_source_identifier(src_obj)
+            # Si ya existe en turnos anteriores, reutilizar su ID (citable) pero no duplicar en indicador.
+            if ident in previous_source_key_to_id:
+                try:
+                    src_obj.id = previous_source_key_to_id[ident]
+                except Exception:
+                    pass
+                return src_obj
             if ident not in seen_source_ids:
                 seen_source_ids.add(ident)
+                src_obj.id = _next_turn_source_id()
                 sources_list.append(src_obj)
                 return src_obj
-            return None
+            # Ya existe en el turno actual: devolver la existente con su ID.
+            existing = next((s for s in sources_list if get_source_identifier(s) == ident), None)
+            return existing or src_obj
 
         if rag_output and hasattr(rag_output, "sources") and rag_output.sources:
             for s in rag_output.sources:
@@ -947,12 +1247,142 @@ class NativeAgentRunner:
             if sources_list:
                 relevant_memories_text = format_context_with_sources(sources_list)
 
+        # Capa 4: Integrar contexto y fuentes del grafo de conocimiento
+        # (recuperados automáticamente en paralelo con RAG según la consulta).
+        if graph_output:
+            graph_sources_raw = graph_output.get("graph_sources") or []
+            graph_source_id_map: Dict[str, str] = {}
+            graph_position_id_map: Dict[str, str] = {}
+            for source_pos, raw_graph_source in enumerate(graph_sources_raw, start=1):
+                try:
+                    graph_source = (
+                        Source(**raw_graph_source)
+                        if isinstance(raw_graph_source, dict)
+                        else raw_graph_source
+                        if isinstance(raw_graph_source, Source)
+                        else None
+                    )
+                except Exception as e:
+                    logger.warning(f"Error parseando fuente de grafo: {e}")
+                    continue
+                if graph_source is None:
+                    continue
+
+                old_id = str(getattr(graph_source, "id", "") or "")
+                ident = get_source_identifier(graph_source)
+
+                # Reutilizar ID si ya existe en turnos anteriores (citable, sin duplicar indicador)
+                if ident in previous_source_key_to_id:
+                    assigned_id = previous_source_key_to_id[ident]
+                    graph_source.id = assigned_id
+                else:
+                    existing_src = next(
+                        (
+                            existing
+                            for existing in sources_list
+                            if get_source_identifier(existing) == ident
+                        ),
+                        None,
+                    )
+                    if existing_src is not None:
+                        assigned_id = existing_src.id
+                    else:
+                        assigned_id = _next_turn_source_id()
+                        graph_source.id = assigned_id
+                        seen_source_ids.add(ident)
+                        sources_list.append(graph_source)
+
+                assigned_id_str = str(assigned_id)
+                if old_id:
+                    graph_source_id_map[old_id] = assigned_id_str
+                graph_position_id_map[str(source_pos)] = assigned_id_str
+
+            graph_context_text = str(graph_output.get("graph_context") or "")
+            if graph_context_text and (
+                graph_source_id_map or graph_position_id_map
+            ):
+                graph_context_text = remap_citation_labels_in_text(
+                    graph_context_text,
+                    graph_source_id_map,
+                    graph_position_id_map,
+                )
+
+            if sources_list:
+                relevant_memories_text = format_context_with_sources(sources_list)
+
+            if graph_context_text:
+                graph_section = (
+                    "--- Análisis del Grafo de Conocimiento ---\n"
+                    f"{graph_context_text}"
+                )
+                if relevant_memories_text:
+                    relevant_memories_text = (
+                        f"{relevant_memories_text}\n\n{graph_section}"
+                    )
+                else:
+                    relevant_memories_text = graph_section
+
+            logger.info(
+                "🕸️ Grafo integrado en el prompt: "
+                f"{len(graph_sources_raw)} fuentes, "
+                f"contexto={'sí' if graph_context_text else 'no'}"
+            )
+
         # 5. Capa 1 y 4: Construir System Prompt consolidado
         custom_prompt = (
             str(user_profile.system_prompt)
             if user_profile and getattr(user_profile, "system_prompt", None)
             else None
         )
+
+        # Catálogo compacto de fuentes de turnos anteriores (citable por ID global).
+        previous_sources_catalog_text = ""
+        if previous_sources_for_prompt:
+            _prev_lines = [
+                "--- Fuentes de turnos anteriores (cita por su ID si ya fueron relevantes; no inventes nuevas) ---"
+            ]
+            for _ps in previous_sources_for_prompt[-40:]:
+                _st = _ps.type.value if hasattr(_ps.type, "value") else str(_ps.type)
+                _title = str(_ps.title or "Fuente")[:140]
+                _url = str(_ps.url or "")[:220]
+                _prev_lines.append(f"[{_ps.id}] ({_st}) {_title}" + (f" — {_url}" if _url else ""))
+            _prev_lines.append(
+                "Si citas una fuente anterior, usa su ID exacto [N]. Las fuentes nuevas de este turno tienen IDs nuevos y se listan en el contexto de herramientas/RAG."
+            )
+            previous_sources_catalog_text = "\n".join(_prev_lines)
+
+        if previous_sources_catalog_text:
+            if relevant_memories_text:
+                relevant_memories_text = relevant_memories_text + "\n\n" + previous_sources_catalog_text
+            else:
+                relevant_memories_text = previous_sources_catalog_text
+
+        # P4: Agentic Plan Caching — lookup fail-open antes de construir el System Prompt
+        if getattr(settings, "plan_cache_enabled", True) and account_id and user_message_text:
+            try:
+                from core.plan_cache import get_plan_cache
+
+                _plan_cache = get_plan_cache()
+                _plan_match = await _plan_cache.find_best_plan(
+                    user_message_text,
+                    account_id=str(account_id),
+                    workspace_id=str(workspace_id) if workspace_id else None,
+                    min_score=getattr(settings, "plan_cache_min_match_score", 0.45),
+                )
+                if _plan_match is not None:
+                    _plan_hint = _plan_cache.format_plan_hint(_plan_match)
+                    if relevant_memories_text:
+                        relevant_memories_text = f"{relevant_memories_text}\n\n{_plan_hint}"
+                    else:
+                        relevant_memories_text = _plan_hint
+                    logger.info(
+                        "🧭 Plan cache HIT (score=%.2f, steps=%d, uses=%d)",
+                        _plan_match.score,
+                        len([s for s in _plan_match.template.steps if s.succeeded]),
+                        _plan_match.template.success_count,
+                    )
+            except Exception as _plan_err:
+                logger.debug(f"Plan cache lookup fail-open: {_plan_err}")
 
         system_prompt_content = self.prompt_manager.build_system_prompt(
             user_profile=user_profile,
@@ -1021,6 +1451,24 @@ class NativeAgentRunner:
         loop_count = 0
         final_ai_message = None
 
+        # P1: Estado de compactación incremental y presupuesto de tokens por turno
+        budget_tracker = TurnBudgetTracker(
+            max_turn_token_budget=getattr(settings, "max_turn_token_budget", 120000)
+        )
+        running_compaction_summary = ""
+        compacted_tool_call_ids: set = set()
+        compaction_enabled = getattr(settings, "context_compaction_enabled", True)
+        keep_recent_tool_turns = getattr(settings, "context_keep_recent_tool_turns", 5)
+        compaction_token_threshold = getattr(settings, "context_compaction_token_threshold", 24000)
+        compaction_summary_timeout = getattr(settings, "context_compaction_summary_timeout", 12.0)
+        budget_exceeded = False
+        last_messages_for_llm: Optional[List[BaseMessage]] = None
+
+        async def _get_compaction_fast_llm():
+            if account_id:
+                return await get_llm_for_user(account_id, purpose="fast")
+            return get_fast_llm() or get_main_llm()
+
         run_config = RunnableConfig(
             configurable={
                 "account_id": account_id,
@@ -1042,7 +1490,64 @@ class NativeAgentRunner:
         while loop_count < max_loops:
             loop_count += 1
             cleaned_history = [m for m in messages if not isinstance(m, SystemMessage)]
-            full_turn_messages = [system_message] + cleaned_history
+
+            if loop_count > 1 and compaction_enabled:
+                compaction_res = await compact_turn_messages(
+                    cleaned_history,
+                    system_message=system_message,
+                    enabled=compaction_enabled,
+                    keep_recent_tool_turns=keep_recent_tool_turns,
+                    token_threshold=compaction_token_threshold,
+                    summary_timeout=compaction_summary_timeout,
+                    running_summary=running_compaction_summary,
+                    compacted_tool_call_ids=compacted_tool_call_ids,
+                    fast_llm_getter=_get_compaction_fast_llm,
+                )
+                messages_for_llm = compaction_res.messages_for_llm
+                running_compaction_summary = compaction_res.summary_text
+                tokens_saved = max(
+                    0,
+                    compaction_res.estimated_tokens_before - compaction_res.estimated_tokens_after,
+                )
+                did_compact = compaction_res.compacted_blocks_count > 0
+                est_input_tokens = compaction_res.estimated_tokens_after
+                if did_compact:
+                    savings_pct = (
+                        (tokens_saved / compaction_res.estimated_tokens_before) * 100.0
+                        if compaction_res.estimated_tokens_before > 0
+                        else 0.0
+                    )
+                    logger.info(
+                        f"🗜️ Contexto compactado en loop {loop_count}: "
+                        f"{compaction_res.compacted_blocks_count} bloques -> "
+                        f"{compaction_res.estimated_tokens_after} tokens "
+                        f"(ahorro {savings_pct:.1f}%, llm={compaction_res.used_llm_summary})"
+                    )
+            else:
+                messages_for_llm = cleaned_history
+                est_input_tokens = estimate_messages_tokens(
+                    messages_for_llm, system_message=system_message
+                )
+                tokens_saved = 0
+                did_compact = False
+
+            last_messages_for_llm = messages_for_llm
+            budget_tracker.record_iteration(
+                est_input_tokens,
+                tokens_saved=tokens_saved,
+                compacted=did_compact,
+            )
+
+            if budget_tracker.should_force_final_answer():
+                budget_exceeded = True
+                logger.warning(
+                    f"⚠️ NativeAgentRunner: Presupuesto de tokens del turno alcanzado en loop {loop_count} "
+                    f"({budget_tracker.cumulative_input_tokens}/{budget_tracker.max_turn_token_budget} tokens). "
+                    "Forzando síntesis final sin herramientas."
+                )
+                break
+
+            full_turn_messages = [system_message] + messages_for_llm
 
             full_ai_content = ""
             full_reasoning_content = ""
@@ -1539,9 +2044,14 @@ class NativeAgentRunner:
                                 )
                                 tool_sources.append(_auto_oo_source)
 
-                        # Registrar fuentes de la herramienta a la lista acumulada y sincronizar IDs globales
+                        # Registrar fuentes de la herramienta a la lista acumulada y sincronizar IDs globales.
+                        # Mapeamos tanto el ID local de cada fuente como su posición 1-based dentro del
+                        # resultado de la herramienta: muchas herramientas (p. ej. academic_citation_verifier)
+                        # numeran su contexto como [1], [2]... aunque sus Source.id sean IDs estables de texto.
+                        # Los IDs son acumulativos en la conversación: no colisionan con turnos anteriores.
                         source_id_map: Dict[str, str] = {}
-                        for s in tool_sources:
+                        position_id_map: Dict[str, str] = {}
+                        for source_pos, s in enumerate(tool_sources, start=1):
                             old_id = str(getattr(s, "id", "") or "")
                             s_dict = (
                                 s.model_dump()
@@ -1549,22 +2059,28 @@ class NativeAgentRunner:
                                 else (s.dict() if hasattr(s, "dict") else s)
                             )
                             ident = get_source_identifier(s_dict)
-                            if ident in seen_source_ids:
+                            if ident in previous_source_key_to_id:
+                                assigned_id = previous_source_key_to_id[ident]
+                                s_dict["id"] = assigned_id
+                            elif ident in seen_source_ids:
                                 existing_src = next(
                                     (existing for existing in sources_list if get_source_identifier(existing) == ident),
                                     None
                                 )
                                 assigned_id = existing_src.id if existing_src else s_dict.get("id")
+                                s_dict["id"] = assigned_id
                             else:
                                 seen_source_ids.add(ident)
-                                assigned_id = len(sources_list) + 1
+                                assigned_id = _next_turn_source_id()
                                 s_dict["id"] = assigned_id
                                 sources_list.append(Source(**s_dict))
 
                             if hasattr(s, "id"):
                                 s.id = assigned_id
+                            assigned_id_str = str(assigned_id)
                             if old_id:
-                                source_id_map[old_id] = str(assigned_id)
+                                source_id_map[old_id] = assigned_id_str
+                            position_id_map[str(source_pos)] = assigned_id_str
 
                         # Sincronizar el contenido del ToolMessage (out_str) con los nuevos IDs asignados
                         if _auto_oo_source is not None:
@@ -1584,12 +2100,13 @@ class NativeAgentRunner:
                                 out_str = format_context_with_sources(tool_sources)
                             elif isinstance(out, dict) and "Contexto [" in str(out.get("context_for_llm", "")):
                                 out_str = format_context_with_sources(tool_sources)
-                            elif source_id_map:
-                                def _remap_match(m):
-                                    num = m.group(1)
-                                    return f"[{source_id_map.get(num, num)}]"
+                            elif source_id_map or position_id_map:
                                 if isinstance(out_str, str):
-                                    out_str = re.sub(r'\[(\d+)\]', _remap_match, out_str)
+                                    out_str = remap_citation_labels_in_text(
+                                        out_str,
+                                        source_id_map,
+                                        position_id_map,
+                                    )
 
                         is_doc_reading_tool = (
                             tool_name in (
@@ -1597,6 +2114,10 @@ class NativeAgentRunner:
                                 "read_onlyoffice_document_tool",
                                 "get_document_content_tool",
                                 "get_analysis_detail",
+                            )
+                            or (
+                                tool_name == "local_file_navigator"
+                                and str((tool_args or {}).get("action", "")).lower() == "read"
                             )
                             or ("onlyoffice" in str(tool_name).lower() and "read" in str(tool_name).lower())
                         )
@@ -1846,10 +2367,7 @@ class NativeAgentRunner:
 
             else:
                 # No hay llamadas a herramientas -> Respuesta final completada
-                sources_dump = [
-                    s.model_dump() if hasattr(s, "model_dump") else (s.dict() if hasattr(s, "dict") else s)
-                    for s in sources_list
-                ]
+                sources_dump, referenced_sources_dump = _build_turn_sources_payload(full_ai_content)
                 additional_kwargs: Dict[str, Any] = {}
                 if active_model_name:
                     additional_kwargs["model_name"] = active_model_name
@@ -1857,6 +2375,8 @@ class NativeAgentRunner:
                     additional_kwargs["reasoning"] = full_reasoning_content
                 if sources_dump:
                     additional_kwargs["sources"] = sources_dump
+                if referenced_sources_dump:
+                    additional_kwargs["referenced_sources"] = referenced_sources_dump
 
                 final_ai_message = AIMessage(
                     content=full_ai_content,
@@ -1865,24 +2385,43 @@ class NativeAgentRunner:
                 messages.append(final_ai_message)
                 break
 
-        # Si se agotaron los loops máximos sin mensaje final, forzar síntesis
+        # Si se agotaron los loops máximos o el presupuesto de tokens sin mensaje final, forzar síntesis sin herramientas
         if final_ai_message is None:
-            logger.warning(
-                f"⚠️ NativeAgentRunner: Se alcanzaron las {max_loops} iteraciones máximas. Forzando síntesis."
+            if budget_exceeded:
+                logger.warning(
+                    f"⚠️ NativeAgentRunner: Sintetizando respuesta final tras alcanzar presupuesto "
+                    f"({budget_tracker.cumulative_input_tokens}/{budget_tracker.max_turn_token_budget} tokens, "
+                    f"compactaciones={budget_tracker.compactions_performed}, tokens_ahorrados={budget_tracker.total_tokens_saved})."
+                )
+            else:
+                logger.warning(
+                    f"⚠️ NativeAgentRunner: Se alcanzaron las {max_loops} iteraciones máximas. Forzando síntesis."
+                )
+            cleaned_history = (
+                last_messages_for_llm
+                if last_messages_for_llm is not None
+                else [m for m in messages if not isinstance(m, SystemMessage)]
             )
-            cleaned_history = [m for m in messages if not isinstance(m, SystemMessage)]
-            synth_messages = [system_message] + cleaned_history
+            closing_instruction = HumanMessage(
+                content=(
+                    "Has alcanzado el límite de presupuesto/iteraciones para este turno. "
+                    "Sintetiza ahora la mejor respuesta final posible utilizando únicamente la "
+                    "evidencia ya recopilada, conservando las citas [N] cuando correspondan y sin invocar más herramientas."
+                ),
+                additional_kwargs={"role": "turn_budget_closing"},
+            )
+            synth_messages = [system_message] + cleaned_history + [closing_instruction]
             try:
                 synth_ai = await llm.ainvoke(synth_messages)
                 if isinstance(synth_ai, AIMessage):
-                    sources_dump = [
-                        s.model_dump() if hasattr(s, "model_dump") else (s.dict() if hasattr(s, "dict") else s)
-                        for s in sources_list
-                    ]
+                    _synth_text = extract_text_content(synth_ai.content) or ""
+                    sources_dump, referenced_sources_dump = _build_turn_sources_payload(_synth_text)
                     if active_model_name:
                         synth_ai.additional_kwargs["model_name"] = active_model_name
                     if sources_dump:
                         synth_ai.additional_kwargs["sources"] = sources_dump
+                    if referenced_sources_dump:
+                        synth_ai.additional_kwargs["referenced_sources"] = referenced_sources_dump
                     messages.append(synth_ai)
                     final_ai_message = synth_ai
                     final_text = extract_text_content(synth_ai.content)
@@ -1904,10 +2443,46 @@ class NativeAgentRunner:
             except Exception as synth_err:
                 logger.error(f"❌ Error generando síntesis final del agente: {synth_err}")
 
-        sources_dump = [
-            s.model_dump() if hasattr(s, "model_dump") else (s.dict() if hasattr(s, "dict") else s)
-            for s in sources_list
-        ]
+        _final_text_for_sources = ""
+        if final_ai_message:
+            _final_text_for_sources = extract_text_content(final_ai_message.content) or ""
+
+        # P4: Registrar trayectoria exitosa en background (cero bloqueo de respuesta)
+        if (
+            final_ai_message is not None
+            and getattr(settings, "plan_cache_enabled", True)
+            and account_id
+            and user_message_text
+        ):
+            _last_human_idx = -1
+            for _idx, _m in enumerate(messages):
+                if isinstance(_m, HumanMessage) and not (getattr(_m, "additional_kwargs", None) or {}).get("role"):
+                    _last_human_idx = _idx
+            _turn_msgs_snapshot = list(messages[_last_human_idx + 1 :]) if _last_human_idx >= 0 else list(messages)
+            _loops_snapshot = max(1, loop_count)
+            _min_steps = getattr(settings, "plan_cache_min_tool_steps", 2)
+
+            async def _bg_record_plan_trajectory():
+                try:
+                    from core.plan_cache import get_plan_cache
+
+                    await get_plan_cache().record_trajectory(
+                        user_message=user_message_text,
+                        turn_messages=_turn_msgs_snapshot,
+                        account_id=str(account_id),
+                        workspace_id=str(workspace_id) if workspace_id else None,
+                        loops_used=_loops_snapshot,
+                        min_tool_steps=_min_steps,
+                    )
+                except Exception as _rec_err:
+                    logger.debug(f"Plan cache background record fail-open: {_rec_err}")
+
+            try:
+                asyncio.create_task(_bg_record_plan_trajectory())
+            except Exception as _task_err:
+                logger.debug(f"No se pudo lanzar tarea de plan cache: {_task_err}")
+
+        sources_dump, referenced_sources_dump = _build_turn_sources_payload(_final_text_for_sources)
         # Emitir estado final estructurado compatible con api/chat.py
         yield {
             "generateResponse": {
@@ -1916,6 +2491,7 @@ class NativeAgentRunner:
                 "thread_id": thread_id,
                 "task_id": task_id,
                 "sources": sources_dump,
+                "referenced_sources": referenced_sources_dump,
             }
         }
 

@@ -21,5 +21,30 @@ server:
   image_proxy: false
   method: "GET"
 
+outgoing:
+  request_timeout: 8.0
+  max_request_timeout: 15.0
+
+# Motores gratuitos (sin API key). Se deshabilitan los que rate-limitan por IP compartida.
+engines:
+  - name: google
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: duckduckgo
+    timeout: 10.0
+  - name: bing
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: mojeek
+    disabled: true  # requiere API key para uso confiable
+  - name: yahoo
+    disabled: false
+  - name: wikipedia
+    disabled: false
+
 ui:
   static_use_hash: true
