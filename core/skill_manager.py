@@ -876,8 +876,16 @@ class SkillManager:
                             sys.modules[parent_path] = dummy
                         else:
                             importlib.import_module(parent_path)
-                    except Exception as e:
-                        logger.debug(f"Could not preemptively import parent package {parent_path}: {e}")
+                    except Exception:
+                        # Fallback: registrar módulo dummy para que importlib.reload/exec_module
+                        # no fallen con "parent not in sys.modules" en paquetes de skills dinámicas.
+                        try:
+                            import types as _types
+                            dummy = _types.ModuleType(parent_path)
+                            dummy.__path__ = []
+                            sys.modules[parent_path] = dummy
+                        except Exception as e:
+                            logger.debug(f"Could not preemptively register parent package {parent_path}: {e}")
 
             is_reload = module_path in sys.modules
             
@@ -894,7 +902,19 @@ class SkillManager:
                     else:
                         importlib.reload(module)
                 else:
-                    importlib.reload(module)
+                    try:
+                        importlib.reload(module)
+                    except Exception:
+                        # Fallback: recarga por ruta (padre no registrado / paquete dinámico).
+                        if file_path and os.path.exists(file_path):
+                            spec = importlib.util.spec_from_file_location(module_path, file_path)
+                            if spec is not None and spec.loader is not None:
+                                spec.loader.exec_module(module)
+                                logger.debug(f"🔄 Module reloaded from file path fallback: {module_path}")
+                            else:
+                                raise
+                        else:
+                            raise
                 logger.debug(f"🔄 Module reloaded: {module_path}")
             else:
                 try:
