@@ -376,11 +376,11 @@ async def get_messages(
     if config_id == "all":
         configs = await list_user_email_configs(uid, db)
         if not configs:
-            return {"messages": [], "account_errors": []}
+            return {"messages": [], "account_errors": [], "has_more": False, "offset": offset, "limit": limit}
 
         account_errors: List[Dict[str, str]] = []
         ready_jobs = []
-        per_account_limit = max(limit, 25)
+        per_account_limit = max(offset + limit + 1, 25)
 
         for cfg in configs:
             try:
@@ -406,7 +406,7 @@ async def get_messages(
                 )
 
         if not ready_jobs:
-            return {"messages": [], "account_errors": account_errors}
+            return {"messages": [], "account_errors": account_errors, "has_more": False, "offset": offset, "limit": limit}
 
         results = await asyncio.gather(
             *[
@@ -439,9 +439,14 @@ async def get_messages(
                     combined.append(_enrich_message(msg, cfg))
 
         combined.sort(key=lambda m: m.get("timestamp", ""), reverse=True)
+        page_slice = combined[offset : offset + limit]
+        has_more = len(combined) > offset + limit
         return {
-            "messages": combined[offset : offset + limit],
+            "messages": page_slice,
             "account_errors": account_errors,
+            "has_more": has_more,
+            "offset": offset,
+            "limit": limit,
         }
 
     cfg_uuid = _parse_optional_uuid(config_id)
@@ -456,12 +461,19 @@ async def get_messages(
             config,
             password,
             folder,
-            limit,
+            limit + 1,
             offset,
             access_token,
         )
-        enriched = [_enrich_message(m, config) for m in messages]
-        return {"messages": enriched, "account_errors": []}
+        has_more = len(messages) > limit
+        enriched = [_enrich_message(m, config) for m in messages[:limit]]
+        return {
+            "messages": enriched,
+            "account_errors": [],
+            "has_more": has_more,
+            "offset": offset,
+            "limit": limit,
+        }
     except EmailConfigError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
     except Exception as e:
