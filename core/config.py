@@ -106,8 +106,8 @@ class Config:
         self.context_compaction_enabled: bool = os.getenv("CONTEXT_COMPACTION_ENABLED", "True").lower() in ('true', '1', 't')
         self.context_keep_recent_tool_turns: int = max(1, int(os.getenv("CONTEXT_KEEP_RECENT_TOOL_TURNS", 5)))
         self.context_compaction_token_threshold: int = max(0, int(os.getenv("CONTEXT_COMPACTION_TOKEN_THRESHOLD", 24000)))
-        self.context_compaction_summary_timeout: float = float(os.getenv("CONTEXT_COMPACTION_SUMMARY_TIMEOUT", 12.0))
-        self.max_turn_token_budget: int = max(0, int(os.getenv("MAX_TURN_TOKEN_BUDGET", 120000)))
+        self.context_compaction_summary_timeout: float = float(os.getenv("CONTEXT_COMPACTION_SUMMARY_TIMEOUT", 60.0))
+        self.max_turn_token_budget: int = max(0, int(os.getenv("MAX_TURN_TOKEN_BUDGET", 0))) # 0 = sin límite de presupuesto por turno
         self.agent_history_limit_default: int = int(os.getenv("AGENT_HISTORY_LIMIT_DEFAULT", 24))
         self.agent_history_limit_ollama: int = int(os.getenv("AGENT_HISTORY_LIMIT_OLLAMA", 24))
         self.thread_title_update_concurrency: int = max(1, int(os.getenv("THREAD_TITLE_UPDATE_CONCURRENCY", 3)))
@@ -116,8 +116,8 @@ class Config:
         # Permite que el agente extraiga y guarde memorias atómicas en la DB vectorial
         # y las integre automáticamente en el Grafo de Conocimiento (Neo4j) cada N turnos.
         self.auto_memory_extraction_enabled: bool = os.getenv("AUTO_MEMORY_EXTRACTION_ENABLED", "True").lower() in ('true', '1', 't')
-        self.auto_memory_turn_interval: int = max(1, int(os.getenv("AUTO_MEMORY_TURN_INTERVAL", 5)))
-        self.auto_memory_min_chars: int = max(0, int(os.getenv("AUTO_MEMORY_MIN_CHARS", 80)))
+        self.auto_memory_turn_interval: int = max(1, int(os.getenv("AUTO_MEMORY_TURN_INTERVAL", 1)))
+        self.auto_memory_min_chars: int = max(0, int(os.getenv("AUTO_MEMORY_MIN_CHARS", 20)))
         self.auto_memory_dedup_threshold: float = float(os.getenv("AUTO_MEMORY_DEDUP_THRESHOLD", 0.88))
         self.auto_memory_max_per_window: int = max(1, int(os.getenv("AUTO_MEMORY_MAX_PER_WINDOW", 5)))
 

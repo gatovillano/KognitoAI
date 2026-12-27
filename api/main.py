@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from core.middleware.audit import AuditMiddleware
 import json
 import os
+import time
 import uuid
 from utils.patches import apply_patches
 from slowapi import _rate_limit_exceeded_handler
@@ -273,14 +274,27 @@ async def shutdown_event():
     await ws_shutdown()
     tool_scheduler.shutdown() # Detener el scheduler de APScheduler
 
-# Middleware para registrar solicitudes que resultan en error 405
+# Middleware para registrar solicitudes (405 y métricas Prometheus)
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     logger.debug(f"Incoming request: {request.method} {request.url}")
-    response = await call_next(request)
-    if response.status_code == 405:
-        logger.warning(f"Method Not Allowed (405) for request: {request.method} {request.url}")
-    return response
+    if request.url.path == "/metrics":
+        return await call_next(request)
+
+    start_time = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        if status_code == 405:
+            logger.warning(f"Method Not Allowed (405) for request: {request.method} {request.url}")
+        return response
+    finally:
+        duration = time.perf_counter() - start_time
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", None) or ("__unmatched__" if status_code == 404 else request.url.path)
+        http_requests_total.labels(method=request.method, endpoint=endpoint, status=str(status_code)).inc()
+        http_request_duration_seconds.labels(method=request.method, endpoint=endpoint).observe(duration)
 
 
 @app.websocket("/ws/{user_id}")
