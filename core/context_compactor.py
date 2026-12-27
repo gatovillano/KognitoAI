@@ -430,7 +430,7 @@ async def compact_turn_messages(
     enabled: bool = True,
     keep_recent_tool_turns: int = 5,
     token_threshold: int = 24000,
-    summary_timeout: float = 12.0,
+    summary_timeout: float = 60.0,
     running_summary: str = "",
     compacted_tool_call_ids: Optional[Set[str]] = None,
     fast_llm: Optional[Any] = None,
@@ -503,8 +503,9 @@ async def compact_turn_messages(
                 )
                 used_llm_summary = True
             except (asyncio.TimeoutError, Exception) as err:
+                err_detail = str(err) or type(err).__name__
                 logger.warning(
-                    f"⚠️ Compactación LLM falló o excedió timeout ({summary_timeout}s): {err}. "
+                    f"⚠️ Compactación LLM falló o excedió timeout ({summary_timeout}s): {err_detail}. "
                     "Usando fallback extractivo determinista."
                 )
                 updated_summary = _build_extractive_summary(running_summary, new_old_blocks)

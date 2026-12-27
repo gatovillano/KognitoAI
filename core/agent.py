@@ -1447,20 +1447,20 @@ class NativeAgentRunner:
         # ----------------------------------------------------------------------
         configured_max = getattr(settings, "max_agent_loops", 0)
         is_unlimited = configured_max is None or configured_max <= 0
-        max_loops = 1000 if is_unlimited else configured_max
+        max_loops = None if is_unlimited else configured_max
         loop_count = 0
         final_ai_message = None
 
-        # P1: Estado de compactación incremental y presupuesto de tokens por turno
+        # P1: Estado de compactación incremental y presupuesto de tokens por turno (0 = sin límite)
         budget_tracker = TurnBudgetTracker(
-            max_turn_token_budget=getattr(settings, "max_turn_token_budget", 120000)
+            max_turn_token_budget=getattr(settings, "max_turn_token_budget", 0)
         )
         running_compaction_summary = ""
         compacted_tool_call_ids: set = set()
         compaction_enabled = getattr(settings, "context_compaction_enabled", True)
         keep_recent_tool_turns = getattr(settings, "context_keep_recent_tool_turns", 5)
         compaction_token_threshold = getattr(settings, "context_compaction_token_threshold", 24000)
-        compaction_summary_timeout = getattr(settings, "context_compaction_summary_timeout", 12.0)
+        compaction_summary_timeout = getattr(settings, "context_compaction_summary_timeout", 60.0)
         budget_exceeded = False
         last_messages_for_llm: Optional[List[BaseMessage]] = None
 
@@ -1487,7 +1487,7 @@ class NativeAgentRunner:
             },
         )
 
-        while loop_count < max_loops:
+        while max_loops is None or loop_count < max_loops:
             loop_count += 1
             cleaned_history = [m for m in messages if not isinstance(m, SystemMessage)]
 
@@ -1620,21 +1620,31 @@ class NativeAgentRunner:
                     # C. Acumulación ligera de tool_call_chunks (sin parsing JSON por token)
                     if hasattr(chunk, "tool_call_chunks") and chunk.tool_call_chunks:
                         for tc_chunk in chunk.tool_call_chunks:
+                            chunk_id = tc_chunk.get("id")
                             key = tc_chunk.get("index")
                             if key is None:
-                                key = tc_chunk.get("id") or len(raw_tool_calls_map)
+                                key = chunk_id or len(raw_tool_calls_map)
+                            elif (
+                                key in raw_tool_calls_map
+                                and chunk_id
+                                and raw_tool_calls_map[key].get("id")
+                                and raw_tool_calls_map[key]["id"] != chunk_id
+                            ):
+                                # Algunos proveedores reinician index=0 en cada chunk SSE;
+                                # si llega un nuevo id distinto, evitar colisión y concatenación corrupta de JSON.
+                                key = chunk_id
 
                             if key not in raw_tool_calls_map:
                                 raw_tool_calls_map[key] = {
                                     "name": tc_chunk.get("name") or "",
                                     "args_parts": [],
-                                    "id": tc_chunk.get("id") or str(uuid.uuid4()),
+                                    "id": chunk_id or str(uuid.uuid4()),
                                 }
                             entry = raw_tool_calls_map[key]
                             if tc_chunk.get("name"):
                                 entry["name"] = tc_chunk["name"]
-                            if tc_chunk.get("id"):
-                                entry["id"] = tc_chunk["id"]
+                            if chunk_id:
+                                entry["id"] = chunk_id
                             if tc_chunk.get("args"):
                                 entry["args_parts"].append(tc_chunk["args"])
 
@@ -1700,6 +1710,9 @@ class NativeAgentRunner:
                             if match:
                                 parsed_args = json.loads(match.group(0))
                         except Exception:
+                            logger.warning(
+                                f"⚠️ NativeAgentRunner: No se pudieron parsear los argumentos JSON de '{name}': {args_str[:300]!r}"
+                            )
                             parsed_args = {}
                 valid_tool_calls.append(
                     {

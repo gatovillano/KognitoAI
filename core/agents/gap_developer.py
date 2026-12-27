@@ -405,63 +405,69 @@ async def research_node(state: GapDeveloperState, config: RunnableConfig) -> dic
     research_summary = response.content
     extracted_sources = []
     
+    def _coerce_tool_result(raw):
+        """Normaliza el resultado de una herramienta (str JSON, ToolMessage, etc.)."""
+        import json as _json
+        if hasattr(raw, "content") and not isinstance(raw, (dict, list, str)):
+            raw = raw.content
+        if isinstance(raw, str):
+            txt = raw.strip()
+            if txt[:1] in "[{":
+                try:
+                    return _json.loads(txt)
+                except Exception:
+                    return raw
+        return raw
+
+    def _add_source(source_data: dict):
+        url = source_data.get("url") or source_data.get("link") or ""
+        title = source_data.get("title") or source_data.get("name") or "Fuente externa"
+        snippet = source_data.get("snippet") or source_data.get("content") or ""
+        if url and any(es["url"] == url for es in extracted_sources):
+            return None
+        source_id = len(extracted_sources) + 1
+        extracted_sources.append({
+            "id": source_id,
+            "title": title,
+            "url": url,
+            "snippet": snippet,
+            "type": source_data.get("type") or "web",
+        })
+        return source_id, title, url, snippet
+
     if hasattr(response, "tool_calls") and response.tool_calls:
-        # Ejecutar la primera herramienta de búsqueda sugerida
-        tool_call = response.tool_calls[0]
-        tool_to_use = next((t for t in search_tools if t.name == tool_call["name"]), None)
-        if tool_to_use:
+        for tool_call in response.tool_calls:
+            tool_to_use = next((t for t in search_tools if t.name == tool_call["name"]), None)
+            if not tool_to_use:
+                continue
             logger.info(f"Ejecutando herramienta de búsqueda: {tool_call['name']}")
-            tool_result = await tool_to_use.ainvoke(tool_call["args"])
-            
-            # Formatear resultados para el LLM y extraer fuentes estructuradas
+            try:
+                tool_result = _coerce_tool_result(await tool_to_use.ainvoke(tool_call["args"]))
+            except Exception as tool_err:
+                logger.error(f"Error ejecutando {tool_call['name']}: {tool_err}")
+                continue
+
             if isinstance(tool_result, list):
                 formatted_results = "\n\nFUENTES ENCONTRADAS:\n"
-                for idx, item in enumerate(tool_result):
-                    source_id = idx + 1
-                    title = item.get("title") or item.get("name") or "Fuente externa"
-                    url = item.get("url") or item.get("link") or ""
-                    snippet = item.get("snippet") or item.get("content") or ""
-                    
-                    formatted_results += f"[{source_id}] TÍTULO: {title}\nURL: {url}\nCONTENIDO: {snippet}\n\n"
-                    
-                    if url:
-                        extracted_sources.append({
-                            "id": source_id,
-                            "title": title,
-                            "url": url,
-                            "snippet": snippet,
-                            "type": "web"
-                        })
+                for item in tool_result:
+                    if not isinstance(item, dict):
+                        continue
+                    added = _add_source(item)
+                    if added:
+                        sid, title, url, snippet = added
+                        formatted_results += f"[{sid}] TÍTULO: {title}\nURL: {url}\nCONTENIDO: {snippet}\n\n"
                 research_summary += formatted_results
             elif isinstance(tool_result, dict):
-                # Caso: DeepResearchTool devuelve un dict con 'context_for_llm' y 'sources'
                 context = tool_result.get("context_for_llm") or str(tool_result)
                 research_summary += f"\n\nResultados de investigación externa:\n{context}"
-                
                 tool_sources = tool_result.get("sources", [])
                 if isinstance(tool_sources, list):
-                    for idx, s in enumerate(tool_sources):
-                        # Evitar duplicados de IDs si ya había fuentes (aunque en este nodo es el primer tool_call)
-                        source_id = len(extracted_sources) + 1
-                        
-                        source_data = s if isinstance(s, dict) else (s.model_dump() if hasattr(s, 'model_dump') else {})
-                        
-                        title = source_data.get("title") or "Fuente externa"
-                        url = source_data.get("url") or ""
-                        snippet = source_data.get("snippet") or ""
-                        
-                        extracted_sources.append({
-                            "id": source_id,
-                            "title": title,
-                            "url": url,
-                            "snippet": snippet,
-                            "type": source_data.get("type", "web")
-                        })
-                        
-                        # Añadir al research_summary para que el redactor vea los IDs y el contenido
-                        research_summary += f"\n[{source_id}] TÍTULO: {title}\nURL: {url}\nCONTENIDO: {snippet}\n"
-            elif isinstance(tool_result, str):
-                research_summary += f"\n\nResultados de investigación externa:\n{tool_result}"
+                    for s in tool_sources:
+                        source_data = s if isinstance(s, dict) else (s.model_dump() if hasattr(s, "model_dump") else {})
+                        added = _add_source(source_data)
+                        if added:
+                            sid, title, url, snippet = added
+                            research_summary += f"\n[{sid}] TÍTULO: {title}\nURL: {url}\nCONTENIDO: {snippet}\n"
             else:
                 research_summary += f"\n\nResultados de investigación externa:\n{str(tool_result)}"
 
