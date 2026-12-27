@@ -7,6 +7,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
+import { ConversationSummaryDialog } from '@/components/ConversationSummaryDialog';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Plus, MessageSquare, Brain, Notebook, Calendar, LogOut, Bot, ChevronDown, ChevronRight,
@@ -127,6 +128,11 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
   const [isToolsCollapsed, setIsToolsCollapsed] = useState(true);
   const [isPinnedCollapsed, setIsPinnedCollapsed] = useState(false);
   const [isUniversalSearchDialogOpen, setIsUniversalSearchDialogOpen] = useState(false);
+  const [summaryModal, setSummaryModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    summary: string;
+  }>({ isOpen: false, title: '', summary: '' });
 
   const { logout, user } = useAuth();
   const { settings } = useUserSettings();
@@ -463,6 +469,31 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
                           <span>Nombrar</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          onClick={async (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const toastId = toast.loading("Resumiendo conversación...");
+                            try {
+                              const res = await apiClient.post(`/api/threads/${thread.id}/summarize`);
+                              const summaryText = res.data?.summary || "";
+                              const summaryTitle = res.data?.title || thread.title || "Conversación";
+                              toast.success("Conversación resumida.", { id: toastId });
+                              setSummaryModal({
+                                isOpen: true,
+                                title: summaryTitle,
+                                summary: summaryText,
+                              });
+                            } catch (error: any) {
+                              console.error('Error summarizing thread:', error);
+                              const detail = error?.response?.data?.detail || "No se pudo resumir la conversación.";
+                              toast.error(detail, { id: toastId });
+                            }
+                          }}
+                        >
+                          <FileText className="h-3.5 w-3.5 mr-1.5 text-blue-500" />
+                          <span>Resumir conversación</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
@@ -596,6 +627,21 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
           )}
         </Button>
 
+        {/* Conocimientos */}
+        <Link href="/rag" passHref onClick={onLinkClick} title="Conocimientos" className={cn("block", isCollapsed ? "w-auto" : "w-full")}>
+          <Button
+            variant={pathname?.startsWith('/rag') ? "secondary" : "ghost"}
+            className={cn(
+              "transition-colors duration-150 hover:bg-accent/60 rounded-xl font-normal text-foreground",
+              isCollapsed ? "h-9 w-9 p-0 flex items-center justify-center mx-auto" : "w-full justify-start h-9 px-2",
+              pathname?.startsWith('/rag') && "bg-secondary text-foreground font-medium"
+            )}
+          >
+            <Brain className={cn("h-4 w-4 text-foreground/80 shrink-0", !isCollapsed && "mr-2.5")} />
+            {!isCollapsed && <span className="text-xs font-medium">Conocimientos</span>}
+          </Button>
+        </Link>
+
         {/* Documentos */}
         <Link href="/documents" passHref onClick={onLinkClick} title="Documentos" className={cn("block", isCollapsed ? "w-auto" : "w-full")}>
           <Button
@@ -651,12 +697,6 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
                 <Button variant={pathname?.startsWith('/inbox') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
                   <Inbox className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
                   <span>Bandeja</span>
-                </Button>
-              </Link>
-              <Link href="/rag" passHref onClick={onLinkClick} title="Conocimientos" className="w-full block">
-                <Button variant={pathname?.startsWith('/rag') ? 'secondary' : 'ghost'} className="w-full justify-start h-8 px-2 rounded-xl text-xs">
-                  <Brain className="h-3.5 w-3.5 mr-2 text-muted-foreground" />
-                  <span>Conocimientos</span>
                 </Button>
               </Link>
               <Link href="/agenda" passHref onClick={onLinkClick} title="Agenda" className="w-full block">
@@ -909,6 +949,15 @@ export function Sidebar({ isCollapsed, onLinkClick, showToolText = !isCollapsed,
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+
+      {/* Diálogo de Resumen de Conversación */}
+      <ConversationSummaryDialog
+        isOpen={summaryModal.isOpen}
+        onOpenChange={(open) => setSummaryModal((prev) => ({ ...prev, isOpen: open }))}
+        title={summaryModal.title}
+        summary={summaryModal.summary}
+        workspaceId={activeWorkspaceId}
+      />
 
       {/* Diálogo de Búsqueda Universal */}
       <UniversalSearchDialog
