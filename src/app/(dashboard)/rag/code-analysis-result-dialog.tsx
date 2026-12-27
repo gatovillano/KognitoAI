@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Code, FileText, Settings, AlertTriangle, Lightbulb, GitBranch } from 'lucide-react';
 import apiClient from '@/lib/api';
+import { SaveToOnlyOfficeButton, getAnalysisFolderName } from '@/components/SaveToOnlyOfficeButton';
 import { toast } from 'sonner';
 
 interface CodeAnalysisItem {
@@ -70,6 +71,15 @@ export function CodeAnalysisResultDialog({ repoName, analysis, isOpen, onOpenCha
             }
           </DialogDescription>
         </DialogHeader>
+        <div className="flex justify-end">
+          <SaveToOnlyOfficeButton
+            size="sm"
+            title={`Análisis de Código - ${repoName || 'Repositorio'}`}
+            folderName={'Análisis de Código'}
+            content={analysis}
+            workspaceId={null}
+          />
+        </div>
         
         <Tabs defaultValue="overview" className="w-full">
           <TabsList className="grid w-full grid-cols-6">

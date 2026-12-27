@@ -37,7 +37,10 @@ from utils.audio_transcriber import (
     AudioTranscriptionError,
     InvalidAudioFileError,
 )
-from utils.postgres_chat_history import get_postgres_history_connection_url
+from utils.postgres_chat_history import (
+    close_postgres_chat_message_history,
+    get_postgres_history_connection_url,
+)
 from core.tts_manager import (
     generate_speech_streaming,
     get_tts_client,
@@ -1095,6 +1098,123 @@ async def generate_thread_title(
 
 
 @router.post(
+    "/threads/{thread_id}/summarize",
+    summary="Resumir una conversación y guardarla como memoria para el grafo",
+)
+async def summarize_thread_endpoint(
+    thread_id: str,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Genera un resumen estructurado con LLM de la conversación indicada y lo guarda
+    como `chat_summary` en memoria vectorial (pendiente de procesar al grafo).
+    """
+    try:
+        thread = await db.scalar(
+            select(ChatThread).where(
+                ChatThread.id == uuid.UUID(thread_id),
+                ChatThread.account_id == uuid.UUID(current_account_id),
+            )
+        )
+        if not thread:
+            raise HTTPException(status_code=404, detail="Hilo de chat no encontrado.")
+
+        from core.llm_manager import get_fast_llm, get_llm_for_user
+        from core.memory_manager import add_memory_to_vector_db
+
+        db_sync_url = get_postgres_history_connection_url(settings.database_url)
+        history = PostgresChatMessageHistory(
+            session_id=thread_id,
+            connection_string=db_sync_url,
+            table_name="langchain_chat_history",
+        )
+        try:
+            messages = history.messages or []
+        finally:
+            close_postgres_chat_message_history(history, logger)
+        if not messages:
+            raise HTTPException(status_code=400, detail="La conversación no tiene mensajes para resumir.")
+
+        lines: List[str] = []
+        for msg in messages[-60:]:
+            role = getattr(msg, "type", "message")
+            speaker = "Usuario" if role in ("human", "user") else "Asistente"
+            content = getattr(msg, "content", "")
+            if isinstance(content, list):
+                content = " ".join(
+                    str(part.get("text") or "") for part in content if isinstance(part, dict)
+                )
+            text_clean = " ".join(str(content or "").split()).strip()
+            if text_clean:
+                lines.append(f"{speaker}: {text_clean[:600]}")
+
+        if not lines:
+            raise HTTPException(status_code=400, detail="No se encontró texto útil para resumir.")
+
+        transcript = "\n".join(lines)[:12000]
+        thread_title = (thread.title or "Conversación").strip()
+
+        llm = None
+        try:
+            llm = get_fast_llm()
+        except Exception:
+            pass
+        if llm is None:
+            llm = await get_llm_for_user(current_account_id)
+        if llm is None:
+            raise HTTPException(status_code=503, detail="No hay modelo LLM disponible para resumir.")
+
+        prompt = f"""Resume la siguiente conversación de forma clara, densa y estructurada para integrarla en un grafo de conocimiento.
+
+Título de la conversación: {thread_title}
+
+Incluye explícitamente:
+- Tema principal y contexto.
+- Entidades clave mencionadas (personas, proyectos, herramientas, tecnologías, organizaciones).
+- Decisiones tomadas, preferencias, metas o acuerdos concretos.
+- Conclusiones o próximos pasos relevantes.
+
+Reglas:
+- Sé fiel al texto; no inventes información.
+- Máximo 250 palabras, en español, texto plano bien redactado (sin bloques de código).
+
+Conversación:
+{transcript}
+"""
+        response = await llm.ainvoke(prompt)
+        summary_text = str(getattr(response, "content", response) or "").strip()
+        if not summary_text:
+            raise HTTPException(status_code=500, detail="El modelo devolvió un resumen vacío.")
+
+        ws_id = str(thread.workspace_id) if getattr(thread, "workspace_id", None) else None
+        rendered = f"[Resumen de conversación: {thread_title}]\n{summary_text}"
+        await add_memory_to_vector_db(
+            account_id=str(current_account_id),
+            content=rendered,
+            type="chat_summary",
+            workspace_id=ws_id,
+            topic=thread_title[:80] or "Conversación",
+            category="context",
+            thread_id=thread_id,
+        )
+
+        return {
+            "success": True,
+            "thread_id": thread_id,
+            "title": thread_title,
+            "summary": summary_text,
+        }
+    except HTTPException:
+        raise
+    except ValueError:
+        raise HTTPException(status_code=400, detail="El thread_id proporcionado no es un UUID válido.")
+    except Exception as e:
+        logger.error(f"Error al resumir la conversación {thread_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
     "/threads/generate-all-titles",
     summary="Generar títulos para todos los hilos de chat",
 )
@@ -1328,6 +1448,36 @@ async def text_to_speech(
         raise HTTPException(
             status_code=500, detail=f"Error al generar audio: {str(e)}"
         )
+
+    # Kokoro/Coqui devuelven un solo bloque; el servicio :8011 puede responder MP3
+    # (voces Edge como es-MX-DaliaNeural) o WAV (voces Kokoro). Detectar el formato
+    # real por magic bytes para no etiquetar MP3 como WAV (el navegador lo rechaza).
+    if effective_provider.lower() in ["kokoro", "coquitts", "coqui"]:
+        stream = generate_audio_stream()
+        first_chunk = b""
+        async for chunk in stream:
+            first_chunk = chunk
+            break
+        if not first_chunk:
+            raise HTTPException(
+                status_code=502,
+                detail=f"El servicio TTS ({effective_provider}) no devolvió audio.",
+            )
+        if first_chunk[:4] == b"RIFF":
+            media_type = "audio/wav"
+        elif first_chunk[:3] == b"ID3" or (
+            len(first_chunk) > 1 and first_chunk[0] == 0xFF and (first_chunk[1] & 0xE0) == 0xE0
+        ):
+            media_type = "audio/mpeg"
+        elif first_chunk[:4] == b"OggS":
+            media_type = "audio/ogg"
+
+        async def _prefixed():
+            yield first_chunk
+            async for chunk in stream:
+                yield chunk
+
+        return StreamingResponse(_prefixed(), media_type=media_type)
 
     return StreamingResponse(generate_audio_stream(), media_type=media_type)
 

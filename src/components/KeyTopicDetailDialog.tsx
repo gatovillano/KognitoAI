@@ -17,12 +17,33 @@ export const KeyTopicDetailDialog: React.FC<KeyTopicDetailDialogProps> = ({ isOp
   const [selectedSubTopic, setSelectedSubTopic] = useState<string | null>(null);
   const [selectedQuotes, setSelectedQuotes] = useState<any[]>([]); // Aquí almacenaremos las citas del sub-tema
 
-  // Función para simular la obtención de citas por sub-tema
-  // En un caso real, esto podría implicar una llamada a la API o una búsqueda en los datos existentes
+  // Obtiene las citas asociadas a un sub-tema específico (con fallback a las citas del tema agrupado)
   const getQuotesForSubTopic = (subTopic: string): any[] => {
-    if (keyTopic?.citations && keyTopic.citations.length > 0) {
+    if (!keyTopic) return [];
+
+    // 1. Buscar citas específicas del sub-tema en subtopic_quotes
+    if (keyTopic.subtopic_quotes) {
+      const exactMatch = keyTopic.subtopic_quotes[subTopic];
+      if (exactMatch && exactMatch.length > 0) {
+        return exactMatch;
+      }
+
+      const normalizedSub = subTopic.trim().toLowerCase();
+      for (const [key, quotes] of Object.entries(keyTopic.subtopic_quotes)) {
+        if (key.trim().toLowerCase() === normalizedSub && quotes && quotes.length > 0) {
+          return quotes;
+        }
+      }
+    }
+
+    // 2. Fallback a quotes o citations del tema clave
+    if (keyTopic.quotes && keyTopic.quotes.length > 0) {
+      return keyTopic.quotes;
+    }
+    if (keyTopic.citations && keyTopic.citations.length > 0) {
       return keyTopic.citations;
     }
+
     return [];
   };
 

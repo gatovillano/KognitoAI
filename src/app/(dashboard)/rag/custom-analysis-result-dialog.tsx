@@ -20,6 +20,7 @@ import {
   Settings
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { SaveToOnlyOfficeButton, getAnalysisFolderName } from '@/components/SaveToOnlyOfficeButton';
 
 interface CustomAnalysisResultDialogProps {
   isOpen: boolean;
@@ -87,6 +88,15 @@ export function CustomAnalysisResultDialog({
             Análisis Personalizado
           </DialogTitle>
         </DialogHeader>
+        <div className="flex justify-end">
+          <SaveToOnlyOfficeButton
+            size="sm"
+            title={customConfig.name || customConfig.title || 'Análisis Personalizado'}
+            folderName={'Análisis Personalizado'}
+            content={analysisResult.sections || analysisResult}
+            workspaceId={null}
+          />
+        </div>
 
         <ScrollArea className="max-h-[75vh]">
           <div className="space-y-6 p-1">

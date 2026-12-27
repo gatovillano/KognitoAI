@@ -12,6 +12,7 @@ import { InlineMarkdownRenderer } from '@/components/InlineMarkdownRenderer';
 import { Expand, HelpCircle } from 'lucide-react';
 import { QuestionSliderDialog } from '@/components/QuestionSliderDialog';
 import apiClient from '@/lib/api';
+import { SaveToOnlyOfficeButton, getAnalysisFolderName } from '@/components/SaveToOnlyOfficeButton';
 import { toast } from 'sonner';
 import { type Document } from './columns'; // Importamos el tipo
 
@@ -63,6 +64,15 @@ export function AnalysisResultDialog({ document, analysis, isOpen, onOpenChange 
             Para el documento: {document?.title || document?.file_name || 'Nombre no disponible'}
           </DialogDescription>
         </DialogHeader>
+        <div className="flex justify-end">
+          <SaveToOnlyOfficeButton
+            size="sm"
+            title={`Análisis - ${document?.title || document?.file_name || 'Documento'}`}
+            folderName={'Análisis de Documentos'}
+            content={analysis}
+            workspaceId={(document as any)?.workspace_id || null}
+          />
+        </div>
         <ScrollArea className="max-h-[60vh] pr-4">
             <div className="space-y-6">
                 <div>

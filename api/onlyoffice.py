@@ -3,6 +3,7 @@
 import logging
 import mimetypes
 import os
+import re
 import uuid
 import secrets
 import httpx
@@ -441,6 +442,101 @@ async def get_document_info(
     }
 
 
+class SaveResultRequest(BaseModel):
+    title: str
+    content_markdown: str
+    folder_name: str
+    workspace_id: Optional[str] = None
+
+
+def _add_markdown_to_docx(doc, text: str):
+    """Convierte markdown simple (títulos, listas, párrafos) a elementos docx."""
+    import re
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        m = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if m:
+            doc.add_heading(m.group(2).strip(), level=min(len(m.group(1)) + 1, 4))
+            continue
+        m = re.match(r"^\s*[-*+]\s+(.*)$", line)
+        if m:
+            doc.add_paragraph(m.group(1).replace("**", ""), style="List Bullet")
+            continue
+        m = re.match(r"^\s*\d+[.)]\s+(.*)$", line)
+        if m:
+            doc.add_paragraph(m.group(1).replace("**", ""), style="List Number")
+            continue
+        doc.add_paragraph(line.strip().replace("**", ""))
+
+
+@router.post("/save-result")
+async def save_result_document(
+    payload: SaveResultRequest,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """Guarda el resultado de un análisis/investigación/borrador como .docx
+    dentro de una carpeta (raíz) con el nombre del tipo de análisis."""
+    libs_ok, docx_lib, _, _ = check_office_libs()
+    if not libs_ok:
+        raise HTTPException(status_code=500, detail="Las librerías de generación de documentos no están disponibles.")
+
+    folder_name = (payload.folder_name or "").strip()[:100] or "Análisis"
+    title = (payload.title or "").strip()[:150] or "Documento"
+    safe_title = re.sub(r'[\\/:*?"<>|]', "-", title)
+    account_uuid = uuid.UUID(current_account_id)
+    ws_id = uuid.UUID(payload.workspace_id) if payload.workspace_id and payload.workspace_id != "null" else None
+
+    stmt = select(DocumentFolder).where(
+        DocumentFolder.account_id == account_uuid,
+        DocumentFolder.parent_id == None,
+        DocumentFolder.name == folder_name,
+    )
+    if ws_id:
+        stmt = stmt.where(DocumentFolder.workspace_id == ws_id)
+    else:
+        stmt = stmt.where(DocumentFolder.workspace_id == None)
+    folder = (await db.execute(stmt)).scalars().first()
+    if not folder:
+        folder = DocumentFolder(account_id=account_uuid, name=folder_name, workspace_id=ws_id, parent_id=None)
+        db.add(folder)
+        await db.flush()
+
+    account_obj = await db.get(Account, account_uuid)
+    cloud_storage_path = getattr(account_obj, "cloud_storage_path", None)
+    user_dir = ensure_onlyoffice_account_dir(current_account_id, cloud_storage_path=cloud_storage_path)
+    unique_filename = f"{uuid.uuid4()}.docx"
+    file_path = os.path.join(str(user_dir), unique_filename)
+    try:
+        doc = docx_lib.Document()
+        doc.add_heading(title, level=1)
+        _add_markdown_to_docx(doc, payload.content_markdown or "")
+        doc.save(file_path)
+    except Exception as e:
+        logger.error(f"Error al crear docx de resultado: {e}")
+        raise HTTPException(status_code=500, detail="Error al crear el archivo físico.")
+
+    new_doc = Document(
+        account_id=account_uuid,
+        workspace_id=ws_id,
+        folder_id=folder.id,
+        filename=f"{safe_title}.docx",
+        extension="docx",
+        file_path=os.path.join(current_account_id, unique_filename),
+    )
+    db.add(new_doc)
+    await db.commit()
+    await db.refresh(new_doc)
+    return {
+        "document_id": str(new_doc.id),
+        "filename": new_doc.filename,
+        "folder_id": str(folder.id),
+        "folder_path": folder_name,
+    }
+
+
 @router.get("/folders")
 async def list_folders(
     workspace_id: Optional[str] = Query(None),
@@ -537,6 +633,7 @@ async def create_document(
     name: str = Form(...),
     workspace_id: Optional[str] = Form(None),
     folder_id: Optional[str] = Form(None),
+    content: Optional[str] = Form(None),
     current_account_id: str = Depends(get_current_account_id),
     db: AsyncSession = Depends(get_db_session)
 ):
@@ -571,6 +668,12 @@ async def create_document(
     try:
         if type == 'word':
             doc = docx_lib.Document()
+            if content and content.strip():
+                doc.add_heading(name.replace(".docx", ""), level=1)
+                for paragraph in content.strip().split("\n"):
+                    line = paragraph.strip()
+                    if line:
+                        doc.add_paragraph(line)
             doc.save(file_path)
         elif type == 'excel':
             wb = Workbook_lib()

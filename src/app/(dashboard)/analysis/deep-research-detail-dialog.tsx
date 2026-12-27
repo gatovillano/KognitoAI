@@ -1,4 +1,5 @@
 import apiClient from '@/lib/api';
+import { SaveToOnlyOfficeButton, getAnalysisFolderName } from '@/components/SaveToOnlyOfficeButton';
 import React, { useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -37,7 +38,16 @@ export function DeepResearchDetailDialog({ analysis, isOpen, onOpenChange }: Dee
     }
 
     if (rawResult && typeof rawResult === 'object' && 'report' in rawResult) {
-      return rawResult.report as DeepResearchAnalysisResult;
+      const report: any = rawResult.report || {};
+      // Si el reporte no trae fuentes pero el contenedor sí, las conservamos.
+      const hasReportSources = Array.isArray(report.sources) && report.sources.length > 0;
+      if (!hasReportSources) {
+        const outer = rawResult.sources ?? (analysis as any).sources;
+        if (Array.isArray(outer) && outer.length > 0) {
+          return { ...report, sources: outer } as DeepResearchAnalysisResult;
+        }
+      }
+      return report as DeepResearchAnalysisResult;
     }
     return rawResult as DeepResearchAnalysisResult;
   }, [analysis]);
@@ -186,6 +196,13 @@ export function DeepResearchDetailDialog({ analysis, isOpen, onOpenChange }: Dee
 
         <DialogFooter className="p-4 sm:p-6 border-t border-border/10 bg-muted/20 flex-shrink-0">
           <div className="flex flex-col-reverse sm:flex-row w-full justify-between items-stretch sm:items-center gap-3">
+            <SaveToOnlyOfficeButton
+              title={analysis.title || 'Informe'}
+              folderName={getAnalysisFolderName((analysis as any).type, deepResearchResult)}
+              content={deepResearchResult}
+              workspaceId={(analysis as any).workspace_id || (analysis as any).result_payload?.workspace_id || null}
+              className="rounded-xl font-bold border-border/40 w-full sm:w-auto"
+            />
             <Button
               onClick={handleExportPDF}
               disabled={isExportingPDF}
