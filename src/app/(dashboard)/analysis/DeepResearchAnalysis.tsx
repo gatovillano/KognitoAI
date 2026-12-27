@@ -35,14 +35,35 @@ const DeepResearchAnalysis: React.FC<DeepResearchAnalysisProps> = ({
 
     // Las fuentes pueden venir de analysis.sources directamente.
     // Soportamos tanto objetos Source normalizados (con type) como dicts crudos del grafo (sin type).
+    const toList = (v: any): any[] => {
+      if (Array.isArray(v)) return v;
+      if (typeof v === 'string') {
+        try { return toList(JSON.parse(v)); } catch { return []; }
+      }
+      if (v && typeof v === 'object') {
+        if (Array.isArray(v.value)) return v.value; // {type:'override', value:[...]}
+        if (Array.isArray(v.items)) return v.items;
+      }
+      return [];
+    };
+    const a: any = analysis;
+    const candidates = [
+      a.sources,
+      a.full_data?.sources,
+      a.report?.sources,
+      a.full_data?.report?.sources,
+      a.result_payload?.sources,
+      a.result_payload?.report?.sources,
+      a.result?.sources,
+      a.result?.report?.sources,
+    ];
     let rawSources: any[] = [];
-
-    if (Array.isArray(analysis.sources) && analysis.sources.length > 0) {
-      rawSources = analysis.sources;
-    } else if ((analysis as any).full_data && Array.isArray(((analysis as any).full_data).sources)) {
-      rawSources = ((analysis as any).full_data).sources;
-    } else {
-      console.log('[DeepResearch] No se encontraron fuentes en analysis.sources ni en full_data.sources');
+    for (const c of candidates) {
+      const list = toList(c);
+      if (list.length > 0) { rawSources = list; break; }
+    }
+    if (rawSources.length === 0) {
+      console.log('[DeepResearch] No se encontraron fuentes en el análisis');
       return { citationSources: [], additionalSources: [] };
     }
 

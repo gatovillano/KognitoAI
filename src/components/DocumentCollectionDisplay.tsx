@@ -29,7 +29,7 @@ import { DraftDetailDialog } from '@/app/(dashboard)/analysis/draft-detail-dialo
 import UploadProgressIndicator, { UploadTask } from '@/components/UploadProgressIndicator';
 import { ShareDocumentDialog } from '@/app/(dashboard)/rag/share-document-dialog';
 import { CustomAnalysisDialog } from '@/app/(dashboard)/rag/custom-analysis-dialog';
-import { DatasetNameDialog } from '@/app/(dashboard)/rag/dataset-name-dialog';
+import { DatasetNameDialog, type GraphProcessingMode, type AnthropologicalModeOptions } from '@/app/(dashboard)/rag/dataset-name-dialog';
 import { AnthropologicalProcessDialog } from '@/app/(dashboard)/rag/anthropological-process-dialog';
 import { MoveToCollectionDialog } from '@/app/(dashboard)/rag/move-to-collection-dialog';
 import { CollectionSearch } from '@/components/CollectionSearch';
@@ -125,6 +125,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
   // Estado para el diálogo de configuración de grafo
   const [isAnthroDialogOpen, setIsAnthroDialogOpen] = useState(false);
   const [isDatasetDialogOpen, setIsDatasetDialogOpen] = useState(false);
+  const [processingDocumentName, setProcessingDocumentName] = useState<string | null>(null);
   const [processingTopic, setProcessingTopic] = useState<string | null>(null);
   const [processingWorkspaceId, setProcessingWorkspaceId] = useState<string | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -601,8 +602,21 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
     }
     setProcessingTopic(topic);
     setProcessingWorkspaceId(workspaceId || null);
+    setProcessingDocumentName(null);
     setIsDatasetDialogOpen(true);
   };
+
+  // --- Handler para Procesar un Documento Individual a Grafo ---
+  const handleProcessDocumentToGraph = useCallback((doc: Document) => {
+    if (isProcessingKnowledgeGraph) {
+      toast.info("Ya hay un procesamiento de grafo en progreso.");
+      return;
+    }
+    setProcessingTopic(topic);
+    setProcessingWorkspaceId(workspaceId || null);
+    setProcessingDocumentName(doc.file_name);
+    setIsDatasetDialogOpen(true);
+  }, [isProcessingKnowledgeGraph, topic, workspaceId]);
 
   // --- Handler para Procesar Grafo Antropológico (1:N) ---
   const handleProcessAnthropologicalGraph = () => {
@@ -699,12 +713,26 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
     }
   };
 
-  const handleConfirmProcessGraph = async (datasetName: string, mode: 'hybrid' | 'conceptual') => {
+  const handleConfirmProcessGraph = async (
+    datasetName: string,
+    mode: GraphProcessingMode,
+    anthroOptions?: AnthropologicalModeOptions
+  ) => {
     setIsProcessingKnowledgeGraph(true);
+    const modeLabel =
+      mode === 'hybrid'
+        ? 'Estándar'
+        : mode === 'conceptual'
+          ? 'Conceptual'
+          : 'Codificación y categorización';
+    const targetLabel = processingDocumentName
+      ? `el documento "${processingDocumentName}"`
+      : processingTopic
+        ? `"${processingTopic}"`
+        : 'la colección';
+
     const toastId = toast.loading(
-      processingTopic
-        ? `Procesando grafo de conocimiento para "${processingTopic}" (Modo: ${mode === 'hybrid' ? 'Estándar' : 'Conceptual'})...`
-        : `Procesando grafo global (Modo: ${mode === 'hybrid' ? 'Estándar' : 'Conceptual'})...`
+      `Procesando grafo de conocimiento para ${targetLabel} (Modo: ${modeLabel})...`
     );
 
     try {
@@ -723,14 +751,30 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       });
 
       // Determinar qué endpoint usar basado en el modo
-      if (mode === 'conceptual') {
+      if (mode === 'anthropological') {
+        const response = await apiClient.post('/api/knowledge-graph/process-anthropological', {
+          workspace_id: processingWorkspaceId || undefined,
+          topic: processingTopic || undefined,
+          document_name: processingDocumentName || undefined,
+          dataset_name: datasetName,
+          theoretical_framework: anthroOptions?.theoreticalFramework || 'Análisis cualitativo general',
+          research_question: anthroOptions?.researchQuestion || undefined,
+          hypothesis: anthroOptions?.hypothesis || undefined,
+        });
+        const realTaskId = response.data?.data?.task_id || response.data?.task_id;
+        if (realTaskId) {
+          updateAnalysisTask(tempTaskId, { task_id: realTaskId });
+        }
+      } else if (mode === 'conceptual') {
         // Modo Conceptual: Usar la herramienta de Procesamiento Conceptual
         const payload = {
           tool_name: "conceptual_processing",
           action: "process_documents",
           dataset_name: datasetName,  // Nombre para organizar el grafo
           topic: processingTopic || undefined,  // Nombre de la colección para filtrar documentos
-          document_titles: documents.map(doc => doc.file_name), // Pasa los títulos de los documentos
+          document_titles: processingDocumentName
+            ? [processingDocumentName]
+            : documents.map(doc => doc.file_name), // Pasa el documento individual o los títulos de la colección
           workspace_id: processingWorkspaceId || undefined,  // Workspace de la colección específica
           task_id: tempTaskId, // Pasar el ID temporal para seguimiento
           background: true     // Forzar ejecución en background
@@ -747,6 +791,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
           workspace_id: processingWorkspaceId || undefined,
           dataset_name: datasetName,
           topic: processingTopic || undefined,  // Filtrar por colección específica
+          document_name: processingDocumentName || undefined, // Filtrar por documento individual si aplica
           force_reprocess: true
         });
         
@@ -763,6 +808,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       console.error(error);
       toast.error("Error al iniciar el procesamiento del grafo.", { id: toastId });
     } finally {
+      setProcessingDocumentName(null);
       setProcessingTopic(null);
       setProcessingWorkspaceId(null);
     }
@@ -804,8 +850,9 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       setDocumentToMove(doc);
       setIsMoveOpen(true);
     },
-    handleSummarizeDocument
-  ), [handleAnalyzeDocument, handleExtractTitleForDocument, handleSummarizeDocument]);
+    handleSummarizeDocument,
+    handleProcessDocumentToGraph
+  ), [handleAnalyzeDocument, handleExtractTitleForDocument, handleSummarizeDocument, handleProcessDocumentToGraph]);
 
   const router = useRouter();
 
@@ -898,7 +945,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleProcessAnthropologicalGraph} disabled={isProcessingKnowledgeGraph}>
                 <BookMarked className="mr-2 h-4 w-4 text-indigo-500" />
-                <span className="font-medium text-indigo-600 dark:text-indigo-400">Grafo Antropológico (1:N)</span>
+                <span className="font-medium text-indigo-600 dark:text-indigo-400">Codificación y categorización</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleKnowledgeGraphAnalysis} disabled={!!docPollingId || !!collectionPollingId}>
                 <Brain className="mr-2 h-4 w-4" />
@@ -958,6 +1005,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
                       setDocumentToMove(doc);
                       setIsMoveOpen(true);
                     }}
+                    onProcessGraph={handleProcessDocumentToGraph}
                   />
                 ))}
               </div>
@@ -1274,9 +1322,13 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
 
       <DatasetNameDialog
         isOpen={isDatasetDialogOpen}
-        onOpenChange={setIsDatasetDialogOpen}
+        onOpenChange={(open) => {
+          setIsDatasetDialogOpen(open);
+          if (!open) setProcessingDocumentName(null);
+        }}
         onConfirm={handleConfirmProcessGraph}
         defaultTopic={processingTopic}
+        documentName={processingDocumentName}
         workspaceId={processingWorkspaceId || undefined}
       />
 

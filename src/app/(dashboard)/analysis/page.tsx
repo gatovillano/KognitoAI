@@ -838,9 +838,12 @@ export default function AnalysisPage() {
                                   onClick={async () => {
                                     if (confirm('¿Eliminar insight?')) {
                                       try {
-                                        if (analysis.type === 'insight' || analysis.type === 'neural_insight' || analysis.type === 'proactive_insight') {
+                                        const isProactiveInsight =
+                                          analysis.source_table === 'proactive_insights' ||
+                                          (!analysis.source_table && /^\d+$/.test(String(analysis.id)));
+                                        if (isProactiveInsight) {
                                           await apiClient.delete('/api/delete-proactive-insight', { 
-                                            data: { insight_id: analysis.id } 
+                                            data: { insight_id: Number(analysis.id) } 
                                           });
                                         } else {
                                           await apiClient.delete('/api/delete-analysis', { 
