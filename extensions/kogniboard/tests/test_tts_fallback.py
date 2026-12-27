@@ -110,7 +110,8 @@ def test_elevenlabs_failure_falls_back_to_kokoro(monkeypatch):
     assert ko_calls[0][2] == "es-MX-DaliaNeural"
 
 
-def test_budget_exhausted_skips_elevenlabs_without_network(monkeypatch, tmp_path):
+def test_budget_does_not_block_elevenlabs_locally(monkeypatch, tmp_path):
+    """El contador mensual es informativo: no bloquea llamadas a ElevenLabs."""
     usage_file = tmp_path / "usage.json"
     usage_file.write_text(
         '{"month": "%s", "chars": 9990}' % tts._current_month(), encoding="utf-8"
@@ -118,11 +119,35 @@ def test_budget_exhausted_skips_elevenlabs_without_network(monkeypatch, tmp_path
     monkeypatch.setattr(tts, "ELEVENLABS_USAGE_FILE", str(usage_file))
     monkeypatch.setattr(tts, "ELEVENLABS_MONTHLY_CHAR_BUDGET", 10000)
     monkeypatch.setattr(tts, "_cooldown_until", 0.0)
+    _configure(monkeypatch)
 
-    # Texto de 20 caracteres: no cabe en los 10 restantes del presupuesto local.
+    called = []
+
+    class _FakeResp:
+        status_code = 200
+        content = b"MP3-DATA"
+        text = ""
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            called.append(url)
+            return _FakeResp()
+
+    monkeypatch.setattr(tts.httpx, "AsyncClient", _FakeClient)
+
     result = _run(tts._try_elevenlabs("x" * 20, "el-voice", 1.0))
 
-    assert result is None
+    assert result == b"MP3-DATA"
+    assert len(called) == 1
 
 
 def test_cooldown_skips_elevenlabs_without_network(monkeypatch, tmp_path):

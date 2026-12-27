@@ -1,8 +1,7 @@
 """Síntesis de voz de KogniBoard: ElevenLabs (si está configurado) con fallback a Kokoro/Edge.
 
-La cuota gratuita de ElevenLabs es limitada (~10.000 caracteres/mes), así que:
-- Se lleva un contador mensual persistido en disco (ELEVENLABS_USAGE_FILE) y no se
-  llama a ElevenLabs si el texto no cabe en el presupuesto restante.
+- Se lleva un contador mensual informativo persistido en disco (ELEVENLABS_USAGE_FILE),
+  sin bloqueo local: siempre se intenta ElevenLabs mientras esté disponible.
 - Ante cualquier error de ElevenLabs (401/403/429/cuota agotada/red) se activa un
   enfriamiento (cooldown) y se responde con Kokoro (servicio `kokoro-tts:8011`).
 - Las síntesis repetidas (p. ej. el botón "Probar voz") se sirven desde una caché
@@ -32,8 +31,8 @@ ELEVENLABS_MODEL_ID = os.getenv("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2")
 # silencio aunque el usuario hubiera configurado ElevenLabs.
 ELEVENLABS_DEFAULT_VOICE_ID = os.getenv("ELEVENLABS_DEFAULT_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
 ELEVENLABS_ENABLED = os.getenv("ELEVENLABS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-# Presupuesto mensual de caracteres (cuota gratuita ≈ 10.000). 0 = sin límite local.
-ELEVENLABS_MONTHLY_CHAR_BUDGET = int(os.getenv("ELEVENLABS_MONTHLY_CHAR_BUDGET", "10000"))
+# Presupuesto mensual informativo (0 = sin límite local; solo fallback ante indisponibilidad).
+ELEVENLABS_MONTHLY_CHAR_BUDGET = int(os.getenv("ELEVENLABS_MONTHLY_CHAR_BUDGET", "0"))
 ELEVENLABS_MAX_CHARS_PER_REQUEST = int(os.getenv("ELEVENLABS_MAX_CHARS_PER_REQUEST", "2500"))
 ELEVENLABS_QUOTA_COOLDOWN_SECONDS = int(os.getenv("ELEVENLABS_QUOTA_COOLDOWN_SECONDS", "3600"))
 ELEVENLABS_USAGE_FILE = os.getenv(
@@ -221,13 +220,6 @@ async def _try_elevenlabs(
         return None
     if time.time() < _cooldown_until:
         return None
-    if ELEVENLABS_MONTHLY_CHAR_BUDGET > 0:
-        used = _load_usage(usage_account)["chars"]
-        if n_chars > ELEVENLABS_MONTHLY_CHAR_BUDGET - used:
-            logger.info(
-                f"ElevenLabs omitido por presupuesto local ({used}/{ELEVENLABS_MONTHLY_CHAR_BUDGET} caracteres este mes)"
-            )
-            return None
 
     cache_key = hashlib.sha256(
         f"el|{_key_fingerprint(effective_key)}|{ELEVENLABS_MODEL_ID}|{voice_id}|{speed:.2f}|{text}".encode("utf-8")
