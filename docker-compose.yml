@@ -183,70 +183,9 @@ services:
     networks:
       - kognito_network
 
-  # === MONITOREO Y BACKUP ===
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: prometheus
-    restart: always
-    ports:
-      - "127.0.0.1:9090:9090"
-    volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
-      - prometheus_data:/prometheus
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-    networks:
-      - kognito_network
-
-  grafana:
-    image: grafana/grafana:latest
-    container_name: grafana
-    restart: always
-    ports:
-      - "127.0.0.1:3001:3000"
-    environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD requerida}
-    volumes:
-      - ./monitoring/grafana:/etc/grafana/provisioning
-      - grafana_data:/var/lib/grafana
-    networks:
-      - kognito_network
-
-  # === EXPORTERS PARA PROMETHEUS ===
-  postgres_exporter:
-    image: prometheuscommunity/postgres-exporter:latest
-    container_name: postgres_exporter
-    restart: always
-    ports:
-      - "127.0.0.1:9187:9187"
-    environment:
-      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER:?POSTGRES_USER requerida}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerida}@db:5432/${POSTGRES_DB:?POSTGRES_DB requerida}?sslmode=disable"
-    depends_on:
-      db:
-        condition: service_healthy
-    networks:
-      - kognito_network
-
-  redis_exporter:
-    image: oliver006/redis_exporter:latest
-    container_name: redis_exporter
-    restart: always
-    ports:
-      - "127.0.0.1:9121:9121"
-    environment:
-      REDIS_ADDR: "redis://redis:6379"
-    depends_on:
-      - redis
-    networks:
-      - kognito_network
-
-  # Neo4j expone métricas nativas de Prometheus en el puerto 2004
-  # (configurado en el servicio 'neo4j' con NEO4J_dbms_metrics_*).
-  # No requiere un contenedor exporter adicional.
-
-
-
+  # === BACKUP ===
+  # Nota: Prometheus, Grafana y exporters fueron migrados a docker-compose.beta-monitoring.yml
+  # para monitorear la instancia beta aislada sin mezclarse con la red local.
   backup:
     image: postgres:15-alpine
     container_name: backup
@@ -280,10 +219,14 @@ services:
       - onlyoffice_log:/var/log/onlyoffice
     networks:
       - kognito_network
+      - kognito_beta_local_net
 
 networks:
   kognito_network:
     driver: bridge
+  kognito_beta_local_net:
+    external: true
+    name: kognito-beta-local_kognito_beta_local_net
 
 volumes:
   postgres_data:
@@ -291,7 +234,5 @@ volumes:
   neo4j_data:
   neo4j_logs:
   credentials:
-  prometheus_data:
-  grafana_data:
   onlyoffice_data:
   onlyoffice_log:
