@@ -130,11 +130,13 @@ class KnowledgeGraphService:
         try:
             logger.info(f"DEBUG: db_session en process_documents_flow: {db_session}")
             # Si se proporciona un objeto request, extraer parámetros de él
+            document_name = kwargs.get("document_name")
             if request is not None:
                 # Extraer parámetros del request
                 documents = getattr(request, 'documents', None)
                 dataset_name = getattr(request, 'dataset_name', dataset_name)
                 topic = getattr(request, 'topic', topic)
+                document_name = getattr(request, 'document_name', document_name)
                 workspace_id = getattr(request, 'workspace_id', workspace_id)
                 processing_mode = getattr(request, 'processing_mode', processing_mode)
                 
@@ -171,7 +173,8 @@ class KnowledgeGraphService:
                 processing_mode=processing_mode,
                 topic=topic,
                 workspace_id=workspace_id,
-                task_id=kwargs.get("task_id")
+                task_id=kwargs.get("task_id"),
+                document_name=document_name,
             )
         except Exception as e:
             logger.error(f"Error en process_documents_flow: {e}", exc_info=True)

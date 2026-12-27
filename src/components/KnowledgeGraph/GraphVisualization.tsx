@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { getNodeColor } from '@/utils/graphUtils';
 import { GraphMetadata } from '@/types/graph';
 import { Button } from '@/components/ui/button';
-import { RotateCw, Maximize2, Sparkles, FilterX, GitFork, AlertCircle } from 'lucide-react';
+import { RotateCw, Maximize2, Maximize, Minimize, Sparkles, FilterX, GitFork, AlertCircle } from 'lucide-react';
 
 // Dynamic import of ForceGraph3D to prevent SSR window/document issues in Next.js
 const ForceGraph3D = dynamic(() => import('react-force-graph-3d').then(mod => mod.default || mod), {
@@ -65,6 +65,8 @@ interface GraphVisualizationProps {
   focusedNodeId?: string | number | null;
   isolationDepth?: 1 | 2;
   onToggleIsolationDepth?: () => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 const normalizeId = (value: any): string => {
@@ -88,12 +90,17 @@ export const GraphVisualization = forwardRef<GraphVisualizationRef, GraphVisuali
   focusedNodeId = null,
   isolationDepth = 1,
   onToggleIsolationDepth,
+  isFullscreen: controlledIsFullscreen,
+  onToggleFullscreen,
 }, ref) => {
   const fgRef = useRef<any>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
   const [enableRotation, setEnableRotation] = useState(false);
   const [showParticles, setShowParticles] = useState(true);
+  const [internalIsFullscreen, setInternalIsFullscreen] = useState(false);
+  const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
+  const isFullscreen = onToggleFullscreen ? Boolean(controlledIsFullscreen) : internalIsFullscreen;
   const [webglError, setWebglError] = useState<string | null>(null);
   const lastClickTimeRef = useRef<{ id: string | number; time: number } | null>(null);
 
@@ -124,7 +131,7 @@ export const GraphVisualization = forwardRef<GraphVisualizationRef, GraphVisuali
     }
   }, []);
 
-  // Resize handler for responsive 3D Canvas
+  // Resize handler for responsive 3D Canvas (supports window resize, sidebar toggle, and fullscreen)
   useEffect(() => {
     const updateDimensions = () => {
       if (containerRef.current) {
@@ -135,9 +142,86 @@ export const GraphVisualization = forwardRef<GraphVisualizationRef, GraphVisuali
       }
     };
     updateDimensions();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        updateDimensions();
+      });
+      resizeObserver.observe(containerRef.current);
+    }
+
     window.addEventListener('resize', updateDimensions);
-    return () => window.removeEventListener('resize', updateDimensions);
-  }, []);
+    return () => {
+      window.removeEventListener('resize', updateDimensions);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+    };
+  }, [isFullscreen, isFallbackFullscreen]);
+
+  // Sync fullscreen state with browser Fullscreen API & Escape key for fallback mode
+  useEffect(() => {
+    if (onToggleFullscreen) return;
+
+    const handleFullscreenChange = () => {
+      const active = document.fullscreenElement === containerRef.current;
+      setInternalIsFullscreen(active);
+      if (!active) {
+        setIsFallbackFullscreen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFallbackFullscreen) {
+        setIsFallbackFullscreen(false);
+        setInternalIsFullscreen(false);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFallbackFullscreen, onToggleFullscreen]);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (onToggleFullscreen) {
+      onToggleFullscreen();
+      return;
+    }
+
+    if (!containerRef.current) return;
+
+    if (internalIsFullscreen || isFallbackFullscreen) {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+        } catch (err) {
+          console.warn('Error al salir de pantalla completa:', err);
+        }
+      }
+      setIsFallbackFullscreen(false);
+      setInternalIsFullscreen(false);
+      return;
+    }
+
+    if (containerRef.current.requestFullscreen) {
+      try {
+        await containerRef.current.requestFullscreen();
+        setInternalIsFullscreen(true);
+      } catch (err) {
+        console.warn('Fullscreen API no disponible, usando modo expandido CSS:', err);
+        setIsFallbackFullscreen(true);
+        setInternalIsFullscreen(true);
+      }
+    } else {
+      setIsFallbackFullscreen(true);
+      setInternalIsFullscreen(true);
+    }
+  }, [internalIsFullscreen, isFallbackFullscreen, onToggleFullscreen]);
 
   const truncateText = (text: string, maxLength: number = 30) => {
     if (!text) return '';
@@ -413,7 +497,14 @@ export const GraphVisualization = forwardRef<GraphVisualizationRef, GraphVisuali
   }
 
   return (
-    <div ref={containerRef} className="w-full h-full relative overflow-hidden bg-slate-950 rounded-lg min-h-[500px]">
+    <div
+      ref={containerRef}
+      className={
+        isFallbackFullscreen
+          ? 'fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-slate-950'
+          : `w-full h-full relative overflow-hidden bg-slate-950 min-h-[500px] ${isFullscreen ? 'rounded-none' : 'rounded-lg'}`
+      }
+    >
       {/* 3D Canvas Controls Toolbar */}
       <div className="absolute top-4 right-4 z-10 flex gap-2 bg-slate-900/80 backdrop-blur-md p-1.5 rounded-lg border border-slate-800 shadow-lg">
         {focusedNodeId && onNodeDoubleClick && (
@@ -469,6 +560,25 @@ export const GraphVisualization = forwardRef<GraphVisualizationRef, GraphVisuali
         >
           <Maximize2 className="h-3.5 w-3.5" />
           Centrar
+        </Button>
+        <Button
+          size="sm"
+          variant={isFullscreen ? "default" : "outline"}
+          onClick={toggleFullscreen}
+          title={isFullscreen ? "Salir de pantalla completa" : "Ver en pantalla completa"}
+          className="h-8 px-2 text-xs gap-1.5 text-slate-200 border-slate-700"
+        >
+          {isFullscreen ? (
+            <>
+              <Minimize className="h-3.5 w-3.5" />
+              Salir
+            </>
+          ) : (
+            <>
+              <Maximize className="h-3.5 w-3.5" />
+              Pantalla completa
+            </>
+          )}
         </Button>
       </div>
 

@@ -3,7 +3,7 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
-import { Loader2, CheckCircle, XCircle, Brain, Network, Database, FileText } from 'lucide-react';
+import { Loader2, CheckCircle, XCircle, Brain, Network, Database, FileText, MessageSquare } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface GraphProcessingProgressProps {
@@ -11,7 +11,7 @@ interface GraphProcessingProgressProps {
     status: 'idle' | 'processing' | 'completed' | 'error';
     progress?: number; // 0-100
     message?: string;
-    mode?: 'hybrid' | 'conceptual';
+    mode?: 'hybrid' | 'conceptual' | 'memory';
     onClose?: () => void;
 }
 
@@ -27,6 +27,12 @@ const processingSteps = {
         { icon: Brain, label: 'Extrayendo citas conceptuales', duration: 35 },
         { icon: Network, label: 'Generando perfiles de ideas', duration: 25 },
         { icon: Database, label: 'Guardando conceptos', duration: 15 }
+    ],
+    memory: [
+        { icon: MessageSquare, label: 'Sincronizando memorias', duration: 20 },
+        { icon: Brain, label: 'Extrayendo entidades y relaciones', duration: 35 },
+        { icon: Network, label: 'Enlazando memorias y entidades', duration: 30 },
+        { icon: Database, label: 'Guardando en Neo4j', duration: 15 }
     ]
 };
 
@@ -83,9 +89,9 @@ export const GraphProcessingProgress: React.FC<GraphProcessingProgressProps> = (
                         <CardTitle className="flex items-center justify-between text-lg">
                             <div className="flex items-center gap-2">
                                 {getStatusIcon()}
-                                <span>Procesando Grafo</span>
+                                <span>{mode === 'memory' ? 'Procesando Memorias' : 'Procesando Grafo'}</span>
                                 <span className="text-sm font-normal text-muted-foreground">
-                                    ({mode === 'hybrid' ? 'Híbrido' : 'Conceptual'})
+                                    ({mode === 'memory' ? 'Memorias' : mode === 'hybrid' ? 'Híbrido' : 'Conceptual'})
                                 </span>
                             </div>
                             {onClose && (

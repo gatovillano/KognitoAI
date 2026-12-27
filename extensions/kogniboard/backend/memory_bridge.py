@@ -64,7 +64,7 @@ def _float_env(name: str, default: float, *, minimum: float = 0.0, maximum: floa
 def memory_enabled(company: Any = None) -> bool:
     """Indica si el reenvío está activado y la empresa tiene workspace asociado."""
     try:
-        if not _truthy(os.getenv("KOGNIBOARD_WORKSPACE_MEMORY_ENABLED", "false")):
+        if not _truthy(os.getenv("KOGNIBOARD_WORKSPACE_MEMORY_ENABLED", "true")):
             return False
         if company is None:
             return True
@@ -80,7 +80,7 @@ def memory_target() -> str:
 
 def conversation_memory_interval() -> int:
     """Turnos por extracción periódica; 0 desactiva sólo la extracción periódica."""
-    return _int_env("KOGNIBOARD_WORKSPACE_MEMORY_TURN_INTERVAL", 5, minimum=0, maximum=100)
+    return _int_env("KOGNIBOARD_WORKSPACE_MEMORY_TURN_INTERVAL", 1, minimum=0, maximum=100)
 
 
 def conversation_window_due(turn_count: int, interval: Optional[int] = None) -> bool:

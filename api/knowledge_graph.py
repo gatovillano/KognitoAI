@@ -42,11 +42,13 @@ class ProcessGraphRequest(BaseModel):
     force_reprocess: bool = False
     dataset_name: Optional[str] = None
     topic: Optional[str] = None  # Filtrar por colección específica
+    document_name: Optional[str] = None  # Filtrar por documento individual (file_name)
     processing_mode: Optional[Literal["hybrid", "conceptual"]] = "conceptual"  # Modo de procesamiento (LLM-Driven por defecto para mayor rapidez y precisión)
 
 class ProcessAnthropologicalRequest(BaseModel):
     workspace_id: Optional[str] = None
     topic: Optional[str] = None
+    document_name: Optional[str] = None  # Filtrar por documento individual (file_name)
     dataset_name: Optional[str] = None
     theoretical_framework: str
     research_question: Optional[str] = None
@@ -1585,4 +1587,51 @@ async def process_memories_endpoint(
             success=False,
             error=str(e),
             message="Error al iniciar el procesamiento."
+        )
+
+
+@router.post("/process-conversations", response_model=GraphResponse)
+async def process_conversations_endpoint(
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+    force: bool = False,
+):
+    """
+    Procesa únicamente los resúmenes de conversaciones existentes (`chat_summary`,
+    `thread_summary`, `kogniboard_conversation`, `kogniboard_meeting`) hacia el grafo.
+    """
+    try:
+        account_id = current_user.get("account_id")
+        if not account_id:
+            raise HTTPException(status_code=400, detail="Usuario no identificado")
+
+        from knowledge_graph.memory_graph_processor import (
+            CONVERSATION_SUMMARY_TYPES,
+            process_memory_batches,
+        )
+        from knowledge_graph.progress_tracker import create_progress_tracker
+        import uuid as _uuid
+
+        task_id = str(_uuid.uuid4())[:8]
+        create_progress_tracker(task_id=task_id, processing_mode="memory", total_phases=5)
+
+        background_tasks.add_task(
+            process_memory_batches,
+            account_id=account_id,
+            task_id=task_id,
+            force=force,
+            memory_types=CONVERSATION_SUMMARY_TYPES,
+        )
+
+        return GraphResponse(
+            success=True,
+            message="Procesamiento de resúmenes de conversaciones iniciado en segundo plano.",
+            data={"account_id": account_id, "task_id": task_id, "force": force}
+        )
+    except Exception as e:
+        logger.error(f"Error al iniciar procesamiento de conversaciones: {e}")
+        return GraphResponse(
+            success=False,
+            error=str(e),
+            message="Error al iniciar el procesamiento de conversaciones."
         )
