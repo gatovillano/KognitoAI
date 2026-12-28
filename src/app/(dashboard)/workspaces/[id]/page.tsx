@@ -67,6 +67,7 @@ interface Collection {
   id: string;
   title?: string;
   topic?: string;
+  display_name?: string | null;
   workspace_id: string;
   created_at: string;
   description?: string;
@@ -412,7 +413,7 @@ export default function WorkspaceDashboard({ params }: PageProps) {
     : chats;
 
   const filteredCollections = searchTerm
-    ? collections.filter(col => (col.title || col.name || '').toLowerCase().includes(searchTerm.toLowerCase()))
+    ? collections.filter(col => (col.display_name || col.title || col.name || '').toLowerCase().includes(searchTerm.toLowerCase()))
     : collections;
 
 
@@ -1308,7 +1309,7 @@ export default function WorkspaceDashboard({ params }: PageProps) {
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="font-semibold text-sm line-clamp-2">
-                              <InlineMarkdownRenderer content={collection.name || collection.topic || ''} />
+                              <InlineMarkdownRenderer content={collection.display_name || collection.name || collection.topic || ''} />
                             </div>
                           </div>
                         </div>

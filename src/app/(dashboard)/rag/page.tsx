@@ -865,7 +865,7 @@ export default function RagCollectionsPage() {
         <ContextualChat
           isOpen={isChatOpen}
           onClose={() => setIsChatOpen(false)}
-          title={selectedCollectionForChat.topic}
+          title={(selectedCollectionForChat as any).display_name || selectedCollectionForChat.topic}
           context={{
             type: 'collection',
             id: selectedCollectionForChat.topic,

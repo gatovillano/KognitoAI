@@ -946,7 +946,8 @@ async def _update_embedding_columns_after_insert(
             "thread_id = CAST(:thread_id AS uuid)"
         ]
         
-        if document_id and str(document_id).lower() not in ("none", ""):
+        has_document_id = bool(document_id and str(document_id).lower() not in ("none", ""))
+        if has_document_id:
             # Si hay document_id válido, asegurarse de que esté en cmetadata de forma persistente
             update_clauses.append("cmetadata = cmetadata || jsonb_build_object('document_id', CAST(:document_id AS TEXT))")
 
@@ -957,6 +958,10 @@ async def _update_embedding_columns_after_insert(
                 AND cmetadata->>'file_name' = :file_name
                 AND cmetadata->>'type' = 'document_chunk'
             """
+            # Si hay document_id, restringir a ese documento para no mezclar
+            # documentos distintos que comparten el mismo nombre de archivo.
+            if has_document_id:
+                where_condition += " AND cmetadata->>'document_id' = CAST(:document_id AS TEXT)"
         else:
             where_condition = """
                 collection_id = CAST(:collection_uuid AS uuid)
@@ -1606,31 +1611,36 @@ async def delete_document_chunks(
             await db.commit()
 
             # --- NUEVA LÓGICA: Eliminar de GitHubDocument ---
-            github_delete_clauses = [
-                GitHubDocument.account_id == uuid.UUID(account_id)
-            ]
-            if repo_url: # Filtrar por repo_url si se proporciona
-                github_delete_clauses.append(GitHubDocument.repo_url == repo_url)
+            # Solo tocar GitHubDocument si la eliminación se refiere realmente a
+            # documentos de GitHub (repo/archivo/prefijo). Una limpieza por topic
+            # o colección no debe borrar todos los repositorios de la cuenta.
+            github_deleted_count = 0
+            if repo_url or file_name or file_name_prefix:
+                github_delete_clauses = [
+                    GitHubDocument.account_id == uuid.UUID(account_id)
+                ]
+                if repo_url: # Filtrar por repo_url si se proporciona
+                    github_delete_clauses.append(GitHubDocument.repo_url == repo_url)
 
-            if file_name:
-                github_delete_clauses.append(GitHubDocument.file_path == file_name)
-            elif file_name_prefix:
-                github_delete_clauses.append(GitHubDocument.file_path.like(f"{file_name_prefix}%"))
-            
-            # Si se proporciona workspace_id, también filtrar por él
-            if workspace_id:
-                github_delete_clauses.append(GitHubDocument.workspace_id == uuid.UUID(workspace_id))
+                if file_name:
+                    github_delete_clauses.append(GitHubDocument.file_path == file_name)
+                elif file_name_prefix:
+                    github_delete_clauses.append(GitHubDocument.file_path.like(f"{file_name_prefix}%"))
 
-            github_delete_stmt = delete(GitHubDocument).where(*github_delete_clauses)
-            
-            logger.info(f"🔧 Query SQL para GitHubDocument: {github_delete_stmt}")
-            github_result = await db.execute(github_delete_stmt)
-            github_deleted_count = github_result.rowcount or 0
-            await db.commit()
-            logger.info(f"🗑️ Total borrados {github_deleted_count} registros de GitHubDocument.")
+                # Si se proporciona workspace_id, también filtrar por él
+                if workspace_id:
+                    github_delete_clauses.append(GitHubDocument.workspace_id == uuid.UUID(workspace_id))
+
+                github_delete_stmt = delete(GitHubDocument).where(*github_delete_clauses)
+
+                logger.info(f"🔧 Query SQL para GitHubDocument: {github_delete_stmt}")
+                github_result = await db.execute(github_delete_stmt)
+                github_deleted_count = github_result.rowcount or 0
+                await db.commit()
+                logger.info(f"🗑️ Total borrados {github_deleted_count} registros de GitHubDocument.")
             # --- FIN NUEVA LÓGICA ---
             logger.info(f"🗑️ Total borrados {deleted_count} chunks usando consulta optimizada.")
-            return github_deleted_count if github_deleted_count > 0 else deleted_count
+            return deleted_count if deleted_count > 0 else github_deleted_count
     except Exception as e:
         logger.error(f"❌ Error eliminando chunks optimizado: {e}", exc_info=True)
         # No intentamos hacer rollback si no tenemos la sesión
@@ -2053,29 +2063,41 @@ async def update_document_metadata(
                 logger.warning(f"No se encontraron chunks para el archivo '{file_name}' para actualizar.")
                 return False
 
-            # Preparar los valores actualizados
-            values_to_update = current_cmetadata.copy()
+            # Actualizar metadatos de forma quirúrgica POR FILA para no sobrescribir
+            # el resto del cmetadata (chunk_index, file_name, etc.) ni el topic
+            # cuando la actualización es solo de título (p.ej. extracción automática).
+            update_params = params.copy()
+            meta_expr = "COALESCE(cmetadata, '{}'::jsonb)"
             if new_title is not None:
-                values_to_update['title'] = new_title
-            if decoded_new_topic is not None: # Usar decoded_new_topic aquí
-                values_to_update['topic'] = decoded_new_topic # Usar decoded_new_topic aquí
+                meta_expr = (
+                    f"jsonb_set({meta_expr}, '{{title}}', "
+                    "to_jsonb(CAST(:new_title AS text)), true)"
+                )
+                update_params["new_title"] = new_title
+            if decoded_new_topic is not None:
+                meta_expr = (
+                    f"jsonb_set({meta_expr}, '{{topic}}', "
+                    "to_jsonb(CAST(:new_topic AS text)), true)"
+                )
+                update_params["new_topic"] = decoded_new_topic
             if workspace_id:
-                values_to_update['workspace_id'] = str(workspace_id)
+                meta_expr = (
+                    f"jsonb_set({meta_expr}, '{{workspace_id}}', "
+                    "to_jsonb(CAST(:new_workspace_id AS text)), true)"
+                )
+                update_params["new_workspace_id"] = str(workspace_id)
 
-            # Actualizar tanto cmetadata como las columnas optimizadas
+            set_clauses = [f"cmetadata = {meta_expr}"]
+            # Solo tocar la columna topic si explícitamente se cambia el topic.
+            if decoded_new_topic is not None:
+                set_clauses.append("topic = :new_topic")
+
             update_sql = text(f"""
                 UPDATE langchain_pg_embedding
                 SET
-                    cmetadata = :new_cmetadata,
-                    topic = :topic_column
+                    {", ".join(set_clauses)}
                 WHERE {" AND ".join(clauses)}
             """)
-
-            update_params = params.copy()
-            update_params.update({
-                "new_cmetadata": json.dumps(values_to_update),  # Serializar a JSON string para PostgreSQL
-                "topic_column": decoded_new_topic if decoded_new_topic is not None else current_cmetadata.get('topic') # Usar decoded_new_topic aquí
-            })
 
             logger.info(f"🔧 Query SQL optimizada: {update_sql}")
             logger.info(f"📋 Parámetros: {update_params}")
@@ -2386,6 +2408,12 @@ async def update_collection(
                     
                     if decoded_new_topic_name:
                         update_clauses.append("topic = :new_topic")
+                        # Mantener cmetadata.topic sincronizado con la columna topic
+                        update_clauses.append(
+                            "cmetadata = jsonb_set("
+                            "COALESCE(cmetadata, '{}'::jsonb), "
+                            "'{topic}', to_jsonb(CAST(:new_topic AS text)), true)"
+                        )
                         update_params["new_topic"] = decoded_new_topic_name
                     
                     if workspace_id:

@@ -86,7 +86,7 @@ export const getColumns = (
     {
       accessorKey: 'topic',
       header: () => <div className="hidden md:table-cell">Base de Conocimiento</div>,
-      cell: ({ row }) => <div className="hidden md:table-cell">{row.original.topic}</div>,
+      cell: ({ row }) => <div className="hidden md:table-cell">{(row.original as any).display_name || row.original.topic}</div>,
       enableSorting: true,
     },
     {

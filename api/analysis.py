@@ -156,6 +156,23 @@ async def list_all_user_documents(account_id: str, topic: Optional[str] = None, 
     """
     Combina documentos regulares y documentos de GitHub para un usuario.
     """
+    # Si el topic es el nombre legible de una carpeta (renombrada), resolverlo a 'oo:folder:<uuid>'
+    if topic and not topic.startswith("oo:folder:"):
+        try:
+            from core.database import DocumentFolder
+            async with DBSession(SessionLocal) as db_f: # type: ignore
+                fq = select(DocumentFolder.id).where(
+                    DocumentFolder.account_id == uuid.UUID(account_id),
+                    DocumentFolder.name == topic,
+                )
+                if workspace_id:
+                    fq = fq.where(DocumentFolder.workspace_id == uuid.UUID(workspace_id))
+                folder_id = (await db_f.execute(fq)).scalars().first()
+            if folder_id:
+                topic = f"oo:folder:{folder_id}"
+        except Exception as e:
+            logger.warning(f"No se pudo resolver el nombre de carpeta '{topic}' a topic: {e}")
+
     # Obtener documentos regulares, pasando el topic y workspace_id para filtrar en la BD
     regular_docs = await list_user_documents(account_id=account_id, topic=topic, workspace_id=workspace_id)
     
@@ -1318,16 +1335,32 @@ async def run_collection_analysis_and_save(task_id: str, account_id: str, topic:
                 topic=topic,
             )
 
+            empty_docs = []
             for doc_meta in filtered_doc_list:
                 content = await get_full_document_content(account_id, doc_meta['file_name'])
-                if content:
+                if content and content.strip():
                     all_docs_in_topic.append({
                         "title": doc_meta.get('title', doc_meta['file_name']),
                         "content": content
                     })
+                else:
+                    empty_docs.append(doc_meta['file_name'])
 
             if not all_docs_in_topic:
-                raise ValueError(f"No se encontraron documentos con contenido en la colección '{topic}'.")
+                if not filtered_doc_list:
+                    logger.error(
+                        f"Análisis de colección '{topic}': 0 documentos listados "
+                        f"(account={account_id}, workspace={workspace_id}). Revisar topic/workspace."
+                    )
+                    raise ValueError(
+                        f"La colección '{topic}' no tiene documentos en este workspace "
+                        f"(workspace_id={workspace_id}). Verifica el nombre de la colección y el workspace activo."
+                    )
+                logger.error(f"Análisis de colección '{topic}': {len(empty_docs)} documentos sin chunks: {empty_docs[:10]}")
+                raise ValueError(
+                    f"Se encontraron {len(filtered_doc_list)} documentos en la colección '{topic}', "
+                    f"pero ninguno tiene contenido indexado (¿falló la ingesta/embeddings?)."
+                )
 
             # ── FASE 2: Análisis semántico (con ticker de progreso) ────────
             # Como el LLM es una única llamada larga sin checkpoints internos,

@@ -20,6 +20,7 @@ router = APIRouter()
 # --- Modelos Pydantic para Colecciones ---
 class CollectionResponse(BaseModel):
     id: Optional[str] = None
+    display_name: Optional[str] = None
     topic: Optional[str] = None
     name: Optional[str] = None
     parent_id: Optional[str] = None
@@ -70,7 +71,36 @@ async def get_collection_details_by_name(
     )
     if not collection_details:
         raise HTTPException(status_code=404, detail=f"Colección '{topic}' no encontrada o no autorizada.")
+    subcollections = collection_details.get("subcollections") or []
+    folder_names = await _resolve_folder_display_names(db, [collection_details, *subcollections])
+    collection_details["display_name"] = folder_names.get(
+        collection_details.get("topic") or collection_details.get("name") or ""
+    )
+    for sc in subcollections:
+        sc["display_name"] = folder_names.get(sc.get("topic") or sc.get("name") or "")
     return collection_details
+
+async def _resolve_folder_display_names(db: AsyncSession, collections: List[dict]) -> dict:
+    """Resuelve nombres legibles para colecciones basadas en carpetas (oo:folder:<uuid>)."""
+    folder_names = {}
+    try:
+        from sqlalchemy import select
+        from core.database import DocumentFolder
+        fids = []
+        for c in collections:
+            t = c.get('topic') or c.get('name') or ''
+            if isinstance(t, str) and t.startswith('oo:folder:'):
+                try:
+                    fids.append(uuid.UUID(t.split(':', 2)[2]))
+                except ValueError:
+                    pass
+        if fids:
+            res = await db.execute(select(DocumentFolder.id, DocumentFolder.name).where(DocumentFolder.id.in_(fids)))
+            folder_names = {f"oo:folder:{r[0]}": r[1] for r in res.all()}
+    except Exception as e:
+        logger.warning(f"API: No se pudieron resolver nombres de carpetas: {e}")
+    return folder_names
+
 
 # --- Endpoints para Colecciones ---
 @router.get("/collections", response_model=List[CollectionResponse], summary="Listar colecciones del usuario")
@@ -79,7 +109,9 @@ async def list_collections(current_account_id: str = Depends(get_current_account
     try:
         collections = await list_user_collections(account_id=current_account_id, workspace_id=workspace_id)
         logger.info(f"API: list_collections - Collections retrieved from memory_manager: {len(collections)} collections")
+        folder_names = await _resolve_folder_display_names(db, collections)
         return [CollectionResponse(
+            display_name=c.get('display_name') or folder_names.get(c.get('topic') or c.get('name') or ''),
             id=c.get('id'),
             topic=c.get('topic') or c.get('name'),
             name=c.get('name') or c.get('topic') or "Sin nombre",
@@ -269,8 +301,10 @@ async def list_collection_children(
         else:
             filtered = [c for c in collections if not c.get('parent_id')]
 
+        folder_names = await _resolve_folder_display_names(db, filtered)
         return [CollectionResponse(
             id=c.get('id'),
+            display_name=c.get('display_name') or folder_names.get(c.get('topic') or c.get('name') or ''),
             topic=c.get('topic') or c.get('name'),
             name=c.get('name') or c.get('topic'),
             parent_id=c.get('parent_id'),

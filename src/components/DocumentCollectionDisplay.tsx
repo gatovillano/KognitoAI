@@ -130,6 +130,8 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
   const [processingWorkspaceId, setProcessingWorkspaceId] = useState<string | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
 
+  const resolvedCollectionName = collectionDataState?.display_name || collectionName || topic;
+
   const fetchPageData = useCallback(async () => {
     setIsLoading(true);
     try {
@@ -441,14 +443,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       addAnalysisTask({
         task_id: taskId,
         phase: 'initializing',
-        message: `Iniciando análisis de la colección "${collectionName || topic}"...`,
+        message: `Iniciando análisis de la colección "${resolvedCollectionName}"...`,
         progress_percent: 0,
         is_complete: false,
         has_error: false,
         topic: topic,
         type: 'collection'
       });
-      toast.info(`Análisis de la colección "${collectionName || topic}" iniciado.`);
+      toast.info(`Análisis de la colección "${resolvedCollectionName}" iniciado.`);
     } catch (error) { toast.error("No se pudo iniciar el análisis de la colección."); }
   };
 
@@ -502,7 +504,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
   useEffect(() => {
     if (!collectionPollingId) return;
 
-    let currentAnalysisText = `Analizando la colección "${collectionName || topic}"...`;
+    let currentAnalysisText = `Analizando la colección "${resolvedCollectionName}"...`;
     setAnalysisText(currentAnalysisText);
     setAnalysisProgress(null);
 
@@ -520,12 +522,12 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
           setCollectionPollingId(null);
 
           const analysisType = result?.analysis_metadata?.analysis_type || currentAnalysisType || 'collection';
-          let title = `Análisis de Colección: ${collectionName || topic}`;
+          let title = `Análisis de Colección: ${resolvedCollectionName}`;
           if (analysisType === 'semantic_summary') {
-            title = `Resumen Semántico: ${collectionName || topic}`;
+            title = `Resumen Semántico: ${resolvedCollectionName}`;
             toast.success("¡Resumen semántico completado!");
           } else if (analysisType === 'knowledge_graph_analysis') {
-            title = `Análisis de Grafo: ${collectionName || topic}`;
+            title = `Análisis de Grafo: ${resolvedCollectionName}`;
             toast.success("¡Análisis de grafo de conocimiento completado!");
           } else {
             toast.success("¡Análisis de colección completado!");
@@ -551,14 +553,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       } catch (err) { clearInterval(poller); setCollectionPollingId(null); toast.error("Error al consultar el análisis."); setAnalysisProgress(null); }
     }, 5000);
     return () => clearInterval(poller);
-  }, [collectionPollingId, fetchPageData, collectionName, topic, currentAnalysisType]);
+  }, [collectionPollingId, fetchPageData, resolvedCollectionName, currentAnalysisType]);
 
   // --- Handler para Extraer Títulos de la Colección ---
   const handleExtractTitles = async () => {
     if (docPollingId || collectionPollingId) { toast.info("Ya hay un análisis en progreso."); return; }
     try {
       const response = await apiClient.post('/api/documents/extract-title', { topic, ...(workspaceId && { workspace_id: workspaceId }) });
-      toast.info(`Extracción de títulos para la colección "${collectionName || topic}" iniciada.`);
+      toast.info(`Extracción de títulos para la colección "${resolvedCollectionName}" iniciada.`);
     } catch (error) { toast.error("No se pudo iniciar la extracción de títulos."); }
   };
 
@@ -582,14 +584,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       addAnalysisTask({
         task_id: taskId,
         phase: 'initializing',
-        message: `Generando resumen semántico de "${collectionName || topic}"...`,
+        message: `Generando resumen semántico de "${resolvedCollectionName}"...`,
         progress_percent: 0,
         is_complete: false,
         has_error: false,
         topic: topic,
         type: 'analysis'
       });
-      toast.info(`Resumen semántico de la colección "${collectionName || topic}" iniciado.`);
+      toast.info(`Resumen semántico de la colección "${resolvedCollectionName}" iniciado.`);
     } catch (error) { toast.error("No se pudo iniciar el resumen semántico de la colección."); }
   };
 
@@ -825,14 +827,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       addAnalysisTask({
         task_id: taskId,
         phase: 'initializing',
-        message: `Iniciando análisis de grafo para "${collectionName || topic}"...`,
+        message: `Iniciando análisis de grafo para "${resolvedCollectionName}"...`,
         progress_percent: 0,
         is_complete: false,
         has_error: false,
         topic: topic,
         type: 'graph'
       });
-      toast.info(`Análisis de Grafo de Conocimiento para la colección "${collectionName || topic}" iniciado.`);
+      toast.info(`Análisis de Grafo de Conocimiento para la colección "${resolvedCollectionName}" iniciado.`);
     } catch (error) { toast.error("No se pudo iniciar el análisis de grafo de conocimiento."); }
   };
 
@@ -881,7 +883,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       </div>
       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-6 gap-4">
         <div className="flex items-center gap-2"> {/* New div for title and tooltip */}
-          {collectionName && <h1 className="text-2xl font-bold">{collectionName}</h1>}
+          {resolvedCollectionName && <h1 className="text-2xl font-bold">{resolvedCollectionName}</h1>}
           {collectionDescription && (
             <TooltipProvider>
               <Tooltip>
@@ -1050,6 +1052,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
                   collection={{
                     topic: sc.topic || '',
                     name: sc.name || sc.topic || 'Sin nombre',
+                    display_name: sc.display_name ?? null,
                     document_count: sc.document_count ?? 0,
                     subcollection_count: sc.subcollection_count ?? 0,
                     description: typeof sc.description === 'string' ? sc.description : (typeof (sc.description as any) === 'object' && sc.description !== null && 'description' in (sc.description as any) ? String((sc.description as any).description) : (sc.description ? JSON.stringify(sc.description) : 'Sin descripción')),
@@ -1359,12 +1362,12 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       <ContextualChat
         isOpen={isChatOpen}
         onClose={() => setIsChatOpen(false)}
-        title={collectionName || topic}
+        title={resolvedCollectionName}
         context={{
           type: 'collection',
           id: topic,
           snapshot: {
-            name: collectionName || topic,
+            name: resolvedCollectionName,
             document_count: documents.length,
             workspace_id: workspaceId
           }
