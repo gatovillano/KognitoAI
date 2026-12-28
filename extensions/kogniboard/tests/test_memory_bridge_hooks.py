@@ -325,3 +325,44 @@ def test_agent_to_agent_conversation_feeds_workspace_memory(monkeypatch):
     assert event["extra_metadata"]["context_label"] == "heartbeat"
     assert event["extra_metadata"]["closed"] is True
     assert result["num_turns"] == 1
+
+
+def test_schedule_ingest_event_runs_in_background_with_company_snapshot(monkeypatch):
+    _enable(monkeypatch)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    captured = []
+
+    async def slow_ingest_event(**kwargs):
+        captured.append(kwargs)
+        started.set()
+        await release.wait()
+        return 1
+
+    monkeypatch.setattr(memory_bridge, "ingest_event", slow_ingest_event)
+
+    async def run():
+        company = _company()
+        task = memory_bridge.schedule_ingest_event(
+            account_id=str(company.account_id),
+            company=company,
+            source_type="chat_window",
+            source_id="thread-1:turn:1",
+            source_title="Chat KogniBoard — turno 1",
+            content="**Usuario**: Hola\n**Ana**: Listo",
+            participants=["Director (usuario)", "Ana"],
+        )
+        assert task is not None
+        assert not task.done()
+        await started.wait()
+        release.set()
+        await task
+        return company
+
+    company = asyncio.run(run())
+    assert len(captured) == 1
+    assert captured[0]["source_type"] == "chat_window"
+    assert captured[0]["company"] is not company
+    assert captured[0]["company"].id == company.id
+    assert captured[0]["company"].workspace_id == company.workspace_id
+    assert captured[0]["company"].name == company.name

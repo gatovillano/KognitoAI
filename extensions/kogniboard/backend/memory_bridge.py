@@ -29,13 +29,15 @@ import json
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, Iterable, List, Optional, Set
 from uuid import UUID
 
 logger = logging.getLogger("kogniboard.workspace_memory")
 
 _MEMORY_TYPES = {"user_memory", "user_memory_proactive_llm", "agent_memory"}
 _MEMORY_TARGETS = {"vector", "graph", "both"}
+_background_memory_tasks: Set[asyncio.Task] = set()
 
 
 def _truthy(value: Optional[str]) -> bool:
@@ -593,7 +595,13 @@ async def extract_atomic_memories(
         logger.warning("[KogniBoard Memory] No hay LLM rápido disponible; no se extraen memorias.")
         return []
 
-    response = await llm.ainvoke(prompt)
+    timeout_seconds = _int_env(
+        "KOGNIBOARD_WORKSPACE_MEMORY_TIMEOUT_SECONDS",
+        90,
+        minimum=10,
+        maximum=600,
+    )
+    response = await asyncio.wait_for(llm.ainvoke(prompt), timeout=timeout_seconds)
     if isinstance(response, str):
         raw_text = response
     elif hasattr(response, "content"):
@@ -765,4 +773,63 @@ async def ingest_event(
             exc_info=True,
         )
         return 0
+
+
+def schedule_ingest_event(
+    *,
+    account_id: str,
+    company: Any,
+    source_type: str,
+    source_id: Any,
+    source_title: str,
+    content: str,
+    participants: Optional[Iterable[Any]] = None,
+    occurred_at: Any = None,
+    extra_metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[asyncio.Task]:
+    """Despacha `ingest_event` en background sin bloquear el stream SSE del chat.
+
+    Captura un snapshot ligero de `company` para evitar `DetachedInstanceError`
+    cuando la sesión DB del request HTTP ya se haya cerrado.
+    """
+    if not memory_enabled(company):
+        return None
+
+    company_snapshot = SimpleNamespace(
+        id=getattr(company, "id", None),
+        workspace_id=getattr(company, "workspace_id", None),
+        name=getattr(company, "name", None),
+    )
+    participants_list = list(participants) if participants is not None else None
+    extra_copy = dict(extra_metadata or {}) if extra_metadata is not None else None
+
+    async def _runner() -> None:
+        try:
+            await ingest_event(
+                account_id=account_id,
+                company=company_snapshot,
+                source_type=source_type,
+                source_id=source_id,
+                source_title=source_title,
+                content=content,
+                participants=participants_list,
+                occurred_at=occurred_at,
+                extra_metadata=extra_copy,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[KogniBoard Memory] Extracción en background omitida (%s:%s): %s",
+                source_type,
+                source_id,
+                exc,
+            )
+
+    try:
+        task = asyncio.create_task(_runner())
+    except RuntimeError:
+        return None
+
+    _background_memory_tasks.add(task)
+    task.add_done_callback(_background_memory_tasks.discard)
+    return task
 
