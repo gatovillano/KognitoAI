@@ -528,7 +528,7 @@ async def review_entities(
         reviewer = EntityQualityReviewer(graph_db=db, llm=llm)
 
         # Realizar revisión
-        review_results = await reviewer.review_all_entities(workspace_id or "") # Asegura que workspace_id sea str
+        review_results = await reviewer.review_all_entities(workspace_id or None, account_id=current_user['account_id'])
 
         return GraphResponse(
             success=True,

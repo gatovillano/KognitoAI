@@ -3,7 +3,7 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
-import { Loader2, CheckCircle, XCircle, Brain, Network, Database, FileText, MessageSquare } from 'lucide-react';
+import { Loader2, CheckCircle, XCircle, Brain, Network, Database, FileText, MessageSquare, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface GraphProcessingProgressProps {
@@ -11,7 +11,7 @@ interface GraphProcessingProgressProps {
     status: 'idle' | 'processing' | 'completed' | 'error';
     progress?: number; // 0-100
     message?: string;
-    mode?: 'hybrid' | 'conceptual' | 'memory';
+    mode?: 'hybrid' | 'conceptual' | 'memory' | 'cleanup';
     onClose?: () => void;
 }
 
@@ -33,7 +33,20 @@ const processingSteps = {
         { icon: Brain, label: 'Extrayendo entidades y relaciones', duration: 35 },
         { icon: Network, label: 'Enlazando memorias y entidades', duration: 30 },
         { icon: Database, label: 'Guardando en Neo4j', duration: 15 }
+    ],
+    cleanup: [
+        { icon: Database, label: 'Leyendo entidades', duration: 15 },
+        { icon: Brain, label: 'Detectando duplicados', duration: 35 },
+        { icon: Sparkles, label: 'Fusionando y corrigiendo', duration: 40 },
+        { icon: Network, label: 'Actualizando el grafo', duration: 10 }
     ]
+};
+
+const modeTitles: Record<string, { title: string; tag: string; done: string }> = {
+    hybrid: { title: 'Procesando Grafo', tag: 'Híbrido', done: '✅ Grafo procesado exitosamente' },
+    conceptual: { title: 'Procesando Grafo', tag: 'Conceptual', done: '✅ Grafo procesado exitosamente' },
+    memory: { title: 'Procesando Memorias', tag: 'Memorias', done: '✅ Grafo procesado exitosamente' },
+    cleanup: { title: 'Optimizando Grafo', tag: 'Limpieza', done: '✅ Grafo optimizado exitosamente' }
 };
 
 export const GraphProcessingProgress: React.FC<GraphProcessingProgressProps> = ({
@@ -89,9 +102,9 @@ export const GraphProcessingProgress: React.FC<GraphProcessingProgressProps> = (
                         <CardTitle className="flex items-center justify-between text-lg">
                             <div className="flex items-center gap-2">
                                 {getStatusIcon()}
-                                <span>{mode === 'memory' ? 'Procesando Memorias' : 'Procesando Grafo'}</span>
+                                <span>{modeTitles[mode].title}</span>
                                 <span className="text-sm font-normal text-muted-foreground">
-                                    ({mode === 'memory' ? 'Memorias' : mode === 'hybrid' ? 'Híbrido' : 'Conceptual'})
+                                    ({modeTitles[mode].tag})
                                 </span>
                             </div>
                             {onClose && (
@@ -159,7 +172,7 @@ export const GraphProcessingProgress: React.FC<GraphProcessingProgressProps> = (
                         {/* Mensaje de finalización */}
                         {status === 'completed' && (
                             <div className="text-sm text-green-600 bg-green-50 dark:bg-green-950/20 p-2 rounded">
-                                ✅ Grafo procesado exitosamente
+                                {modeTitles[mode].done}
                             </div>
                         )}
 

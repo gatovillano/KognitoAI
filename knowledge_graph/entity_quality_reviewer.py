@@ -160,7 +160,7 @@ class EntityQualityReviewer:
         where_str = " WHERE " + " AND ".join(where_clauses) if where_clauses else ""
         
         query = f"""
-        MATCH (n)
+        MATCH (n:Entity)
         {where_str}
         RETURN n.id as id, n.name as name, n.type as type, 
                n.description as description, n.confidence as confidence,
@@ -345,61 +345,74 @@ class EntityQualityReviewer:
         
         return {"action": "keep", "entity": entity}
     
+    _NAME_STOPWORDS = {"ai", "de", "del", "la", "el", "los", "las", "the", "of", "inc", "sa", "llc"}
+    _MAX_MERGE_GROUP = 8
+
+    @classmethod
+    def _canonical_tokens(cls, name: str) -> List[str]:
+        """Normaliza un nombre: sin acentos, minúsculas, sin puntuación ni stopwords."""
+        import unicodedata
+        folded = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode()
+        tokens = re.sub(r"[^a-z0-9]+", " ", folded.lower()).split()
+        kept = [t for t in tokens if t not in cls._NAME_STOPWORDS]
+        return kept or tokens
+
+    @staticmethod
+    def _make_key(tokens: List[str]) -> str:
+        """Clave insensible al orden de palabras y al sufijo 'ai' pegado (KognitoAI == Kognito)."""
+        key = "".join(sorted(tokens))
+        return key[:-2] if len(key) > 5 and key.endswith("ai") else key
+
     def _find_duplicate_entities(self, entities: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
-        """Encuentra entidades duplicadas o muy similares."""
-        
-        duplicates = []
-        processed = set()
-        
-        for i, entity1 in enumerate(entities):
-            if i in processed:
-                continue
-                
-            name1 = str(entity1.get("name") or "").strip().lower()
-            duplicate_group = [entity1]
-            
-            for j, entity2 in enumerate(entities[i+1:], i+1):
-                if j in processed:
-                    continue
-                    
-                name2 = str(entity2.get("name") or "").strip().lower()
-                
-                # Verificar si son duplicados
-                if self._are_duplicates(name1, name2):
-                    duplicate_group.append(entity2)
-                    processed.add(j)
-            
-            if len(duplicate_group) > 1:
-                duplicates.append(duplicate_group)
-                processed.add(i)
-        
-        return duplicates
-    
-    def _are_duplicates(self, name1: str, name2: str) -> bool:
-        """Determina si dos nombres representan la misma entidad."""
-        
-        # Exactamente iguales
-        if name1 == name2:
+        """Agrupa entidades duplicadas del mismo tipo (union-find sobre pares similares)."""
+        n = len(entities)
+        tokens = [self._canonical_tokens(e.get("name")) for e in entities]
+        keys = [self._make_key(t) for t in tokens]
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        # Bloqueo por prefijo para evitar O(n²) completo
+        blocks: Dict[str, List[int]] = {}
+        for i, k in enumerate(keys):
+            if k:
+                blocks.setdefault(k[:3], []).append(i)
+
+        for idxs in blocks.values():
+            for x in range(len(idxs)):
+                i = idxs[x]
+                for y in range(x + 1, len(idxs)):
+                    j = idxs[y]
+                    if find(i) != find(j) and self._are_duplicates_keys(keys[i], keys[j], tokens[i], tokens[j]):
+                        parent[find(j)] = find(i)
+
+        groups: Dict[int, List[Dict[str, Any]]] = {}
+        for i in range(n):
+            groups.setdefault(find(i), []).append(entities[i])
+        return [g for g in groups.values() if 1 < len(g) <= self._MAX_MERGE_GROUP]
+
+    @staticmethod
+    def _are_duplicates_keys(k1: str, k2: str, t1: List[str], t2: List[str]) -> bool:
+        if k1 == k2:
             return True
-        
-        # Uno contiene al otro
-        if name1 in name2 or name2 in name1:
-            return True
-        
-        # Similitud alta (implementación simple)
-        # Podrías usar bibliotecas como difflib para algo más sofisticado
-        words1 = set(name1.split())
-        words2 = set(name2.split())
-        
-        if len(words1) > 0 and len(words2) > 0:
-            intersection = words1.intersection(words2)
-            union = words1.union(words2)
-            similarity = len(intersection) / len(union)
-            
-            return similarity > 0.8
-        
+        if len(k1) >= 5 and len(k2) >= 5:
+            import difflib
+            if difflib.SequenceMatcher(None, k1, k2).ratio() >= 0.92:
+                return True
+        if len(t1) >= 2 and len(t2) >= 2:
+            s1, s2 = set(t1), set(t2)
+            return len(s1 & s2) / len(s1 | s2) >= 0.8
         return False
-    
+
+    def _are_duplicates(self, name1: str, name2: str) -> bool:
+        """Compatibilidad: determina si dos nombres representan la misma entidad."""
+        t1, t2 = self._canonical_tokens(name1), self._canonical_tokens(name2)
+        return self._are_duplicates_keys(self._make_key(t1), self._make_key(t2), t1, t2)
+
     def _generate_review_summary(self, results: Dict[str, Any]) -> Dict[str, Any]:
         """Genera un resumen de la revisión."""
         
@@ -565,73 +578,75 @@ class EntityQualityReviewer:
             return False
 
     async def _apply_merge(self, correction: Dict[str, Any], account_id: Optional[str] = None) -> bool:
-        """Aplica una fusión de entidades duplicadas."""
-
+        """Fusiona entidades duplicadas preservando tipos de relación y registrando aliases."""
         try:
-            entities = correction["entities"]
-            if len(entities) < 2:
+            entities = correction.get("entities") or []
+            ids = [e.get("id") for e in entities if e.get("id")]
+            if len(ids) < 2 or not account_id:
                 return False
 
-            # Usar la primera entidad como base
-            main_entity = entities[0]
-            duplicate_entities = entities[1:]
-
-            main_id = main_entity.get("id")
-            if not main_id:
+            # Canónico = el nodo con más relaciones
+            rows = await self.graph_db.execute_query(
+                """
+                MATCH (n:Entity) WHERE n.id IN $ids AND n.account_id = $account_id
+                RETURN n.id AS id, n.name AS name, size((n)--()) AS degree
+                """,
+                {"ids": ids, "account_id": account_id},
+            )
+            if len(rows) < 2:
                 return False
+            rows.sort(key=lambda r: r["degree"], reverse=True)
+            main_id = rows[0]["id"]
+            aliases = []
 
-            # Fusionar relaciones de las entidades duplicadas a la principal
-            for duplicate in duplicate_entities:
-                duplicate_id = duplicate.get("id")
-                if not duplicate_id:
-                    continue
+            for dup in rows[1:]:
+                dup_id = dup["id"]
+                for direction in ("out", "in"):
+                    pattern = (
+                        "(d:Entity {id: $dup_id, account_id: $account_id})-[r]->(o)"
+                        if direction == "out"
+                        else "(d:Entity {id: $dup_id, account_id: $account_id})<-[r]-(o)"
+                    )
+                    rels = await self.graph_db.execute_query(
+                        f"MATCH {pattern} WHERE o.id <> $main_id AND o.id <> $dup_id "
+                        "RETURN type(r) AS t, o.id AS oid, o.account_id AS oacc, properties(r) AS props",
+                        {"dup_id": dup_id, "main_id": main_id, "account_id": account_id},
+                    )
+                    for rel in rels:
+                        rel_type = rel["t"]
+                        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", rel_type or ""):
+                            continue
+                        link = (
+                            f"(m)-[nr:`{rel_type}`]->(o)" if direction == "out" else f"(o)-[nr:`{rel_type}`]->(m)"
+                        )
+                        await self.graph_db.execute_query(
+                            f"""
+                            MATCH (m:Entity {{id: $main_id, account_id: $account_id}})
+                            MATCH (o {{id: $oid, account_id: $oacc}})
+                            MERGE {link}
+                            SET nr += $props
+                            """,
+                            {"main_id": main_id, "account_id": account_id,
+                             "oid": rel["oid"], "oacc": rel["oacc"], "props": rel["props"] or {}},
+                        )
+                if dup.get("name"):
+                    aliases.append(dup["name"])
+                await self.graph_db.execute_query(
+                    "MATCH (d:Entity {id: $dup_id, account_id: $account_id}) DETACH DELETE d",
+                    {"dup_id": dup_id, "account_id": account_id},
+                )
 
-                # Transferir relaciones entrantes
-                await self.graph_db.execute_query("""
-                    MATCH (source)-[r]->(duplicate {id: $duplicate_id})
-                    MATCH (main {id: $main_id})
-                    WHERE source.id <> $main_id 
-                    AND duplicate.account_id = $account_id
-                    AND main.account_id = $account_id
-                    CREATE (source)-[new_r:MERGED_RELATION]->(main)
-                    SET new_r = properties(r)
-                    DELETE r
-                """, {"duplicate_id": duplicate_id, "main_id": main_id, "account_id": account_id})
-
-                # Transferir relaciones salientes
-                await self.graph_db.execute_query("""
-                    MATCH (duplicate {id: $duplicate_id})-[r]->(target)
-                    MATCH (main {id: $main_id})
-                    WHERE target.id <> $main_id
-                    AND duplicate.account_id = $account_id
-                    AND main.account_id = $account_id
-                    CREATE (main)-[new_r:MERGED_RELATION]->(target)
-                    SET new_r = properties(r)
-                    DELETE r
-                """, {"duplicate_id": duplicate_id, "main_id": main_id, "account_id": account_id})
-
-                # Eliminar entidad duplicada
-                await self.graph_db.execute_query("""
-                    MATCH (n {id: $duplicate_id})
-                    WHERE n.account_id = $account_id
-                    DELETE n
-                """, {"duplicate_id": duplicate_id, "account_id": account_id})
-
-            # Marcar la entidad principal como fusionada
-            await self.graph_db.execute_query("""
-                MATCH (n {id: $main_id})
-                WHERE n.account_id = $account_id
-                SET n.merged_at = $timestamp
-                SET n.merged_count = $count
-            """, {
-                "main_id": main_id,
-                "account_id": account_id,
-                "timestamp": datetime.now().isoformat(),
-                "count": len(duplicate_entities)
-            })
-
+            await self.graph_db.execute_query(
+                """
+                MATCH (n:Entity {id: $main_id, account_id: $account_id})
+                SET n.aliases = [a IN (coalesce(n.aliases, []) + $aliases) WHERE a <> n.name | a],
+                    n.merged_at = $ts,
+                    n.merged_count = coalesce(n.merged_count, 0) + $count
+                """,
+                {"main_id": main_id, "account_id": account_id, "aliases": aliases,
+                 "ts": datetime.now().isoformat(), "count": len(rows) - 1},
+            )
             return True
-
         except Exception as e:
             logger.error(f"❌ Error fusionando entidades: {e}")
             return False

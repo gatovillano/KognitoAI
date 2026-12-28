@@ -638,6 +638,7 @@ export function GraphView() {
   // Estados para procesamiento avanzado de grafos
   const [isDatasetDialogOpen, setIsDatasetDialogOpen] = useState(false);
   const [isProcessingMemories, setIsProcessingMemories] = useState(false);
+  const [cleanup, setCleanup] = useState<{ active: boolean; status: 'idle' | 'processing' | 'completed' | 'error'; progress: number; message: string }>({ active: false, status: 'idle', progress: 0, message: '' });
   const [processingTopic, setProcessingTopic] = useState<string | null>(null);
   const [processingWorkspaceId, setProcessingWorkspaceId] = useState<string | null>(null);
 
@@ -914,32 +915,58 @@ export function GraphView() {
   };
 
   const handleOptimizeKnowledgeGraph = async () => {
+    if (cleanup.status === 'processing') return;
     if (!window.confirm('¿Deseas analizar el grafo para fusionar duplicados y eliminar irrelevancias? Esta acción optimizará la memoria del agente.')) {
       return;
     }
 
-    const toastId = toast.loading("Analizando grafo en busca de optimizaciones...");
+    const update = (progress: number, message: string, status: 'processing' | 'completed' | 'error' = 'processing') =>
+      setCleanup({ active: true, status, progress, message });
+    const autoClose = () => setTimeout(() => setCleanup(c => (c.status === 'processing' ? c : { ...c, active: false })), 5000);
+
+    update(10, 'Analizando entidades del grafo...');
     try {
       const reviewRes = await apiClient.post('/api/knowledge-graph/review-entities', {});
-      const corrections = reviewRes.data?.corrections || [];
-      
+      update(40, 'Buscando duplicados...');
+      const reviewData = reviewRes.data?.data ?? reviewRes.data ?? {};
+      const corrections = [...(reviewData.corrections || []), ...(reviewData.merges || [])];
+
       if (corrections.length === 0) {
-        toast.success("El grafo ya está optimizado. No se encontraron duplicados ni problemas.", { id: toastId });
+        update(100, 'No se encontraron duplicados ni problemas.', 'completed');
+        autoClose();
         return;
       }
-      
-      toast.loading(`Aplicando ${corrections.length} optimizaciones...`, { id: toastId });
-      
-      const applyRes = await apiClient.post('/api/knowledge-graph/apply-corrections', {
-        corrections: corrections,
-        auto_apply: true
-      });
-      
-      toast.success(`Grafo optimizado. Se aplicaron ${applyRes.data?.applied || 0} correcciones automáticamente.`, { id: toastId });
-      refreshGraphData();
+
+      const BATCH_SIZE = 10;
+      let applied = 0;
+      let failed = 0;
+      for (let i = 0; i < corrections.length; i += BATCH_SIZE) {
+        const batch = corrections.slice(i, i + BATCH_SIZE);
+        const done = Math.min(i + batch.length, corrections.length);
+        update(
+          40 + Math.round((i / corrections.length) * 50),
+          `Aplicando optimizaciones (${done}/${corrections.length})...`
+        );
+        try {
+          const applyRes = await apiClient.post('/api/knowledge-graph/apply-corrections', {
+            corrections: batch,
+            auto_apply: true
+          });
+          applied += applyRes.data?.data?.applied ?? applyRes.data?.applied ?? 0;
+          failed += applyRes.data?.data?.failed ?? applyRes.data?.failed ?? 0;
+        } catch (batchError) {
+          console.error(batchError);
+          failed += batch.length;
+        }
+      }
+      update(95, `Aplicadas ${applied} de ${corrections.length}. Actualizando la vista...`);
+
+      await refreshGraphData();
+      update(100, `Se aplicaron ${applied} correcciones${failed ? ` (${failed} fallidas)` : ''}.`, 'completed');
+      autoClose();
     } catch (error) {
       console.error(error);
-      toast.error("Error al optimizar el grafo.", { id: toastId });
+      update(100, 'Error al optimizar el grafo.', 'error');
     }
   };
 
@@ -1466,12 +1493,13 @@ export function GraphView() {
 
       {/* Indicador de progreso de procesamiento */}
       <GraphProcessingProgress
-        isVisible={processingProgress > 0 || processingMessage !== ''}
-        status={processingStatus === 'processing' ? 'processing' : processingStatus === 'completed' ? 'completed' : processingStatus === 'error' ? 'error' : 'idle'}
-        progress={processingProgress}
-        message={processingMessage}
-        mode={isProcessingMemories ? 'memory' : (processingMode === 'conceptual' ? 'conceptual' : 'hybrid')}
+        isVisible={cleanup.active || processingProgress > 0 || processingMessage !== ''}
+        status={cleanup.active ? cleanup.status : processingStatus === 'processing' ? 'processing' : processingStatus === 'completed' ? 'completed' : processingStatus === 'error' ? 'error' : 'idle'}
+        progress={cleanup.active ? cleanup.progress : processingProgress}
+        message={cleanup.active ? cleanup.message : processingMessage}
+        mode={cleanup.active ? 'cleanup' : isProcessingMemories ? 'memory' : (processingMode === 'conceptual' ? 'conceptual' : 'hybrid')}
         onClose={() => {
+          setCleanup(c => ({ ...c, active: false }));
           setProcessingProgress(0);
           setProcessingMessage('');
         }}
