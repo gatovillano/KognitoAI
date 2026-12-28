@@ -60,6 +60,7 @@ OnlyOffice es el **editor de documentos integrado** en la plataforma KAI. Los ar
 4. `create_onlyoffice_folder` — **Crear carpetas o rutas de carpetas** (ej. `Proyectos/2026/Reportes`), creando automáticamente las carpetas faltantes
 5. `create_onlyoffice_document` — **Crear un nuevo documento** en el módulo OnlyOffice (Word, Excel, PowerPoint, Texto). Acepta `folder_path` para guardar en una ruta (crea carpetas automáticamente) y también admite rutas en `name` (ej. `Reportes/2026/informe.docx`)
 6. `edit_onlyoffice_document` — **Editar directamente** un documento existente en el módulo OnlyOffice
+7. `move_onlyoffice_item` — **Mover documentos o carpetas** entre carpetas del módulo OnlyOffice. Acepta `item_id` (UUID del documento o carpeta), `item_type` (`document`/`folder`, se autodetecta si se omite) y destino mediante `destination_folder_id` o `destination_folder_path` (ej. `Proyectos/2026` o `/` para la raíz). Al mover una carpeta, se mueve todo su contenido.
 
 ---
 
@@ -69,6 +70,35 @@ OnlyOffice es el **editor de documentos integrado** en la plataforma KAI. Los ar
 2. Lee el documento con `read_onlyoffice_document_tool` para entender su estructura actual.
 3. Aplica los cambios con `edit_onlyoffice_document_tool` usando la acción más apropiada.
 4. Informa al usuario que los cambios están guardados y que debe **recargar el editor (F5)** para verlos.
+
+---
+
+## Mover documentos y carpetas
+
+Usa `move_onlyoffice_item` para trasladar un documento o una carpeta completa a otra carpeta dentro de OnlyOffice. Si no tienes los IDs, búscalos primero con `search_onlyoffice_documents` o `list_onlyoffice_documents`.
+
+### Parámetros principales
+
+| Parámetro | Descripción |
+|---|---|
+| `item_id` | UUID del documento o carpeta a mover (obligatorio). |
+| `item_type` | `document` o `folder`. Si se omite, se detecta automáticamente. |
+| `destination_folder_id` | UUID de la carpeta destino. Usa `root` para la raíz. |
+| `destination_folder_path` | Ruta destino (ej. `Proyectos/2026`). Usa `/` para la raíz. Si se combina con `destination_folder_id`, la ruta se resuelve dentro de esa carpeta. |
+| `create_missing` | `true` por defecto: crea las carpetas faltantes de `destination_folder_path`. |
+| `workspace_id` | Opcional. Para resolver rutas en la raíz o mover a otro workspace. |
+| `new_name` | Opcional. Renombra el documento o carpeta al moverlo. |
+
+### Ejemplos
+
+- Mover un documento a una ruta nueva (crea carpetas faltantes):
+  `move_onlyoffice_item(item_id="<doc_id>", item_type="document", destination_folder_path="Reportes/2026")`
+- Mover una carpeta completa a otra carpeta existente:
+  `move_onlyoffice_item(item_id="<folder_id>", item_type="folder", destination_folder_id="<dest_folder_id>")`
+- Mover un archivo a la raíz:
+  `move_onlyoffice_item(item_id="<doc_id>", destination_folder_path="/")`
+
+> Al mover una carpeta se conserva su contenido (subcarpetas y documentos) y se actualiza el workspace de todo lo que contiene. No se permite mover una carpeta dentro de sí misma o de una de sus subcarpetas.
 
 ---
 
