@@ -834,22 +834,63 @@ async def delete_folder(
     return {"message": "Carpeta y contenido eliminados con éxito"}
 
 
+async def _send_vectorize_progress(account_id, task_id, label, phase, message, percent, *, complete=False, error=None):
+    """Envía progreso de 'Añadir a Memoria' reutilizando el canal analysis_progress."""
+    from utils.analysis_progress import send_analysis_progress
+    await send_analysis_progress(
+        account_id,
+        task_id,
+        phase=phase,
+        message=message,
+        progress_percent=percent,
+        file_name=label,
+        analysis_type="memory",
+        processing_mode="rag",
+        is_complete=complete,
+        has_error=bool(error),
+        error=error,
+    )
+
+
 async def _async_vectorize_folder_task(
     topic: str,
     folder_id: uuid.UUID,
     workspace_id: Optional[uuid.UUID],
     doc_items: List[Dict[str, Any]],
-    account_id: str
+    account_id: str,
+    folder_label: Optional[str] = None
 ):
     """Tarea en segundo plano para procesar e indexar múltiples documentos de una carpeta."""
     from core.memory_manager import delete_document_chunks, process_multiple_documents_for_rag
     from utils.document_parser import extract_text_and_metadata_from_document
     from core.websocket_manager import send_personal_message
 
+    label = folder_label or topic
+    task_id = f"vec-folder-{folder_id}"
+    total = max(len(doc_items), 1)
     documents_to_process = []
     skipped_count = 0
+    await _send_vectorize_progress(account_id, task_id, label, "initializing", f'Preparando carpeta "{label}"...', 2)
 
-    for item in doc_items:
+    # Reindexación limpia: eliminar TODOS los chunks previos de esta colección
+    # (incluidos posibles chunks corruptos o de documentos ya inexistentes) antes
+    # de reprocesar todos los documentos desde cero.
+    try:
+        deleted_existing = await delete_document_chunks(
+            account_id=account_id,
+            topic=topic,
+            workspace_id=str(workspace_id) if workspace_id else None,
+        )
+        logger.info(f"Reindexación limpia de '{topic}': eliminados {deleted_existing} chunks previos.")
+    except Exception as cleanup_err:
+        logger.warning(f"No se pudieron limpiar chunks previos para '{topic}': {cleanup_err}")
+
+    for idx, item in enumerate(doc_items):
+        await _send_vectorize_progress(
+            account_id, task_id, label, "extracting_text",
+            f'Leyendo "{item.get("filename")}" ({idx + 1}/{len(doc_items)})',
+            5 + int(45 * idx / total),
+        )
         try:
             file_full_path_str = item["file_full_path"]
             filename = item["filename"]
@@ -862,12 +903,6 @@ async def _async_vectorize_folder_task(
                 logger.warning(f"Doc {filename} sin texto extraíble, omitiendo.")
                 skipped_count += 1
                 continue
-
-            await delete_document_chunks(
-                account_id=account_id,
-                file_name=filename,
-                workspace_id=str(workspace_id) if workspace_id else None
-            )
 
             metadata = {
                 "document_id": str(item["id"]),
@@ -895,11 +930,24 @@ async def _async_vectorize_folder_task(
     total_chunks = 0
     processed_count = 0
     if documents_to_process:
-        chunk_counts = await process_multiple_documents_for_rag(documents_to_process)
+        chunk_counts = []
+        batch_size = 4
+        for b in range(0, len(documents_to_process), batch_size):
+            batch = documents_to_process[b:b + batch_size]
+            await _send_vectorize_progress(
+                account_id, task_id, label, "indexing",
+                f'Indexando documentos ({min(b + batch_size, len(documents_to_process))}/{len(documents_to_process)})',
+                50 + int(48 * b / len(documents_to_process)),
+            )
+            chunk_counts.extend(await process_multiple_documents_for_rag(batch))
         total_chunks = sum(c for c in chunk_counts if isinstance(c, int) and c > 0)
         processed_count = sum(1 for c in chunk_counts if isinstance(c, int) and c > 0)
 
     logger.info(f"Carpeta '{topic}' vectorizada: {processed_count} documentos, {total_chunks} fragmentos.")
+    await _send_vectorize_progress(
+        account_id, task_id, label, "completed",
+        f"{processed_count} de {len(doc_items)} documentos añadidos a la memoria", 100, complete=True,
+    )
     await send_personal_message(account_id, {
         "type": "folder_vectorization_completed",
         "topic": topic,
@@ -1074,12 +1122,14 @@ async def vectorize_folder(
         folder.id,
         folder.workspace_id,
         doc_items,
-        current_account_id
+        current_account_id,
+        topic_label
     )
 
     return {
         "message": f"Vectorización de la carpeta '{topic}' ({len(doc_items)} documentos) iniciada en segundo plano.",
         "status": "processing",
+        "task_id": f"vec-folder-{folder.id}",
         "total_documents": len(doc_items),
         "topic": topic
     }
@@ -2435,12 +2485,19 @@ async def _async_vectorize_document_task(
     from core.memory_manager import delete_document_chunks, process_document_for_rag
     from core.websocket_manager import send_personal_message
 
+    task_id = f"vec-doc-{doc_id}"
     try:
+        await _send_vectorize_progress(account_id, task_id, doc_filename, "initializing", f'Preparando "{doc_filename}"...', 5)
         with open(file_full_path_str, "rb") as f:
             file_content = f.read()
 
         async def on_ocr_progress(current_page: int, total_pages: int, percent: float, eta_str: str):
             try:
+                await _send_vectorize_progress(
+                    account_id, task_id, doc_filename, "extracting_text",
+                    f"Extrayendo texto (página {current_page}/{total_pages}, ETA {eta_str})" if eta_str else f"Extrayendo texto (página {current_page}/{total_pages})",
+                    5 + int(min(max(percent, 0), 100) * 0.55),
+                )
                 await send_personal_message(account_id, {
                     "type": "document_ocr_progress",
                     "filename": doc_filename,
@@ -2460,6 +2517,7 @@ async def _async_vectorize_document_task(
 
         if not extracted_text or not extracted_text.strip():
             logger.warning(f"El documento {doc_filename} no contiene texto extraíble.")
+            await _send_vectorize_progress(account_id, task_id, doc_filename, "error", "Sin texto extraíble", 100, error=f"El documento '{doc_filename}' no contiene texto extraíble o legible.")
             await send_personal_message(account_id, {
                 "type": "document_vectorization_failed",
                 "filename": doc_filename,
@@ -2484,6 +2542,7 @@ async def _async_vectorize_document_task(
                         account_id=folder.account_id or account_id,
                     )
 
+        await _send_vectorize_progress(account_id, task_id, doc_filename, "indexing", "Generando embeddings e indexando...", 70)
         # Eliminar chunks previos del mismo documento para evitar duplicados
         await delete_document_chunks(
             account_id=account_id,
@@ -2512,6 +2571,7 @@ async def _async_vectorize_document_task(
         )
 
         logger.info(f"Documento '{doc_filename}' vectorizado exitosamente ({chunks_processed} fragmentos).")
+        await _send_vectorize_progress(account_id, task_id, doc_filename, "completed", f"{chunks_processed} fragmentos añadidos a la memoria", 100, complete=True)
         await send_personal_message(account_id, {
             "type": "document_vectorization_success",
             "filename": doc_filename,
@@ -2522,6 +2582,7 @@ async def _async_vectorize_document_task(
     except Exception as e:
         logger.error(f"Error vectorizando documento {doc_filename} en segundo plano: {e}", exc_info=True)
         try:
+            await _send_vectorize_progress(account_id, task_id, doc_filename, "error", "Error al procesar", 100, error=str(e))
             await send_personal_message(account_id, {
                 "type": "document_vectorization_failed",
                 "filename": doc_filename,
@@ -2570,6 +2631,7 @@ async def vectorize_document(
     return {
         "message": f"Procesamiento de '{doc.filename}' iniciado en segundo plano.",
         "status": "processing",
+        "task_id": f"vec-doc-{doc.id}",
         "document_id": str(doc.id)
     }
 

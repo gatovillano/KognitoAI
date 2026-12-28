@@ -270,6 +270,30 @@ async def extract_titles_and_update_metadata(account_id: str, topic: Optional[st
     """
     logger.info(f"Iniciando extracción de títulos para cuenta {account_id}, tema: {topic}, workspace: {workspace_id}")
     updated_count = 0
+    progress_task_id = f"titles-{uuid.uuid4()}"
+
+    async def _emit_progress(phase: str, message: str, percent: float, complete: bool = False, error: Optional[str] = None):
+        """Notifica el progreso al frontend (indicador global de tareas) vía WebSocket."""
+        try:
+            await send_personal_message(str(account_id), {
+                "type": "analysis_progress",
+                "data": {
+                    "task_id": progress_task_id,
+                    "phase": phase,
+                    "message": message,
+                    "progress_percent": percent,
+                    "is_complete": complete,
+                    "has_error": bool(error),
+                    "error": error,
+                    "topic": topic,
+                    "file_name": file_name,
+                    "analysis_type": "title_extraction",
+                },
+            })
+        except Exception as ws_err:
+            logger.warning(f"No se pudo enviar progreso de extracción de títulos: {ws_err}")
+
+    await _emit_progress("initializing", "Buscando documentos...", 2)
     async with DBSession(SessionLocal) as db:
         try:
             clauses = [
@@ -297,6 +321,7 @@ async def extract_titles_and_update_metadata(account_id: str, topic: Optional[st
 
             if not chunks:
                 logger.info(f"No se encontraron fragmentos de documentos para procesar para la cuenta {account_id}.")
+                await _emit_progress("completed", "No hay documentos para procesar.", 100, complete=True)
                 return 0
 
             logger.info(f"Se encontraron {len(chunks)} fragmentos para procesar.")
@@ -311,7 +336,13 @@ async def extract_titles_and_update_metadata(account_id: str, topic: Optional[st
             
             logger.info(f"Documentos identificados: {list(documents.keys())}")
 
-            for file_name_doc, doc_chunks in documents.items():
+            total_docs = len(documents)
+            for doc_index, (file_name_doc, doc_chunks) in enumerate(documents.items()):
+                await _emit_progress(
+                    "extracting_titles",
+                    f"({doc_index + 1}/{total_docs}) {file_name_doc}",
+                    5 + (doc_index / total_docs) * 90,
+                )
                 logger.info(f"Procesando documento: {file_name_doc} con {len(doc_chunks)} fragmentos.")
                 # Ordenar chunks por índice para reconstruir el inicio del documento
                 sorted_chunks = sorted(doc_chunks, key=lambda x: x['cmetadata'].get('chunk_index', 0))
@@ -388,8 +419,10 @@ Fragmento del documento:
                     logger.info(f"No se requiere actualización para '{file_name_doc}' (título igual o no detectado).")
         except Exception as e:
             logger.error(f"Error en la tarea de extracción de títulos {account_id}: {e}", exc_info=True)
-            # Manejo de errores, notificaciones, etc.
+            await _emit_progress("error", "Error durante la extracción de títulos.", 100, error=str(e))
+            return updated_count
 
+    await _emit_progress("completed", f"{updated_count} títulos actualizados.", 100, complete=True)
     logger.info(f"Tarea de extracción de títulos completada. Documentos actualizados: {updated_count}")
     return updated_count
 
