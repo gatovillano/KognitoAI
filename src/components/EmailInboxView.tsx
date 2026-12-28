@@ -20,6 +20,7 @@ import {
   Star,
   Archive,
   ChevronLeft,
+  ChevronRight,
   Layers,
   AlertTriangle,
   Search,
@@ -153,7 +154,10 @@ export function EmailInboxView() {
   const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [folders, setFolders] = useState<string[]>(['INBOX']);
   const [activeFolder, setActiveFolder] = useState('INBOX');
+  const PAGE_SIZE = 40;
   const [messages, setMessages] = useState<any[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [accountErrors, setAccountErrors] = useState<AccountErrorItem[]>([]);
   const [selectedMsg, setSelectedMsg] = useState<any | null>(null);
@@ -207,13 +211,21 @@ export function EmailInboxView() {
     }
   }, []);
 
-  const loadMails = useCallback(async (accountSelector: string, folder: string) => {
+  const loadMails = useCallback(async (accountSelector: string, folder: string, pageNum: number = 1) => {
     setIsLoadingMails(true);
     try {
+      const offset = (pageNum - 1) * PAGE_SIZE;
       const res = await apiClient.get(
-        `/api/email/messages?config_id=${encodeURIComponent(accountSelector)}&folder=${encodeURIComponent(folder)}&limit=40`
+        `/api/email/messages?config_id=${encodeURIComponent(accountSelector)}&folder=${encodeURIComponent(folder)}&limit=${PAGE_SIZE}&offset=${offset}`
       );
-      setMessages(res.data.messages || []);
+      const fetched = res.data.messages || [];
+      setMessages(fetched);
+      setPage(pageNum);
+      setHasMore(
+        typeof res.data.has_more === 'boolean'
+          ? res.data.has_more
+          : fetched.length === PAGE_SIZE
+      );
       setAccountErrors(res.data.account_errors || []);
       setSelectedMsg(null);
       setMsgDetail(null);
@@ -246,9 +258,11 @@ export function EmailInboxView() {
           setActiveFolder('INBOX');
         }
         await loadFolders(nextAccount);
-        await loadMails(nextAccount, targetFolder);
+        await loadMails(nextAccount, targetFolder, 1);
       } else {
         setMessages([]);
+        setPage(1);
+        setHasMore(false);
         setAccountErrors([]);
         setSelectedMsg(null);
         setMsgDetail(null);
@@ -272,14 +286,19 @@ export function EmailInboxView() {
     setSearchQuery('');
     setActiveView('list');
     await loadFolders(accountId);
-    await loadMails(accountId, nextFolder);
+    await loadMails(accountId, nextFolder, 1);
   };
 
   const handleSelectFolder = async (folder: string) => {
     setActiveFolder(folder);
     setSearchQuery('');
     setActiveView('list');
-    await loadMails(selectedAccountId, folder);
+    await loadMails(selectedAccountId, folder, 1);
+  };
+
+  const handlePageChange = async (nextPage: number) => {
+    if (nextPage < 1 || isLoadingMails) return;
+    await loadMails(selectedAccountId, activeFolder, nextPage);
   };
 
   const selectMessage = async (msg: any) => {
@@ -550,7 +569,7 @@ export function EmailInboxView() {
             <Button
               size="icon"
               variant="ghost"
-              onClick={() => loadMails(selectedAccountId, activeFolder)}
+              onClick={() => loadMails(selectedAccountId, activeFolder, page)}
               disabled={isLoadingMails}
               className="h-7 w-7 rounded-lg shrink-0"
               title="Actualizar correos"
@@ -694,6 +713,35 @@ export function EmailInboxView() {
             </div>
           )}
         </ScrollArea>
+
+        {/* Controles de paginación */}
+        {(page > 1 || hasMore) && (
+          <div className="px-3 py-2 border-t border-border/50 bg-card/40 flex items-center justify-between gap-2 shrink-0">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handlePageChange(page - 1)}
+              disabled={page <= 1 || isLoadingMails}
+              className="h-7 px-2 text-xs rounded-lg gap-1"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Anterior
+            </Button>
+            <span className="text-[11px] text-muted-foreground font-medium tabular-nums">
+              Página {page}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handlePageChange(page + 1)}
+              disabled={!hasMore || isLoadingMails}
+              className="h-7 px-2 text-xs rounded-lg gap-1"
+            >
+              Siguiente
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        )}
       </section>
 
       {/* Panel 3: Visor de Correo + Copiloto KAI */}

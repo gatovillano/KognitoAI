@@ -55,114 +55,190 @@
 .prose pre[data-language]::before {
     content: attr(data-language);
     position: absolute;
-    top: 0.6rem;
-    right: 1.25rem;
+    top: 0.65rem;
+    left: 4.75rem;
+    width: auto;
+    height: auto;
     font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: rgba(255, 255, 255, 0.4);
+    color: rgba(255, 255, 255, 0.45);
     background: transparent;
     border: none;
+    z-index: 11;
+}
+
+/* Botón Copiar en la esquina superior derecha de la barra */
+.prose pre .code-copy-button {
+    position: absolute;
+    top: 0.42rem;
+    right: 0.75rem;
+    z-index: 12;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: 0.45rem;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.07);
+    color: rgba(229, 231, 235, 0.85);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.prose pre .code-copy-button:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.prose pre .code-copy-button.copied {
+    background: rgba(34, 197, 94, 0.18);
+    color: #86efac;
+    border-color: rgba(34, 197, 94, 0.4);
 }
 
 /* Contenido de código dentro del bloque */
-.prose pre code {
+.prose pre code,
+pre[class*="language-"] code {
     font-family: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
     font-size: 0.875rem !important;
     /* Texto legible y nítido */
     line-height: 1.6 !important;
     background: transparent !important;
+    color: #abb2bf !important;
     text-shadow: none !important;
     /* Elimina cualquier sombra text-shadow por defecto que ensucia la legibilidad */
 }
 
 /* -- ESTILOS SEMÁNTICOS TIPO "ONE DARK PRO" PARA PRISMJS -- */
-/* Se reescriben los colores de Prism predeterminados para que armonicen mejor con fondos dark y den un look "PRO" */
+/* Se usan selectores con alta especificidad para asegurar que los colores de sintaxis
+   no sean sobrescritos por Tailwind Typography (.prose) ni por el tema oscuro. */
 
+.prose pre code .token.comment,
+.prose pre code .token.prolog,
+.prose pre code .token.doctype,
+.prose pre code .token.cdata,
 .token.comment,
 .token.prolog,
 .token.doctype,
 .token.cdata {
     color: #7f848e !important;
-    /* Gris de comentario moderno */
     font-style: italic;
 }
 
+.prose pre code .token.punctuation,
 .token.punctuation {
     color: #abb2bf !important;
 }
 
+.prose pre code .token.namespace,
 .token.namespace {
-    opacity: .7;
+    opacity: .75;
 }
 
-.token.property,
+.prose pre code .token.keyword,
+.prose pre code .token.atrule,
+.prose pre code .token.tag,
 .token.keyword,
+.token.atrule,
 .token.tag {
     color: #c678dd !important;
-    /* Púrpura brillante */
 }
 
-.token.class-name {
-    color: #e5c07b !important;
-    /* Amarillo oscuro / dorado para clases */
-}
-
-.token.boolean,
-.token.constant {
-    color: #d19a66 !important;
-    /* Naranja base */
-}
-
-.token.symbol,
-.token.deleted {
+.prose pre code .token.property,
+.prose pre code .token.key,
+.token.property,
+.token.key {
     color: #e06c75 !important;
-    /* Rojo / Coral */
 }
 
+.prose pre code .token.class-name,
+.prose pre code .token.maybe-class-name,
+.prose pre code .token.decorator,
+.prose pre code .token.annotation,
+.token.class-name,
+.token.maybe-class-name,
+.token.decorator,
+.token.annotation {
+    color: #e5c07b !important;
+}
+
+.prose pre code .token.boolean,
+.prose pre code .token.constant,
+.prose pre code .token.number,
+.token.boolean,
+.token.constant,
 .token.number {
     color: #d19a66 !important;
-    /* Naranja numérico */
 }
 
+.prose pre code .token.symbol,
+.prose pre code .token.deleted,
+.prose pre code .token.variable,
+.token.symbol,
+.token.deleted,
+.token.variable {
+    color: #e06c75 !important;
+}
+
+.prose pre code .token.selector,
+.prose pre code .token.attr-name,
+.prose pre code .token.string,
+.prose pre code .token.triple-quoted-string,
+.prose pre code .token.template-string,
+.prose pre code .token.char,
+.prose pre code .token.inserted,
+.prose pre code .token.attr-value,
 .token.selector,
 .token.attr-name,
 .token.string,
+.token.triple-quoted-string,
+.token.template-string,
 .token.char,
-.token.builtin,
-.token.inserted {
-    color: #98c379 !important;
-    /* Verde agradable a la vista */
-}
-
-.token.variable {
-    color: #e06c75 !important;
-    /* Rojo para variables como en JS/React */
-}
-
-.token.operator,
-.token.entity,
-.token.url {
-    color: #56b6c2 !important;
-    /* Cyan claro para operadores lógicos */
-}
-
+.token.inserted,
 .token.attr-value {
     color: #98c379 !important;
-    /* Verde igual al string normal */
 }
 
-.token.function {
+.prose pre code .token.builtin,
+.prose pre code .token.operator,
+.prose pre code .token.entity,
+.prose pre code .token.url,
+.prose pre code .token.shebang,
+.token.builtin,
+.token.operator,
+.token.entity,
+.token.url,
+.token.shebang {
+    color: #56b6c2 !important;
+}
+
+.prose pre code .token.function,
+.prose pre code .token.function-variable,
+.prose pre code .token.method,
+.token.function,
+.token.function-variable,
+.token.method {
     color: #61afef !important;
-    /* Azul eléctrico para funciones */
 }
 
+.prose pre code .token.parameter,
+.token.parameter {
+    color: #d19a66 !important;
+}
+
+.prose pre code .token.regex,
+.prose pre code .token.important,
 .token.regex,
 .token.important {
     color: #c678dd !important;
-    /* Rosa / Púrpura agresivo */
 }
 
 .token.important,

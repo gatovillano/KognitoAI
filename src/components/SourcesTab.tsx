@@ -12,7 +12,8 @@ import {
     Copy,
     Check,
     ArrowUpRight,
-    Github
+    Github,
+    GraduationCap
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card';
@@ -21,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { Source } from '@/components/SourceButton';
+import { Source, isAcademicSource } from '@/components/SourceButton';
 import { InlineMarkdownRenderer } from './InlineMarkdownRenderer';
 import { cn } from '@/lib/utils';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -44,6 +45,9 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
         setTimeout(() => setCopiedId(null), 2000);
     };
 
+    const getEffectiveType = (source: Source): Source['type'] =>
+        isAcademicSource(source) ? 'academic' : source.type;
+
     const getTypeIcon = (type: Source['type']) => {
         switch (type) {
             case 'web': return <Globe className="h-4 w-4" />;
@@ -54,6 +58,7 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
             case 'graph': return <Share2 className="h-4 w-4" />;
             case 'note': return <NotebookText className="h-4 w-4" />;
             case 'github': return <Github className="h-4 w-4" />;
+            case 'academic': return <GraduationCap className="h-4 w-4" />;
             default: return <FileIcon className="h-4 w-4" />;
         }
     };
@@ -70,7 +75,7 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
         const labels: Record<string, string> = {
             web: 'Web', document: 'Documento', memory: 'Memoria',
             code: 'Código', database: 'Base de Datos', graph: 'Grafo',
-            note: 'Nota', github: 'GitHub'
+            note: 'Nota', github: 'GitHub', academic: 'Académica'
         };
         return labels[type] || 'Fuente';
     };
@@ -92,6 +97,8 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
                 return 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-200 dark:border-cyan-800';
             case 'note':
                 return 'bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-200 dark:border-yellow-800';
+            case 'academic':
+                return 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-800';
             default:
                 return 'bg-primary/5 text-primary border-primary/20';
         }
@@ -103,7 +110,7 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
             (source.title?.toLowerCase() ?? '').includes(query) ||
             (source.snippet?.toLowerCase() ?? '').includes(query) ||
             (source.url?.toLowerCase() ?? '').includes(query);
-        const matchesType = selectedTypeFilter === 'all' || source.type === selectedTypeFilter;
+        const matchesType = selectedTypeFilter === 'all' || getEffectiveType(source) === selectedTypeFilter;
         const matchesCitation =
             activeTab === 'all' ||
             (activeTab === 'cited' && source.is_cited) ||
@@ -111,7 +118,7 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
         return matchesSearch && matchesType && matchesCitation;
     });
 
-    const uniqueTypes = ['all', ...Array.from(new Set(sources.map(s => s.type)))];
+    const uniqueTypes = ['all', ...Array.from(new Set(sources.map(s => getEffectiveType(s))))];
   // Para pestañas de citación, siempre incluimos todas las opciones
   const citationTabs = [
     { value: 'all', label: 'Todas' },
@@ -198,9 +205,9 @@ export const SourcesTab: React.FC<SourcesTabProps> = ({ sources, onSourceClick }
                         >
                             <SourceCard
                                 source={source}
-                                typeStyles={getTypeStyles(source.type)}
-                                typeIcon={getTypeIcon(source.type)}
-                                typeLabel={getTypeLabel(source.type)}
+                                typeStyles={getTypeStyles(getEffectiveType(source))}
+                                typeIcon={getTypeIcon(getEffectiveType(source))}
+                                typeLabel={getTypeLabel(getEffectiveType(source))}
                                 onCopy={handleCopyUrl}
                                 copiedId={copiedId}
                                 onClick={onSourceClick}

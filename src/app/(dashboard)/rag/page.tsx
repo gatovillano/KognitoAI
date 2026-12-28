@@ -631,14 +631,6 @@ export default function RagCollectionsPage() {
                 <Github className="mr-1 sm:mr-2 h-3 w-3 sm:h-4 sm:w-4" />
                 <span className="text-xs sm:text-sm">Añadir Repositorio</span>
               </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => handleProcessKnowledgeGraph()}
-                  disabled={isProcessingKnowledgeGraph}
-                  className="cursor-pointer"
-                >
-                  <Network className="mr-1 sm:mr-2 h-3 w-3 sm:h-4 sm:w-4" />
-                  <span className="text-xs sm:text-sm">{isProcessingKnowledgeGraph ? "Procesando Grafos..." : "Crear Grafos de Conocimiento"}</span>
-                </DropdownMenuItem>
 
               <DropdownMenuItem
                 onClick={handleClearKnowledgeGraph}
@@ -667,8 +659,16 @@ export default function RagCollectionsPage() {
 
 
 
-      <Tabs defaultValue="collections" className="w-full">
+      <Tabs defaultValue="results" className="w-full">
         <TabsList className="grid h-auto w-full grid-cols-2 gap-1 bg-muted/50 p-1 rounded-xl mb-8 sm:grid-cols-4">
+          <TabsTrigger
+            value="results"
+            title="Resultados"
+            className="flex min-h-[3.5rem] flex-col items-center justify-center gap-1 py-2.5 text-center sm:flex-row sm:gap-2"
+          >
+            <BarChart3 className="h-4 w-4" />
+            <span className="text-[11px] leading-none sm:text-xs">Resultados</span>
+          </TabsTrigger>
           <TabsTrigger
             value="collections"
             title="Colecciones"
@@ -684,14 +684,6 @@ export default function RagCollectionsPage() {
           >
             <TableIcon className="h-4 w-4" />
             <span className="text-[11px] leading-none sm:text-xs">Tablas</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="results"
-            title="Resultados"
-            className="flex min-h-[3.5rem] flex-col items-center justify-center gap-1 py-2.5 text-center sm:flex-row sm:gap-2"
-          >
-            <BarChart3 className="h-4 w-4" />
-            <span className="text-[11px] leading-none sm:text-xs">Resultados</span>
           </TabsTrigger>
           <TabsTrigger
             value="graph"
@@ -873,7 +865,7 @@ export default function RagCollectionsPage() {
         <ContextualChat
           isOpen={isChatOpen}
           onClose={() => setIsChatOpen(false)}
-          title={selectedCollectionForChat.topic}
+          title={(selectedCollectionForChat as any).display_name || selectedCollectionForChat.topic}
           context={{
             type: 'collection',
             id: selectedCollectionForChat.topic,

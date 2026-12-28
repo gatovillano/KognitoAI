@@ -51,6 +51,7 @@ export interface Insight {
   questions?: (Question | string)[];
   workspace_id?: string | null;
   workspace_name?: string | null;
+  source_table?: string | null;
   workspace_color?: string | null;
 }
 
@@ -79,7 +80,9 @@ export interface KeyTopic {
   cluster_id?: number;
   description?: string;
   topics?: string[];
-  citations?: { document_title: string; quote: string; }[];
+  citations?: { document_title?: string; quote: string; }[];
+  quotes?: { document_title?: string; quote: string; }[];
+  subtopic_quotes?: Record<string, { document_title?: string; quote: string; }[]>;
 }
 
 export interface DashboardInsightsResponse {
@@ -316,6 +319,7 @@ export interface Analysis {
   result_payload?: any;
   workspace_id?: string | null;
   workspace_name?: string | null;
+  source_table?: string | null;
   workspace_color?: string | null;
 }
 

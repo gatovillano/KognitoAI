@@ -253,6 +253,33 @@ function LoadingIndicator({
   );
 }
 
+// Divide texto en fragmentos por oraciones para TTS en streaming.
+// El primer fragmento es corto (arranque rápido); el resto hasta `maxLen`.
+function splitTextForTts(text: string, firstLen = 180, maxLen = 450): string[] {
+  const sentences = (text.replace(/\s+/g, ' ').trim().match(/[^.!?…\n]+[.!?…]*\s*/g) || [text]).map((s) => s.trim()).filter(Boolean);
+  const out: string[] = [];
+  let cur = '';
+  const limit = () => (out.length === 0 ? firstLen : maxLen);
+  const push = () => { if (cur.trim()) out.push(cur.trim()); cur = ''; };
+  for (let sent of sentences) {
+    // Oraciones gigantes: cortar por comas / espacios
+    while (sent.length > maxLen) {
+      let cut = sent.lastIndexOf(', ', maxLen);
+      if (cut < maxLen / 2) cut = sent.lastIndexOf(' ', maxLen);
+      if (cut <= 0) cut = maxLen;
+      push();
+      out.push(sent.slice(0, cut + 1).trim());
+      sent = sent.slice(cut + 1).trim();
+    }
+    if (cur && (cur + ' ' + sent).length > limit()) push();
+    cur = cur ? cur + ' ' + sent : sent;
+    if (cur.length >= limit()) push();
+  }
+  push();
+  return out;
+}
+
+
 export function CommonChat({ threadId, workspaceId, initialMessage, initialRagContext }: CommonChatProps) {
   const { user } = useAuth();
   const { settings } = useUserSettings();
@@ -367,6 +394,8 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null); // Para almacenar el stream del micrófono
   const currentAudioRef = useRef<HTMLAudioElement | null>(null); // Para almacenar la instancia del objeto Audio
+  const ttsSessionRef = useRef(0); // Id de sesión TTS (cancela el streaming por fragmentos)
+  const ttsCancelRef = useRef<(() => void) | null>(null);
   const [playingMessageIndex, setPlayingMessageIndex] = useState<number | null>(null);
   const [isAudioLoading, setIsAudioLoading] = useState(false);
   const [isAudioPaused, setIsAudioPaused] = useState(false);
@@ -949,124 +978,142 @@ export function CommonChat({ threadId, workspaceId, initialMessage, initialRagCo
   }, [threadId]);
 
   const handlePlayAudio = useCallback(async (text: string, index: number) => {
+    // Permitir cancelar/pausar incluso mientras se generan fragmentos siguientes:
+    // solo se bloquea mientras se genera el PRIMER fragmento.
     if (isAudioLoading) return;
 
-    // Si se hace clic en el mismo mensaje que ya está reproduciéndose o pausado
+    // Mismo mensaje: pausar / reanudar
     if (playingMessageIndex === index) {
       if (currentAudioRef.current) {
         if (isAudioPaused) {
-          // Si estaba pausado, reanudar
           currentAudioRef.current.play();
           setIsAudioPaused(false);
-          toast.success('Reanudando audio.');
         } else {
-          // Si estaba reproduciéndose, pausar
           currentAudioRef.current.pause();
           setIsAudioPaused(true);
-          toast.info('Audio pausado.');
         }
       }
-      return; // No hacer nada más, ya se manejó la pausa/reanudación
+      return;
     }
 
-    // Si se hace clic en un mensaje diferente mientras otro está reproduciéndose
+    // Otro mensaje: cancelar la sesión anterior (streaming por fragmentos)
+    const session = ++ttsSessionRef.current;
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
-      currentAudioRef.current.currentTime = 0; // Reiniciar el audio anterior
-      URL.revokeObjectURL(currentAudioRef.current.src); // Liberar el objeto URL del audio anterior
+      currentAudioRef.current.currentTime = 0;
       currentAudioRef.current = null;
     }
+    ttsCancelRef.current?.();
+    ttsCancelRef.current = null;
 
     setPlayingMessageIndex(index);
     setIsAudioLoading(true);
     setIsAudioPaused(false);
-    toast.info('Generando audio...');
+
+    const resetState = () => {
+      if (ttsSessionRef.current !== session) return;
+      setPlayingMessageIndex(null);
+      setIsAudioLoading(false);
+      setIsAudioPaused(false);
+      currentAudioRef.current = null;
+    };
 
     try {
       const cleanText = stripMarkdown(text);
 
-      // Construir payload con configuración TTS del usuario
-      const ttsPayload: any = { text: cleanText };
-
-      // Si el usuario tiene configuración TTS personalizada, usarla
+      // Payload TTS con configuración del usuario
+      const basePayload: any = {};
       if (settings) {
-        if (settings.tts_provider) {
-          ttsPayload.provider = settings.tts_provider;
-        }
-        if (settings.tts_voice) {
-          ttsPayload.voice = settings.tts_voice;
-        }
-        if (settings.tts_speed) {
-          ttsPayload.speed = settings.tts_speed;
-        }
-        if (settings.tts_region) {
-          ttsPayload.region = settings.tts_region;
-        }
-        if (settings.tts_api_base) {
-          ttsPayload.api_base = settings.tts_api_base;
-        }
-        if (settings.tts_model) {
-          ttsPayload.model = settings.tts_model;
-        }
+        if (settings.tts_provider) basePayload.provider = settings.tts_provider;
+        if (settings.tts_voice) basePayload.voice = settings.tts_voice;
+        if (settings.tts_speed) basePayload.speed = settings.tts_speed;
+        if (settings.tts_region) basePayload.region = settings.tts_region;
+        if (settings.tts_api_base) basePayload.api_base = settings.tts_api_base;
+        if (settings.tts_model) basePayload.model = settings.tts_model;
+      }
+      const provider = String(basePayload.provider || '').toLowerCase();
+      const isWavProvider = provider === 'coquitts' || provider === 'coqui' || provider === 'kokoro';
+
+      // Dividir en fragmentos por oraciones: el primero es corto para empezar rápido.
+      const chunks = splitTextForTts(cleanText, 180, 450);
+      if (chunks.length === 0) {
+        resetState();
+        return;
       }
 
-      const response = await apiClient.post('/api/text-to-speech', ttsPayload, {
-        responseType: 'blob', // Importante para recibir el audio como Blob
-      });
-
-      // Determinar el MIME type según la respuesta del servidor (más fiable) o el proveedor.
-      const responseContentType = (response.headers?.['content-type'] as string | undefined)?.split(';')[0]?.trim();
-      const provider = String(ttsPayload.provider || settings?.tts_provider || '').toLowerCase();
-      const isWavProvider = provider === 'coquitts' || provider === 'coqui' || provider === 'kokoro';
-      const mimeType = responseContentType || (isWavProvider ? 'audio/wav' : 'audio/mpeg');
-      const audioBlob = new Blob([response.data], { type: mimeType });
-      const audioUrl = URL.createObjectURL(audioBlob);
-      const audio = new Audio(audioUrl);
-
-      currentAudioRef.current = audio; // Guardar la referencia al objeto Audio
-      // Agregar event listeners para sincronizar el estado de pausa
-      audio.onpause = () => {
-        setIsAudioPaused(true);
+      // Pide el audio de un fragmento y devuelve un object URL
+      const fetchChunk = async (chunk: string): Promise<string> => {
+        const response = await apiClient.post(
+          '/api/text-to-speech',
+          { ...basePayload, text: chunk },
+          { responseType: 'blob' }
+        );
+        const blob = response.data as Blob;
+        if (!blob || !blob.size) throw new Error('El servicio TTS devolvió audio vacío');
+        const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+        const headStr = String.fromCharCode(...head);
+        const headerType = (response.headers?.['content-type'] as string | undefined)?.split(';')[0]?.trim();
+        const sniffed = headStr === 'RIFF' ? 'audio/wav'
+          : (headStr.startsWith('ID3') || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) ? 'audio/mpeg'
+          : headStr === 'OggS' ? 'audio/ogg'
+          : null;
+        const mime = sniffed || headerType || (isWavProvider ? 'audio/wav' : 'audio/mpeg');
+        return URL.createObjectURL(new Blob([blob], { type: mime }));
       };
 
-      audio.onplay = () => {
-        setIsAudioPaused(false);
-      };
-
-      audio.onended = () => {
-        setPlayingMessageIndex(null);
-        setIsAudioLoading(false);
-        setIsAudioPaused(false);
-        if (currentAudioRef.current) {
-          URL.revokeObjectURL(currentAudioRef.current.src); // Liberar el objeto URL
-          currentAudioRef.current = null;
+      // Pipeline: mientras suena el fragmento i, se genera el i+1 (prefetch)
+      let nextUrl: Promise<string> | null = fetchChunk(chunks[0]);
+      for (let i = 0; i < chunks.length; i++) {
+        const urlPromise = nextUrl as Promise<string>;
+        nextUrl = null;
+        let url: string;
+        try {
+          url = await urlPromise;
+        } catch (e) {
+          if (ttsSessionRef.current !== session) return;
+          throw e;
         }
-      };
-
-      audio.onerror = (e) => {
-        console.error('Error al reproducir el audio:', e);
-        toast.error('Error al reproducir el audio.');
-        setPlayingMessageIndex(null);
-        setIsAudioLoading(false);
-        setIsAudioPaused(false);
-        if (currentAudioRef.current) {
-          URL.revokeObjectURL(currentAudioRef.current.src);
-          currentAudioRef.current = null;
+        if (ttsSessionRef.current !== session) {
+          URL.revokeObjectURL(url);
+          return;
         }
-      };
+        if (i + 1 < chunks.length) {
+          nextUrl = fetchChunk(chunks[i + 1]);
+          nextUrl.catch(() => {}); // evitar unhandled rejection; se maneja al esperarlo
+        }
 
-      await audio.play();
-      toast.success('Reproduciendo audio.');
+        const audio = new Audio(url);
+        currentAudioRef.current = audio;
+        audio.onpause = () => {
+          if (!audio.ended && ttsSessionRef.current === session) setIsAudioPaused(true);
+        };
+        audio.onplay = () => {
+          if (ttsSessionRef.current === session) setIsAudioPaused(false);
+        };
 
+        await new Promise<void>((resolve, reject) => {
+          ttsCancelRef.current = resolve;
+          audio.onended = () => resolve();
+          audio.onerror = () => reject(new Error('Error al reproducir el audio'));
+          audio.play().then(() => {
+            if (i === 0 && ttsSessionRef.current === session) setIsAudioLoading(false);
+          }).catch(reject);
+        }).finally(() => {
+          URL.revokeObjectURL(url);
+        });
+
+        if (ttsSessionRef.current !== session) return;
+      }
+      ttsCancelRef.current = null;
+      resetState();
     } catch (error) {
       console.error('Error al obtener el audio TTS:', error);
-      toast.error('Error al generar el audio. Verifica la configuración del servicio TTS y su disponibilidad.');
-      setPlayingMessageIndex(null);
-      setIsAudioLoading(false);
-      setIsAudioPaused(false);
-      if (currentAudioRef.current) {
-        URL.revokeObjectURL(currentAudioRef.current.src);
-        currentAudioRef.current = null;
+      if (ttsSessionRef.current === session) {
+        toast.error('Error al generar el audio. Verifica la configuración del servicio TTS y su disponibilidad.');
+        if (currentAudioRef.current) {
+          currentAudioRef.current.pause();
+        }
+        resetState();
       }
     }
   }, [isAudioLoading, playingMessageIndex, isAudioPaused, settings]);

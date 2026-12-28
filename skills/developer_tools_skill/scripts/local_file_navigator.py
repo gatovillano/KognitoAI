@@ -1,11 +1,12 @@
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
-from typing import Type, Optional
+from typing import Type, Optional, Union
 import os
 import stat
 import json
 from pathlib import Path
 from datetime import datetime
+from core.citation_models import ToolOutputWithSources, create_local_file_source
 
 
 class InputSchema(BaseModel):
@@ -120,7 +121,7 @@ class LocalFileNavigator(BaseTool):
 
     def _run(self, action: str, path: Optional[str] = None, file_name: Optional[str] = None,
              pattern: Optional[str] = None, recursive: bool = False, max_results: int = 50,
-             max_chars: Optional[int] = None, account_id: Optional[str] = None) -> str:
+             max_chars: Optional[int] = None, account_id: Optional[str] = None) -> Union[str, ToolOutputWithSources]:
         try:
             ssh_config = self._get_ssh_config(account_id)
 
@@ -145,7 +146,7 @@ class LocalFileNavigator(BaseTool):
             if action == 'list':
                 return self._ssh_list(sftp, safe_path)
             elif action == 'read':
-                return self._ssh_read(sftp, safe_path, file_name, max_chars)
+                return self._ssh_read(sftp, safe_path, file_name, max_chars, ssh_host=config.get("host"))
             elif action == 'info':
                 return self._ssh_info(sftp, safe_path)
             elif action == 'search':
@@ -182,7 +183,14 @@ class LocalFileNavigator(BaseTool):
         except Exception as e:
             return f"❌ Error listando directorio SSH: {e}"
 
-    def _ssh_read(self, sftp, base_path: str, file_name: Optional[str], max_chars: Optional[int] = None) -> str:
+    def _ssh_read(
+        self,
+        sftp,
+        base_path: str,
+        file_name: Optional[str],
+        max_chars: Optional[int] = None,
+        ssh_host: Optional[str] = None,
+    ) -> Union[str, ToolOutputWithSources]:
         if not file_name:
             return "❌ Debes especificar 'file_name' para 'read'."
         full_path = os.path.join(base_path, file_name)
@@ -203,7 +211,13 @@ class LocalFileNavigator(BaseTool):
                 else:
                     raw_data = f.read()
                     content = raw_data.decode('utf-8', errors='ignore') if isinstance(raw_data, bytes) else raw_data
-            return f"📖 Contenido remoto de: {full_path}\n\n{content}"
+            return self._build_read_output(
+                file_name=os.path.basename(full_path) or file_name,
+                full_path=full_path,
+                content=content,
+                access_mode="ssh",
+                ssh_host=ssh_host,
+            )
         except Exception as e:
             return f"❌ Error leyendo archivo SSH: {e}"
 
@@ -282,7 +296,7 @@ class LocalFileNavigator(BaseTool):
         except PermissionError:
             return f"❌ Permiso denegado para '{path}'"
 
-    def _read_file(self, base_path: Path, file_name: Optional[str], max_chars: Optional[int] = None) -> str:
+    def _read_file(self, base_path: Path, file_name: Optional[str], max_chars: Optional[int] = None) -> Union[str, ToolOutputWithSources]:
         if not file_name:
             return "❌ Debes especificar 'file_name' para 'read'."
         file_path = base_path / file_name
@@ -311,7 +325,13 @@ class LocalFileNavigator(BaseTool):
                         content += "\n... [contenido truncado] ..."
                 else:
                     content = f.read()
-            return f"📖 Contenido de: {file_path.absolute()}\n\n{content}"
+            resolved_path = str(file_path.resolve())
+            return self._build_read_output(
+                file_name=file_path.name,
+                full_path=resolved_path,
+                content=content,
+                access_mode="local",
+            )
         except Exception as e:
             return f"❌ Error leyendo archivo: {e}"
 
@@ -355,6 +375,46 @@ class LocalFileNavigator(BaseTool):
             return f"❌ Error en búsqueda: {e}"
 
     # ─────────────────────── HELPERS ──────────────────────────
+
+    def _build_read_output(
+        self,
+        file_name: str,
+        full_path: str,
+        content: str,
+        access_mode: str = "local",
+        ssh_host: Optional[str] = None,
+    ) -> ToolOutputWithSources:
+        """Envuelve el contenido leído en ToolOutputWithSources para habilitar citación."""
+        snippet = (content or "").strip()[:1500]
+        if not snippet:
+            snippet = f"Archivo {'remoto' if access_mode == 'ssh' else 'local'}: {full_path}"
+        metadata = {
+            "source_origin": "local_file",
+            "file_path": full_path,
+            "file_name": file_name,
+            "access_mode": access_mode,
+        }
+        if ssh_host:
+            metadata["ssh_host"] = ssh_host
+
+        source = create_local_file_source(
+            source_id=1,
+            title=file_name,
+            file_path=full_path,
+            snippet=snippet,
+            metadata=metadata,
+        )
+        mode_label = "Archivo Remoto (SSH)" if access_mode == "ssh" else "Archivo Local"
+        header_icon = "📖 Contenido remoto de:" if access_mode == "ssh" else "📖 Contenido de:"
+        context_for_llm = (
+            f"[Fuente [1] ({mode_label}) - {file_name} — cita esta fuente como [1]]\n\n"
+            f"{header_icon} {full_path}\n\n"
+            f"{content}"
+        )
+        return ToolOutputWithSources(
+            context_for_llm=context_for_llm,
+            sources=[source],
+        )
 
     def _format_size(self, size: int) -> str:
         if size is None:

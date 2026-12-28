@@ -913,6 +913,7 @@ class AntigravityClient:
 
         if stream:
             def generator():
+                stream_tool_call_index = 0
                 for line in resp.iter_lines():
                     if line:
                         decoded = line.decode('utf-8')
@@ -946,7 +947,7 @@ class AntigravityClient:
                                         # Extract thought_signature from the part (required for tool round-trips)
                                         thought_sig = part.get("thoughtSignature")
                                         tc_ns = SimpleNamespace(
-                                            index=len(tool_calls),
+                                            index=stream_tool_call_index,
                                             id=fc.get("id") or f"call_{uuid.uuid4().hex[:8]}",
                                             type="function",
                                             function=SimpleNamespace(
@@ -954,6 +955,7 @@ class AntigravityClient:
                                                 arguments=json.dumps(fc.get("args") or {})
                                             )
                                         )
+                                        stream_tool_call_index += 1
                                         if thought_sig:
                                             tc_ns.thought_signature = thought_sig
                                         tool_calls.append(tc_ns)

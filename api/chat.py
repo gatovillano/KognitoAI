@@ -37,7 +37,10 @@ from utils.audio_transcriber import (
     AudioTranscriptionError,
     InvalidAudioFileError,
 )
-from utils.postgres_chat_history import get_postgres_history_connection_url
+from utils.postgres_chat_history import (
+    close_postgres_chat_message_history,
+    get_postgres_history_connection_url,
+)
 from core.tts_manager import (
     generate_speech_streaming,
     get_tts_client,
@@ -1095,6 +1098,123 @@ async def generate_thread_title(
 
 
 @router.post(
+    "/threads/{thread_id}/summarize",
+    summary="Resumir una conversación y guardarla como memoria para el grafo",
+)
+async def summarize_thread_endpoint(
+    thread_id: str,
+    current_account_id: str = Depends(get_current_account_id),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Genera un resumen estructurado con LLM de la conversación indicada y lo guarda
+    como `chat_summary` en memoria vectorial (pendiente de procesar al grafo).
+    """
+    try:
+        thread = await db.scalar(
+            select(ChatThread).where(
+                ChatThread.id == uuid.UUID(thread_id),
+                ChatThread.account_id == uuid.UUID(current_account_id),
+            )
+        )
+        if not thread:
+            raise HTTPException(status_code=404, detail="Hilo de chat no encontrado.")
+
+        from core.llm_manager import get_fast_llm, get_llm_for_user
+        from core.memory_manager import add_memory_to_vector_db
+
+        db_sync_url = get_postgres_history_connection_url(settings.database_url)
+        history = PostgresChatMessageHistory(
+            session_id=thread_id,
+            connection_string=db_sync_url,
+            table_name="langchain_chat_history",
+        )
+        try:
+            messages = history.messages or []
+        finally:
+            close_postgres_chat_message_history(history, logger)
+        if not messages:
+            raise HTTPException(status_code=400, detail="La conversación no tiene mensajes para resumir.")
+
+        lines: List[str] = []
+        for msg in messages[-60:]:
+            role = getattr(msg, "type", "message")
+            speaker = "Usuario" if role in ("human", "user") else "Asistente"
+            content = getattr(msg, "content", "")
+            if isinstance(content, list):
+                content = " ".join(
+                    str(part.get("text") or "") for part in content if isinstance(part, dict)
+                )
+            text_clean = " ".join(str(content or "").split()).strip()
+            if text_clean:
+                lines.append(f"{speaker}: {text_clean[:600]}")
+
+        if not lines:
+            raise HTTPException(status_code=400, detail="No se encontró texto útil para resumir.")
+
+        transcript = "\n".join(lines)[:12000]
+        thread_title = (thread.title or "Conversación").strip()
+
+        llm = None
+        try:
+            llm = get_fast_llm()
+        except Exception:
+            pass
+        if llm is None:
+            llm = await get_llm_for_user(current_account_id)
+        if llm is None:
+            raise HTTPException(status_code=503, detail="No hay modelo LLM disponible para resumir.")
+
+        prompt = f"""Resume la siguiente conversación de forma clara, densa y estructurada para integrarla en un grafo de conocimiento.
+
+Título de la conversación: {thread_title}
+
+Incluye explícitamente:
+- Tema principal y contexto.
+- Entidades clave mencionadas (personas, proyectos, herramientas, tecnologías, organizaciones).
+- Decisiones tomadas, preferencias, metas o acuerdos concretos.
+- Conclusiones o próximos pasos relevantes.
+
+Reglas:
+- Sé fiel al texto; no inventes información.
+- Máximo 250 palabras, en español, texto plano bien redactado (sin bloques de código).
+
+Conversación:
+{transcript}
+"""
+        response = await llm.ainvoke(prompt)
+        summary_text = str(getattr(response, "content", response) or "").strip()
+        if not summary_text:
+            raise HTTPException(status_code=500, detail="El modelo devolvió un resumen vacío.")
+
+        ws_id = str(thread.workspace_id) if getattr(thread, "workspace_id", None) else None
+        rendered = f"[Resumen de conversación: {thread_title}]\n{summary_text}"
+        await add_memory_to_vector_db(
+            account_id=str(current_account_id),
+            content=rendered,
+            type="chat_summary",
+            workspace_id=ws_id,
+            topic=thread_title[:80] or "Conversación",
+            category="context",
+            thread_id=thread_id,
+        )
+
+        return {
+            "success": True,
+            "thread_id": thread_id,
+            "title": thread_title,
+            "summary": summary_text,
+        }
+    except HTTPException:
+        raise
+    except ValueError:
+        raise HTTPException(status_code=400, detail="El thread_id proporcionado no es un UUID válido.")
+    except Exception as e:
+        logger.error(f"Error al resumir la conversación {thread_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
     "/threads/generate-all-titles",
     summary="Generar títulos para todos los hilos de chat",
 )
@@ -1219,13 +1339,21 @@ async def text_to_speech(
         if not effective_model:
             effective_model = account.tts_model
         effective_api_base = account.tts_api_base
-        logger.info(
-            f"🎤 [TTS Trace] Config: voice={effective_voice}, model={effective_model}, base={effective_api_base}"
-        )
     else:
         # Fallback total si no hay cuenta ni datos en request
         effective_provider = effective_provider or "google"
         effective_speed = effective_speed if effective_speed is not None else 1.0
+
+    # Kokoro/Coqui cargan su propio modelo en el servicio; el campo `model` de
+    # TTS pertenece a otros proveedores (p. ej. ElevenLabs). Ignorarlo evita
+    # arrastrar un modelo incompatible (eleven_multilingual_v2, etc.) al usar
+    # Kokoro y que termine contaminando logs/caché.
+    if effective_provider and effective_provider.lower() in ["kokoro", "coquitts", "coqui"]:
+        effective_model = None
+
+    logger.info(
+        f"🎤 [TTS Trace] Config: provider={effective_provider}, voice={effective_voice}, model={effective_model}, base={effective_api_base}"
+    )
 
     # Asegurarnos de que tenemos una voz por defecto si sigue siendo None.
     # Solo para Google/Azure: el resto de proveedores (p. ej. ElevenLabs, con
@@ -1285,14 +1413,71 @@ async def text_to_speech(
                 logger.error(
                     f"DEBUG TTS: provider={effective_provider}, model_val={effective_model}"
                 )
-            raise HTTPException(
-                status_code=500, detail=f"Error al generar audio: {str(e)}"
-            )
+            # La respuesta HTTP ya se envió (las cabeceras del stream salieron
+            # al primer chunk o al iniciar). Lanzar HTTPException aquí provoca
+            # "Caught handled exception, but response already started" en
+            # Starlette. Se corta el stream y el error queda en el log; los
+            # fallos de configuración se detectan antes (ver warm-up abajo).
+            return
 
     # Determinar el tipo de medio según el proveedor
     media_type = "audio/mpeg"
     if effective_provider.lower() in ["coquitts", "coqui", "kokoro"]:
         media_type = "audio/wav"
+
+    # Resolver el cliente antes de abrir el stream: así los errores de
+    # configuración (proveedor no soportado, API key ausente) se devuelven como
+    # una respuesta HTTP limpia en lugar de romper una respuesta ya iniciada.
+    try:
+        await get_tts_client(
+            provider=effective_provider,
+            region=effective_region,
+            account_id=uuid.UUID(current_account_id),
+            api_base=effective_api_base,
+            model=effective_model,
+        )
+    except ValueError as e:
+        logger.error(
+            f"❌ Configuración de TTS inválida para {effective_provider}: {e}"
+        )
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(
+            f"❌ Error inicializando el cliente TTS {effective_provider}: {e}"
+        )
+        raise HTTPException(
+            status_code=500, detail=f"Error al generar audio: {str(e)}"
+        )
+
+    # Kokoro/Coqui devuelven un solo bloque; el servicio :8011 puede responder MP3
+    # (voces Edge como es-MX-DaliaNeural) o WAV (voces Kokoro). Detectar el formato
+    # real por magic bytes para no etiquetar MP3 como WAV (el navegador lo rechaza).
+    if effective_provider.lower() in ["kokoro", "coquitts", "coqui"]:
+        stream = generate_audio_stream()
+        first_chunk = b""
+        async for chunk in stream:
+            first_chunk = chunk
+            break
+        if not first_chunk:
+            raise HTTPException(
+                status_code=502,
+                detail=f"El servicio TTS ({effective_provider}) no devolvió audio.",
+            )
+        if first_chunk[:4] == b"RIFF":
+            media_type = "audio/wav"
+        elif first_chunk[:3] == b"ID3" or (
+            len(first_chunk) > 1 and first_chunk[0] == 0xFF and (first_chunk[1] & 0xE0) == 0xE0
+        ):
+            media_type = "audio/mpeg"
+        elif first_chunk[:4] == b"OggS":
+            media_type = "audio/ogg"
+
+        async def _prefixed():
+            yield first_chunk
+            async for chunk in stream:
+                yield chunk
+
+        return StreamingResponse(_prefixed(), media_type=media_type)
 
     return StreamingResponse(generate_audio_stream(), media_type=media_type)
 
@@ -1309,7 +1494,7 @@ async def get_tts_cache_stats(
     Endpoint para obtener estadísticas del caché de audios TTS para un proveedor específico.
     """
     try:
-        client = get_tts_client(provider=provider)
+        client = await get_tts_client(provider=provider)
         stats = client.get_cache_stats()
 
         if stats:
@@ -1341,7 +1526,7 @@ async def clear_tts_cache(
     Endpoint para limpiar las entradas expiradas del caché de TTS para un proveedor específico.
     """
     try:
-        client = get_tts_client(provider=provider)
+        client = await get_tts_client(provider=provider)
         client.clear_cache()
 
         return {
@@ -2142,6 +2327,26 @@ async def create_and_run_agent_streaming(
         )
 
         # --- Preparación Inicial ---
+        # Si no vino motor explícito (ej. desde Telegram), usar la preferencia guardada del usuario
+        if not engine:
+            try:
+                async with SessionLocal() as db_pref:
+                    account_pref = await db_pref.scalar(
+                        select(Account).where(Account.id == uuid.UUID(account_id))
+                    )
+                    if account_pref and account_pref.agent_engine:
+                        engine = account_pref.agent_engine
+                        if not engine_model and account_pref.agent_engine_model:
+                            engine_model = account_pref.agent_engine_model
+                        logger.info(
+                            f"⚙️ Usando motor de agente guardado para {account_id}: "
+                            f"engine={engine}, model={engine_model}"
+                        )
+            except Exception as pref_err:
+                logger.warning(
+                    f"⚠️ No se pudo leer preferencia de motor de agente para {account_id}: {pref_err}"
+                )
+
         # Seleccionar motor de agente (native | antigravity | opencode)
         agent_app = get_agent_runner(engine=engine, model=engine_model)
         db_sync_url = get_postgres_history_connection_url(settings.database_url)
@@ -2532,6 +2737,14 @@ async def create_and_run_agent_streaming(
         if final_sources:
             additional_kwargs["sources"] = final_sources
 
+        final_referenced_sources = (
+            final_ai_message.additional_kwargs.get("referenced_sources")
+            or final_node_output.get("referenced_sources")
+            or []
+        )
+        if final_referenced_sources:
+            additional_kwargs["referenced_sources"] = final_referenced_sources
+
         # Sanitizar el contenido del mensaje antes de guardarlo
         sanitized_additional_kwargs = sanitize_json_content(additional_kwargs)
         sanitized_ai_message = AIMessage(
@@ -2636,6 +2849,7 @@ async def create_and_run_agent_streaming(
                 "text": full_response_text,
                 "reasoning": final_reasoning,
                 "sources": final_sources,
+                "referenced_sources": final_referenced_sources,
                 "model_name": final_model_name,
             },
             connection_type=conn_type,

@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Globe } from 'lucide-react';
-import { Source, SourceButton } from '@/components/SourceButton';
+import { ChevronDown, ChevronRight, FileText, Globe, GraduationCap } from 'lucide-react';
+import { Source, SourceButton, isAcademicSource } from '@/components/SourceButton';
 import {
   collectSourcesFromMessage,
   getSourceIdentityKey,
@@ -53,10 +53,12 @@ export const KogniBoardCitedContent: React.FC<KogniBoardCitedContentProps> = ({
       ? citationSources
       : additionalSources;
 
-  const searchSources = displaySources.filter(
+  const academicSources = displaySources.filter((s) => isAcademicSource(s));
+  const remainingSources = displaySources.filter((s) => !isAcademicSource(s));
+  const searchSources = remainingSources.filter(
     (s) => (s.type === 'web' || s.type === 'github') && s.url?.startsWith('http')
   );
-  const localSources = displaySources.filter(
+  const localSources = remainingSources.filter(
     (s) => !((s.type === 'web' || s.type === 'github') && s.url?.startsWith('http'))
   );
 
@@ -74,6 +76,9 @@ export const KogniBoardCitedContent: React.FC<KogniBoardCitedContentProps> = ({
             onClick={() => setExpanded((prev) => !prev)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border border-border/50 bg-muted/30 hover:bg-muted/60 text-muted-foreground hover:text-foreground transition-colors"
           >
+            {academicSources.length > 0 && (
+              <GraduationCap className="h-3 w-3 text-rose-500" />
+            )}
             {localSources.length > 0 && (
               <FileText className="h-3 w-3 text-sky-500" />
             )}

@@ -34,34 +34,46 @@ export function QuestionSlider({
   onDevelopClick,
   hideDevelopButtons
 }: QuestionSliderProps) {
+  const safeQuestions = (questions || []).filter((q) => q !== null && q !== undefined);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
 
+  // Mantener currentIndex dentro de rango si cambia el arreglo de preguntas
+  useEffect(() => {
+    if (safeQuestions.length === 0) {
+      setCurrentIndex(0);
+    } else if (currentIndex >= safeQuestions.length) {
+      setCurrentIndex(0);
+    }
+  }, [safeQuestions.length, currentIndex]);
+
   // Auto-slide functionality
   useEffect(() => {
-    if (!autoSlide || questions.length <= 1 || isHovered) return;
+    if (!autoSlide || safeQuestions.length <= 1 || isHovered) return;
 
     const interval = setInterval(() => {
-      setCurrentIndex((prev) => (prev + 1) % questions.length);
+      setCurrentIndex((prev) => (prev + 1) % safeQuestions.length);
     }, slideInterval);
 
     return () => clearInterval(interval);
-  }, [autoSlide, questions.length, slideInterval, isHovered]);
+  }, [autoSlide, safeQuestions.length, slideInterval, isHovered]);
 
   const nextSlide = () => {
-    setCurrentIndex((prev) => (prev + 1) % questions.length);
+    if (safeQuestions.length === 0) return;
+    setCurrentIndex((prev) => (prev + 1) % safeQuestions.length);
   };
 
   const prevSlide = () => {
-    setCurrentIndex((prev) => (prev - 1 + questions.length) % questions.length);
+    if (safeQuestions.length === 0) return;
+    setCurrentIndex((prev) => (prev - 1 + safeQuestions.length) % safeQuestions.length);
   };
 
   const goToSlide = (index: number) => {
     setCurrentIndex(index);
   };
 
-  if (questions.length === 0) {
+  if (safeQuestions.length === 0) {
     return (
       <Card className="modern-card h-full relative overflow-hidden group hover-lift transition-all duration-300">
         <CardHeader>
@@ -78,6 +90,9 @@ export function QuestionSlider({
       </Card>
     );
   }
+
+  const safeIndex = currentIndex < safeQuestions.length ? currentIndex : 0;
+  const currentQuestion = safeQuestions[safeIndex];
 
   return (
     <>
@@ -113,9 +128,9 @@ export function QuestionSlider({
             >
               <div>
                 <p className="text-sm text-muted-foreground leading-relaxed">
-                  {typeof questions[currentIndex] === 'string'
-                    ? questions[currentIndex]
-                    : (questions[currentIndex] as any).gap_title || (questions[currentIndex] as any).gap || (questions[currentIndex] as any).question || JSON.stringify(questions[currentIndex])
+                  {typeof currentQuestion === 'string'
+                    ? currentQuestion
+                    : (currentQuestion as any)?.gap_title || (currentQuestion as any)?.gap || (currentQuestion as any)?.question || (currentQuestion ? JSON.stringify(currentQuestion) : '')
                   }
                 </p>
               </div>
@@ -124,7 +139,7 @@ export function QuestionSlider({
         </div>
 
         {/* Navigation Controls */}
-        {questions.length > 1 && (
+        {safeQuestions.length > 1 && (
           <>
             {/* Navigation Buttons */}
             <div className="absolute top-4 right-4 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
@@ -154,7 +169,7 @@ export function QuestionSlider({
 
             {/* Dots Indicator */}
             <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 flex gap-2">
-              {questions.map((_, index) => (
+              {safeQuestions.map((_, index) => (
                 <button
                   key={index}
                   onClick={(e) => {
@@ -162,7 +177,7 @@ export function QuestionSlider({
                     goToSlide(index);
                   }}
                   className={`w-2 h-2 rounded-full transition-all duration-200 ${
-                    index === currentIndex
+                    index === safeIndex
                       ? 'bg-primary scale-125'
                       : 'bg-muted-foreground/30 hover:bg-muted-foreground/50'
                   }`}
@@ -182,7 +197,7 @@ export function QuestionSlider({
                     ease: "linear",
                     repeat: Infinity 
                   }}
-                  key={currentIndex}
+                  key={safeIndex}
                 />
               </div>
             )}
@@ -190,9 +205,9 @@ export function QuestionSlider({
         )}
 
         {/* Question Counter */}
-        {showCounter && questions.length > 1 && (
+        {showCounter && safeQuestions.length > 1 && (
           <div className="absolute top-4 left-4 text-xs text-muted-foreground bg-muted/20 px-2 py-1 rounded-full">
-            {currentIndex + 1} de {questions.length}
+            {safeIndex + 1} de {safeQuestions.length}
           </div>
         )}
       </CardContent>
@@ -201,7 +216,7 @@ export function QuestionSlider({
     <QuestionSliderDialog
       isOpen={isDialogOpen}
       onOpenChange={setIsDialogOpen}
-      questions={questions}
+      questions={safeQuestions}
       title={title}
       onDevelopClick={onDevelopClick}
       hideDevelopButtons={hideDevelopButtons}

@@ -143,6 +143,9 @@ export default function DocumentsPage() {
   
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchDocs, setSearchDocs] = useState<OnlyOfficeDoc[]>([]);
+  const [searchFolders, setSearchFolders] = useState<OnlyOfficeFolder[]>([]);
+  const isSearchActive = searchQuery.trim().length > 0;
   const [editingDoc, setEditingDoc] = useState<OnlyOfficeDoc | null>(null);
   const [previewDoc, setPreviewDoc] = useState<OnlyOfficeDoc | null>(null);
   const [isOpeningEditor, setIsOpeningEditor] = useState(false);
@@ -268,15 +271,24 @@ export default function DocumentsPage() {
   const fetchFolders = useCallback(async () => {
     try {
       const params: any = {};
-      params.parent_id = currentFolderId || "null";
-      if (currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      if (isSearchActive) {
+        // Búsqueda recursiva: sin parent_id se obtienen todas las carpetas
+        if (currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      } else {
+        params.parent_id = currentFolderId || "null";
+        if (currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      }
       
       const response = await apiClient.get('/api/onlyoffice/folders', { params });
-      setFolders(response.data);
+      if (isSearchActive) {
+        setSearchFolders(response.data);
+      } else {
+        setFolders(response.data);
+      }
     } catch (error) {
       console.error('Error fetching folders:', error);
     }
-  }, [currentFolderId, currentWorkspaceId]);
+  }, [currentFolderId, currentWorkspaceId, isSearchActive]);
 
   // Memoizado: su identidad cambia en cada render y arrastra a initEditor/openEditor/
   // handleOpenItem, lo que dispara el efecto de apertura por URL en cada render.
@@ -293,18 +305,27 @@ export default function DocumentsPage() {
     setIsLoading(true);
     try {
       const params: any = {};
-      params.folder_id = currentFolderId || "null";
-      if (currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      if (isSearchActive) {
+        // Búsqueda recursiva: sin folder_id se obtienen todos los documentos
+        if (currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      } else {
+        params.folder_id = currentFolderId || "null";
+        if (currentWorkspaceId) params.workspace_id = currentWorkspaceId;
+      }
       
       const response = await apiClient.get('/api/onlyoffice/list', { params });
-      setDocuments(response.data);
+      if (isSearchActive) {
+        setSearchDocs(response.data);
+      } else {
+        setDocuments(response.data);
+      }
     } catch (error) {
       console.error('Error fetching documents:', error);
       toast.error('Error al cargar la lista de documentos');
     } finally {
       setIsLoading(false);
     }
-  }, [currentFolderId, currentWorkspaceId]);
+  }, [currentFolderId, currentWorkspaceId, isSearchActive]);
 
   useEffect(() => {
     if (hasMounted) {
@@ -319,7 +340,7 @@ export default function DocumentsPage() {
       fetchFolders();
       fetchDocuments();
     }
-  }, [currentFolderId, currentWorkspaceId, hasMounted, fetchFolders, fetchDocuments]);
+  }, [currentFolderId, currentWorkspaceId, isSearchActive, hasMounted, fetchFolders, fetchDocuments]);
 
   const handleSelection = (id: string, type: 'doc' | 'folder', e?: React.MouseEvent | React.ChangeEvent) => {
     if (e && 'stopPropagation' in e) e.stopPropagation();
@@ -1226,8 +1247,25 @@ export default function DocumentsPage() {
 
   const navigateToFolder = (folder: OnlyOfficeFolder | null) => {
     if (folder) {
+      if (isSearchActive) {
+        // Al abrir una carpeta encontrada en la búsqueda, reconstruir su ruta completa
+        const pool = searchFolders;
+        const path: OnlyOfficeFolder[] = [folder];
+        const seen = new Set<string>([folder.id]);
+        let parentId = folder.parent_id;
+        while (parentId && !seen.has(parentId)) {
+          const parent = pool.find(f => f.id === parentId);
+          if (!parent) break;
+          seen.add(parent.id);
+          path.unshift(parent);
+          parentId = parent.parent_id;
+        }
+        setFolderPath(path);
+        setSearchQuery('');
+      } else {
+        setFolderPath(prev => [...prev, folder]);
+      }
       setCurrentFolderId(folder.id);
-      setFolderPath(prev => [...prev, folder]);
     } else {
       setCurrentFolderId(null);
       setFolderPath([]);
@@ -1243,7 +1281,24 @@ export default function DocumentsPage() {
     }
   };
 
-  const filteredDocs = documents.filter(doc => 
+  const getFolderPathLabel = (folderId: string | null | undefined, pool: OnlyOfficeFolder[]): string => {
+    if (!folderId) return '';
+    const names: string[] = [];
+    const seen = new Set<string>();
+    let current = pool.find(f => f.id === folderId);
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      names.unshift(current.name);
+      current = current.parent_id ? pool.find(f => f.id === current!.parent_id) : undefined;
+    }
+    return names.join(' / ');
+  };
+
+  const docsSource = isSearchActive ? searchDocs : documents;
+  const foldersSource = isSearchActive ? searchFolders : folders;
+  const pathPool = isSearchActive ? searchFolders : folders;
+
+  const filteredDocs = docsSource.filter(doc => 
     doc.filename.toLowerCase().includes(searchQuery.toLowerCase())
   ).sort((a, b) => {
     if (sortBy === 'name') {
@@ -1253,7 +1308,7 @@ export default function DocumentsPage() {
     }
   });
   
-  const filteredFolders = folders.filter(f => 
+  const filteredFolders = foldersSource.filter(f => 
     f.name.toLowerCase().includes(searchQuery.toLowerCase())
   ).sort((a, b) => {
     if (sortBy === 'name') {
@@ -1888,6 +1943,11 @@ export default function DocumentsPage() {
                               {folder.name}
                             </h3>
                           </div>
+                          {isSearchActive && folder.parent_id && getFolderPathLabel(folder.parent_id, searchFolders) && (
+                            <p className="text-[10px] text-muted-foreground truncate mb-1" title={getFolderPathLabel(folder.parent_id, searchFolders)}>
+                              {getFolderPathLabel(folder.parent_id, searchFolders)}
+                            </p>
+                          )}
                           
                           <div className="flex items-center justify-between mt-1">
                             <span className={`text-[11px] flex items-center gap-1 ${isDeepResearchFolder ? 'text-purple-600 font-medium' : 'text-muted-foreground'}`}>
@@ -2128,6 +2188,12 @@ export default function DocumentsPage() {
                               {doc.filename}
                             </h3>
                           </div>
+                          {isSearchActive && (
+                            <p className="text-[10px] text-muted-foreground truncate mb-1 flex items-center gap-1" title={getFolderPathLabel(doc.folder_id, pathPool) || 'Inicio'}>
+                              <Folder className="h-2.5 w-2.5 shrink-0" />
+                              {getFolderPathLabel(doc.folder_id, pathPool) || 'Inicio'}
+                            </p>
+                          )}
                           
                           <div className="flex items-center justify-between mt-1">
                             <span className="text-[11px] text-muted-foreground flex items-center gap-1">
@@ -2220,6 +2286,11 @@ export default function DocumentsPage() {
                       <Folder className={`h-5 w-5 fill-current ${isDeepResearchFolder ? 'fill-purple-200 text-purple-600' : ''}`} />
                     </div>
                     <span className={`font-bold truncate ${isDeepResearchFolder ? 'text-purple-950 dark:text-purple-300' : ''}`} title={folder.name}>{folder.name}</span>
+                    {isSearchActive && folder.parent_id && getFolderPathLabel(folder.parent_id, searchFolders) && (
+                      <span className="text-xs text-muted-foreground truncate" title={getFolderPathLabel(folder.parent_id, searchFolders)}>
+                        en {getFolderPathLabel(folder.parent_id, searchFolders)}
+                      </span>
+                    )}
                     {isDeepResearchFolder && (
                       <Badge variant="secondary" className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] font-semibold py-0 px-2 rounded-full shrink-0">
                         Deep Research
@@ -2350,6 +2421,11 @@ export default function DocumentsPage() {
                       {React.createElement(getFileIcon(doc.extension), { className: "h-5 w-5" })}
                     </div>
                     <span className="font-bold truncate group-hover:text-primary transition-colors" title={doc.filename}>{doc.filename}</span>
+                    {isSearchActive && (
+                      <span className="text-xs text-muted-foreground truncate shrink-0 max-w-[180px]" title={getFolderPathLabel(doc.folder_id, pathPool) || 'Inicio'}>
+                        en {getFolderPathLabel(doc.folder_id, pathPool) || 'Inicio'}
+                      </span>
+                    )}
                   </div>
                   <div className="col-span-3 hidden md:flex items-center">
                     {doc.workspace_name && (

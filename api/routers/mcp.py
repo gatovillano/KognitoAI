@@ -248,6 +248,12 @@ async def update_mcp_server(
     
     # Si estaba conectado, desconectar para forzar reconexión con nuevos parámetros
     await mcp_manager.disconnect_server(str(server_id))
+    if server.transport_type == "stdio" and _stdio_server_blocked():
+        try:
+            from core.mcp_bridge import bridge_close
+            await bridge_close(server)
+        except Exception:
+            pass
     
     return server
 

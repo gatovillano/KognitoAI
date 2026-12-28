@@ -42,7 +42,7 @@ services:
       dockerfile: Dockerfile.frontend
       args:
         NEXT_PUBLIC_API_URL: ${BETA_NEXT_PUBLIC_API_URL:?BETA_NEXT_PUBLIC_API_URL requerida (no usar NEXT_PUBLIC_API_URL del shell local)}
-        NEXT_PUBLIC_MVP_HIDDEN_MODULES: ${BETA_NEXT_PUBLIC_MVP_HIDDEN_MODULES:-forms,galleries}
+        NEXT_PUBLIC_MVP_HIDDEN_MODULES: "forms,galleries"
         NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${NEXT_PUBLIC_TELEGRAM_BOT_USERNAME:-KognitoAIBot}
     container_name: kognito_beta_frontend
     restart: unless-stopped
@@ -90,11 +90,11 @@ services:
       NEO4J_PASSWORD: ${BETA_NEO4J_PASSWORD:?BETA_NEO4J_PASSWORD requerida}
       REDIS_URL: redis://beta_redis:6379/0
       ALLOW_OPEN_REGISTRATION: "false"
-      ALLOW_RUNTIME_EXTENSION_INSTALL: ${ALLOW_RUNTIME_EXTENSION_INSTALL:-false}
+      ALLOW_RUNTIME_EXTENSION_INSTALL: "false"
       BETA_AUTO_PROVISION_API_KEY: ${BETA_AUTO_PROVISION_API_KEY:-false}
       ALLOW_USER_STDIO_MCP: "false"
       EXTENSIONS_ALLOWLIST: ""
-      MVP_DISABLED_MODULES: ${MVP_DISABLED_MODULES:-forms,galleries,extensions_runtime}
+      MVP_DISABLED_MODULES: "forms,galleries,extensions_runtime"
       ONLYOFFICE_EDITOR_ENABLED: "false"
       SEARXNG_URL: ${SEARXNG_URL:-http://kognito_searxng:8080}
       TELEGRAM_BOT_URL: http://telegram_gateway:9091
@@ -213,6 +213,9 @@ services:
       NEO4J_server_bolt_listen__address: "0.0.0.0:7687"
       NEO4J_server_http_listen__address: "0.0.0.0:7474"
       NEO4J_server_config_strict__validation_enabled: "false"
+      NEO4J_dbms_metrics_enabled: "true"
+      NEO4J_dbms_metrics_http_enabled: "true"
+      NEO4J_dbms_metrics_http_port: "2004"
     healthcheck:
       test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1' || exit 1"]
       interval: 30s

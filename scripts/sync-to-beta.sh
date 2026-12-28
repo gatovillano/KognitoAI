@@ -32,18 +32,46 @@ EXCLUDES=(
   --exclude='Install.exe' --exclude='*.bak' --exclude='*.bak-*' --exclude='.cache/' --exclude='thumbnails/' --exclude='scratch/' --exclude='BETA_SNAPSHOT_INFO.txt'
 )
 echo "SRC=$SRC"; echo "DST=$DST"; echo "MODE=$MODE COMMITTED=$COMMITTED BUILD=$BUILD"
+DIFF_FILE="$(mktemp /tmp/sync-to-beta.diff.XXXXXX)"; STAGE=""
+trap 'rm -f "$DIFF_FILE" "$DIFF_FILE.items" "$DIFF_FILE.list"; [ -n "$STAGE" ] && rm -rf "$STAGE" "$STAGE.list"' EXIT
+# gen_diff ROOT LISTFILE: diff unificado (DST -> ROOT) de los paths relativos listados
+gen_diff() {
+  local root="$1" list="$2" f
+  : > "$DIFF_FILE"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -d "$root/$f" ] && continue
+    case "$f" in *.tsbuildinfo) continue;; esac
+    diff -uN --label "beta/$f" --label "src/$f" "$DST/$f" "$root/$f" 2>/dev/null | cut -c1-300 >> "$DIFF_FILE" || true
+  done < "$list"
+}
+# show_diff: imprime el diff (truncado a DIFF_MAX_LINES, default 500); el diff completo va a BETA_SNAPSHOT_INFO.txt al aplicar
+show_diff() {
+  local n max="${DIFF_MAX_LINES:-500}"; n=$(wc -l < "$DIFF_FILE"); echo "=== DIFF de cambios ($n lineas) ==="
+  head -n "$max" "$DIFF_FILE"
+  if [ "$n" -gt "$max" ]; then echo "... diff truncado (DIFF_MAX_LINES=$max)"; fi
+  return 0
+}
 if [ "$COMMITTED" = "1" ]; then
   echo "Modo committed: git archive HEAD -> $DST (luego se restaura .env.beta-local si existia)"
   [ -f "$DST/.env.beta-local" ] && cp -p "$DST/.env.beta-local" /tmp/.env.beta-local.keep && chmod 600 /tmp/.env.beta-local.keep || true
-  if [ "$MODE" = "dry-run" ]; then echo "[dry-run] git -C $SRC archive HEAD | tar -tvf - | head"; git -C "$SRC" archive HEAD | tar -tvf - | head -n 50; echo "[dry-run] no se escribio nada"; exit 0; fi
+  STAGE="$(mktemp -d)"; git -C "$SRC" archive HEAD | tar -x -C "$STAGE"
+  (cd "$STAGE" && find . -type f -printf '%P\n') > "$STAGE.list"
+  gen_diff "$STAGE" "$STAGE.list"
+  if [ "$MODE" = "dry-run" ]; then echo "[dry-run] git archive HEAD (primeros 50):"; git -C "$SRC" archive HEAD | tar -tvf - | head -n 50; show_diff; echo "[dry-run] no se escribio nada"; exit 0; fi
+  show_diff
   git -C "$SRC" archive HEAD | tar -x -C "$DST"
   [ -f /tmp/.env.beta-local.keep ] && cp -p /tmp/.env.beta-local.keep "$DST/.env.beta-local" && chmod 600 "$DST/.env.beta-local" && rm -f /tmp/.env.beta-local.keep
 else
   echo "Modo worktree: rsync SRC/ -> DST/ (con --delete, sin --delete-excluded: .env.beta-local queda protegido)"
-  if [ "$MODE" = "dry-run" ]; then rsync -a --dry-run --itemize-changes --delete "${EXCLUDES[@]}" "$SRC"/ "$DST"/ | head -n 200; echo "[dry-run] no se escribio nada. Para aplicar: scripts/sync-to-beta.sh --apply"; exit 0; fi
+  rsync -a --dry-run --itemize-changes --delete "${EXCLUDES[@]}" "$SRC"/ "$DST"/ > "$DIFF_FILE.items"
+  sed -En 's/^[<>c]f[^ ]* //p; s/^\*deleting +//p' "$DIFF_FILE.items" > "$DIFF_FILE.list"
+  gen_diff "$SRC" "$DIFF_FILE.list"
+  if [ "$MODE" = "dry-run" ]; then head -n 200 "$DIFF_FILE.items"; show_diff; echo "[dry-run] no se escribio nada. Para aplicar: scripts/sync-to-beta.sh --apply"; exit 0; fi
+  show_diff
   rsync -a --delete "${EXCLUDES[@]}" "$SRC"/ "$DST"/
 fi
-{ echo "--- sync $(date -Is) mode=$MODE committed=$COMMITTED ---"; echo "SRC=$SRC DST=$DST"; git -C "$SRC" rev-parse HEAD 2>/dev/null || true; git -C "$SRC" status --short 2>/dev/null || true; } >> "$DST/BETA_SNAPSHOT_INFO.txt"
+{ echo "--- sync $(date -Is) mode=$MODE committed=$COMMITTED ---"; echo "SRC=$SRC DST=$DST"; git -C "$SRC" rev-parse HEAD 2>/dev/null || true; git -C "$SRC" status --short 2>/dev/null || true; echo "--- diff aplicado ---"; cat "$DIFF_FILE"; } >> "$DST/BETA_SNAPSHOT_INFO.txt"
 echo "Sync OK. Beta NO recreada todavia."
 if [ "$BUILD" = "1" ]; then
   echo "Construyendo imagenes DESDE beta (no recrea contenedores):"

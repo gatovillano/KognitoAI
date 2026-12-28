@@ -23,12 +23,19 @@ from datetime import datetime
 from math import sqrt
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from core.config import settings
 from core.database import SessionLocal
 from knowledge_graph.graph_database import GraphDB
 from knowledge_graph.graph_integration import GraphIntegration
+from core.memory_taxonomy import (
+    VALID_ENTITY_TYPES,
+    format_entity_types_prompt,
+    format_relation_types_prompt,
+    normalize_entity_type,
+    normalize_relation_type,
+)
 from knowledge_graph.neo4j_adapter import Neo4jAdapter
 from utils.db_session import DBSession
 from utils.embeddings import get_embedding_model
@@ -49,26 +56,27 @@ MEMORY_RELATION_TYPES = {
     "MEMORY_RELATED":            "Relación semántica relevante general cuando no aplica una más específica",
 }
 
+CONVERSATION_SUMMARY_TYPES: Tuple[str, ...] = (
+    "chat_summary",
+    "thread_summary",
+    "kogniboard_conversation",
+    "kogniboard_meeting",
+)
+
 SUPPORTED_MEMORY_TYPES: Tuple[str, ...] = (
     "user_memory",
+    "user_memory_proactive",
     "user_memory_proactive_llm",
     "agent_memory",
     "chat_summary",
     "thread_summary",
     "general_memory",
     "user_memories",
+    "kogniboard_conversation",
+    "kogniboard_meeting",
 )
 
-VALID_EXTRACTED_ENTITY_TYPES: Set[str] = {
-    "PERSON",
-    "PROJECT",
-    "TECHNOLOGY",
-    "ORGANIZATION",
-    "CONCEPT",
-    "LOCATION",
-    "GOAL",
-    "EVENT",
-}
+VALID_EXTRACTED_ENTITY_TYPES: Set[str] = set(VALID_ENTITY_TYPES)
 
 # Stopwords básicas ES/EN para filtrado léxico de entidades y palabras clave
 _STOPWORDS: Set[str] = {
@@ -101,11 +109,14 @@ processing_lock = asyncio.Lock()
 MEMORY_NODE_TYPE_MAP = {
     "user_memory": "USER_MEMORY",
     "user_memories": "USER_MEMORY",
+    "user_memory_proactive": "USER_MEMORY_PROACTIVE_LLM",
     "user_memory_proactive_llm": "USER_MEMORY_PROACTIVE_LLM",
     "agent_memory": "AGENT_MEMORY",
     "chat_summary": "CHAT_SUMMARY",
     "thread_summary": "CHAT_SUMMARY",
     "general_memory": "GENERAL_MEMORY",
+    "kogniboard_conversation": "KOGNIBOARD_CONVERSATION",
+    "kogniboard_meeting": "KOGNIBOARD_MEETING",
 }
 
 
@@ -169,9 +180,68 @@ def _extract_significant_keywords(text_value: str) -> Set[str]:
     return {tok for tok in tokens if tok not in _STOPWORDS and not tok.isdigit()}
 
 
-def _resolve_memory_node_type(memory_type: str) -> str:
+SEMANTIC_MEMORY_TYPE_MAP = {
+    "decision": "DECISION",
+    "goal": "GOAL",
+    "preference": "PREFERENCE",
+    "fact": "FACT",
+    "insight": "INSIGHT",
+    "task": "TASK",
+    "event": "EVENT",
+    "person": "PERSON",
+    "project": "PROJECT",
+    "technical": "TECHNOLOGY",
+    "technology": "TECHNOLOGY",
+    "tool": "TOOL",
+    "organization": "ORGANIZATION",
+    "location": "LOCATION",
+    "place": "LOCATION",
+    "skill": "SKILL",
+    "metric": "METRIC",
+    "relationship": "RELATIONSHIP",
+    "context": "CONTEXT",
+    "product": "PRODUCT",
+    "concept": "CONCEPT",
+}
+
+
+def _resolve_memory_source_type(memory_type: str) -> str:
+    """Devuelve el origen/fuente del registro de memoria (USER_MEMORY, KOGNIBOARD_CONVERSATION, etc.)."""
     normalized_type = (memory_type or "").strip().lower()
     return MEMORY_NODE_TYPE_MAP.get(normalized_type, "USER_MEMORY")
+
+
+def _resolve_memory_node_type(
+    memory_type: str,
+    category: str = "",
+    extracted_entities: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Resuelve el `type` único del nodo según su naturaleza semántica
+    (DECISION, GOAL, PREFERENCE, PROJECT, TECHNOLOGY, FACT, etc.)
+    en lugar de limitarlo al origen (USER_MEMORY / AGENT_MEMORY).
+    """
+    norm_cat = (category or "").strip().lower()
+    if norm_cat in SEMANTIC_MEMORY_TYPE_MAP:
+        return SEMANTIC_MEMORY_TYPE_MAP[norm_cat]
+
+    # Si no hay categoría semántica explícita, inferir desde la entidad principal extraída
+    if extracted_entities:
+        for ent in extracted_entities:
+            etype = str(ent.get("type") or "").strip().upper()
+            if etype and etype != "CONCEPT":
+                return etype
+        first_type = str(extracted_entities[0].get("type") or "").strip().upper()
+        if first_type:
+            return first_type
+
+    # Fallback semántico por tipo de fuente
+    norm_src = (memory_type or "").strip().lower()
+    if norm_src == "kogniboard_meeting":
+        return "EVENT"
+    if norm_src in {"kogniboard_conversation", "chat_summary", "thread_summary"}:
+        return "CONTEXT"
+    return "FACT"
 
 
 def _build_memory_node_title(memory: Dict[str, Any]) -> str:
@@ -353,13 +423,13 @@ def _heuristic_extract_entities_from_text(
         found.append({"name": cleaned, "type": ent_type})
 
     if topic and topic.strip().lower() not in {"general", "memory", "memoria"}:
-        _add(topic.strip(), "CONCEPT")
+        _add(topic.strip(), normalize_entity_type(None, name=topic.strip(), context=content or ""))
 
     text_body = content or ""
 
     # 1. Términos técnicos CamelCase / mixtos (ej. KognitoAI, FastAPI, Neo4j, PostgreSQL, pgvector, LangGraph)
     for match in re.finditer(r"\b(?:[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Z][A-Za-z]+[0-9]+[A-Za-z0-9]*|pgvector|PostgreSQL|FastAPI|Neo4j|Docker|Telegram|Next\.js|React|Python|TypeScript)\b", text_body):
-        _add(match.group(0), "TECHNOLOGY")
+        _add(match.group(0), normalize_entity_type(None, name=match.group(0), context=text_body))
 
     # 2. Frases nominales capitalizadas en medio de oración o nombres propios compuestos
     sentences = re.split(r"(?<=[.!?])\s+|\n+", text_body)
@@ -380,9 +450,106 @@ def _heuristic_extract_entities_from_text(
                     continue
                 if len(phrase) < 4:
                     continue
-            _add(phrase, "CONCEPT")
+            _add(phrase, normalize_entity_type(None, name=phrase, context=text_body))
 
     return found[:5]
+
+
+_GENERIC_ENTITY_NOISE: Set[str] = {
+    "usuario", "user", "asistente", "assistant", "agente", "agent", "equipo", "team",
+    "empresa", "company", "organizacion", "organization", "sistema", "system",
+    "proyecto", "project", "documento", "document", "archivo", "file", "nota", "note",
+    "reunion", "meeting", "conversacion", "conversation", "chat", "hilo", "thread",
+    "memoria", "memory", "resumen", "summary", "tema", "topic", "cosa", "thing",
+    "persona", "person", "cliente", "client", "tarea", "task", "objetivo", "goal",
+    "decision", "idea", "problema", "problem", "solucion", "solution", "datos", "data",
+    "informacion", "information", "contexto", "context", "general", "otros", "other",
+    "kogniboard", "boardroom",
+}
+
+_MIN_RELATION_CONFIDENCE = 0.6
+
+
+def _is_valid_entity_name(name: str) -> bool:
+    """Valida que un nombre de entidad sea atómico, canónico y libre de ruido."""
+    clean = " ".join((name or "").split()).strip()
+    if not clean or len(clean) < 2 or len(clean) > 80:
+        return False
+    key = _normalize_entity_key(clean)
+    if len(key) < 2 or key in _STOPWORDS or key in _GENERIC_ENTITY_NOISE:
+        return False
+    # Descartar cadenas que son solo dígitos/fechas/puntuación (ej. "2026", "12/05")
+    if re.fullmatch(r"[\d\s\-/:.,%]+", clean):
+        return False
+    # Descartar frases completas demasiado largas (> 6 palabras)
+    if len(clean.split()) > 6:
+        return False
+    return True
+
+
+def _resolve_and_filter_relations(
+    raw_rels: Any,
+    entities: List[Dict[str, str]],
+    max_relations: int = 8,
+) -> List[Dict[str, str]]:
+    """
+    Normaliza, valida consistencia referencial contra `entities`, filtra por confianza
+    y deduplica relaciones extraídas.
+    """
+    if not isinstance(raw_rels, list) or not entities:
+        return []
+
+    entity_by_key: Dict[str, str] = {}
+    for ent in entities:
+        ename = ent.get("name") or ""
+        ekey = _normalize_entity_key(ename)
+        if ekey:
+            entity_by_key[ekey] = ename
+
+    clean_rels: List[Dict[str, str]] = []
+    seen_triples: Set[Tuple[str, str, str]] = set()
+
+    for rel in raw_rels:
+        if not isinstance(rel, dict):
+            continue
+        raw_conf = rel.get("confidence")
+        if raw_conf is not None:
+            try:
+                if float(raw_conf) < _MIN_RELATION_CONFIDENCE:
+                    continue
+            except (TypeError, ValueError):
+                pass
+
+        src_raw = " ".join(str(rel.get("source") or "").split()).strip()
+        tgt_raw = " ".join(str(rel.get("target") or "").split()).strip()
+        src_key = _normalize_entity_key(src_raw)
+        tgt_key = _normalize_entity_key(tgt_raw)
+
+        # Exigir que ambos extremos existan en las entidades canónicas extraídas
+        if src_key not in entity_by_key or tgt_key not in entity_by_key:
+            continue
+        if src_key == tgt_key:
+            continue
+
+        rtype = normalize_relation_type(rel.get("type"))
+        triple = (src_key, rtype, tgt_key)
+        if triple in seen_triples:
+            continue
+        seen_triples.add(triple)
+
+        rdesc = " ".join(str(rel.get("description") or "").split()).strip()[:200]
+        clean_rels.append(
+            {
+                "source": entity_by_key[src_key],
+                "type": rtype,
+                "target": entity_by_key[tgt_key],
+                "description": rdesc,
+            }
+        )
+        if len(clean_rels) >= max_relations:
+            break
+
+    return clean_rels
 
 
 async def _extract_entities_and_relations_from_memories(
@@ -395,7 +562,7 @@ async def _extract_entities_and_relations_from_memories(
       - `extracted_relations`: List[{"source": str, "type": str, "target": str, "description": str}]
       - `entity_names`: List[str]
     Reutiliza las entidades ya extraídas en `cmetadata` cuando existen y ejecuta un batch LLM
-    rápido únicamente para las memorias que aún no tienen entidades estructuradas.
+    rápido para memorias sin entidades o que tienen >=2 entidades pero sin relaciones.
     """
     if not memory_nodes:
         return
@@ -412,60 +579,65 @@ async def _extract_entities_and_relations_from_memories(
         for ent in raw_ents:
             if isinstance(ent, dict) and ent.get("name"):
                 name = " ".join(str(ent["name"]).split()).strip()
-                raw_type = re.sub(r"[^A-Z0-9_]", "_", str(ent.get("type") or "CONCEPT").strip().upper())
-                ent_type = raw_type if raw_type in VALID_EXTRACTED_ENTITY_TYPES else "CONCEPT"
                 desc = str(ent.get("description") or "").strip()[:200]
+                ent_type = normalize_entity_type(
+                    ent.get("type"),
+                    name=name,
+                    context=f"{desc} {node.get('content') or ''}",
+                )
             elif isinstance(ent, str):
                 name = " ".join(ent.split()).strip()
-                ent_type = "CONCEPT"
                 desc = ""
+                ent_type = normalize_entity_type(None, name=name, context=node.get("content") or "")
             else:
                 continue
+            if not _is_valid_entity_name(name):
+                continue
             key = _normalize_entity_key(name)
-            if len(key) < 2 or key in _STOPWORDS or key in seen_keys:
+            if key in seen_keys:
                 continue
             seen_keys.add(key)
             clean_ents.append({"name": name, "type": ent_type, "description": desc})
 
-        clean_rels: List[Dict[str, str]] = []
-        for rel in raw_rels:
-            if not isinstance(rel, dict):
-                continue
-            src = " ".join(str(rel.get("source") or "").split()).strip()
-            tgt = " ".join(str(rel.get("target") or "").split()).strip()
-            rtype = re.sub(r"[^A-Z0-9_]", "_", str(rel.get("type") or "RELATED_TO").strip().upper()).strip("_") or "RELATED_TO"
-            rdesc = " ".join(str(rel.get("description") or "").split()).strip()[:200]
-            if len(src) >= 2 and len(tgt) >= 2 and _normalize_entity_key(src) != _normalize_entity_key(tgt):
-                clean_rels.append({"source": src, "type": rtype, "target": tgt, "description": rdesc})
+        clean_rels = _resolve_and_filter_relations(raw_rels, clean_ents, max_relations=8)
 
         node["extracted_entities"] = clean_ents
         node["extracted_relations"] = clean_rels
         node["entity_names"] = [e["name"] for e in clean_ents]
 
-        if not clean_ents and len((node.get("content") or "").strip()) >= 12:
+        content_len = len((node.get("content") or "").strip())
+        # Ejecutar LLM si no hay entidades o si hay >=2 entidades pero ninguna relación extraída
+        if content_len >= 12 and (not clean_ents or (len(clean_ents) >= 2 and not clean_rels)):
             nodes_needing_llm.append((idx, node))
 
     if not nodes_needing_llm:
         return
 
     llm = await _get_fast_or_user_llm(account_id)
-    chunk_size = 15
+    chunk_size = 10
 
     if llm:
         for start in range(0, len(nodes_needing_llm), chunk_size):
             batch_slice = nodes_needing_llm[start : start + chunk_size]
             items_text = "\n".join(
-                f"Memoria {local_i + 1} [topic={n.get('topic', 'general')}]: \"{(n.get('content') or '')[:350]}\""
+                f"Memoria {local_i + 1} [type={n.get('type', 'MEMORY')}, topic={n.get('topic', 'general')}]: \"{(n.get('content') or '')[:1200]}\""
                 for local_i, (_, n) in enumerate(batch_slice)
             )
-            prompt = f"""Extrae las entidades canónicas clave y las relaciones directas entre entidades de cada memoria.
+            prompt = f"""Eres un experto en construcción de grafos de conocimiento. Extrae con ALTA PRECISIÓN las entidades canónicas clave y las relaciones semánticas explícitas de cada memoria o conversación.
 
-Tipos de entidad permitidos: PERSON, PROJECT, TECHNOLOGY, ORGANIZATION, CONCEPT, LOCATION, GOAL, EVENT.
-Reglas:
-- Extrae entre 1 y 5 entidades concretas por memoria (nombres propios, proyectos, herramientas, organizaciones, conceptos específicos o metas).
-- NO incluyas "Usuario", "Asistente" ni palabras genéricas vacías.
-- Normaliza nombres canónicos (ej. "Neo4j", "FastAPI", "Proyecto Aurora").
-- Si una memoria afirma una relación explícita entre dos entidades extraídas, agrégala en `relations` (tipos sugeridos: USES, LEADS, PART_OF, DEPENDS_ON, WORKS_AT, LOCATED_IN, TARGETS, DECIDED, RELATED_TO).
+Tipos de entidad válidos (usa EXACTAMENTE uno):
+{format_entity_types_prompt()}
+
+Tipos de relación válidos (usa EXACTAMENTE uno; source y target DEBEN coincidir EXACTAMENTE con nombres en `entities`):
+{format_relation_types_prompt()}
+
+Reglas estrictas de precisión:
+1. GROUNDING: Extrae SOLO entidades y relaciones sustentadas explícitamente en el texto. No inventes ni inferas hechos no mencionados.
+2. ATOMICIDAD Y NOMBRES CANÓNICOS: Cada entidad debe ser un nombre propio o término específico y conciso (máximo 5 palabras, ej. "Neo4j", "FastAPI", "Proyecto Aurora", "María López"). Normaliza variantes al nombre canónico.
+3. CERO RUIDO: NO extraigas sustantivos genéricos sin nombre propio ("Usuario", "Asistente", "Equipo", "Empresa", "Sistema", "Documento", "Reunión", "Conversación", "Proyecto", "Tarea") ni fechas/números sueltos ni frases largas.
+4. TIPADO PRECISO: Clasifica cada entidad por lo que realmente es; evita CONCEPT si aplica un tipo más específico (PERSON, PROJECT, TECHNOLOGY, TOOL, ORGANIZATION, DECISION, GOAL, etc.).
+5. RELACIONES VERIFICABLES: Incluye una relación SOLO si el texto afirma un vínculo concreto entre dos entidades de `entities`. Usa el tipo más específico posible (evita RELATED_TO si existe otro mejor). Incluye `confidence` entre 0.0 y 1.0 (omite relaciones con confianza < 0.6).
+6. Extrae entre 1 y 8 entidades y hasta 8 relaciones por memoria. Si el texto no contiene entidades concretas, devuelve listas vacías.
 
 Memorias:
 {items_text}
@@ -474,8 +646,8 @@ Responde SOLO con JSON válido con esta estructura exacta:
 [
   {{
     "idx": 1,
-    "entities": [{{"name": "Nombre", "type": "PROJECT", "description": "Breve contexto"}}],
-    "relations": [{{"source": "NombreA", "type": "USES", "target": "NombreB", "description": "Breve relación"}}]
+    "entities": [{{"name": "Nombre Canónico", "type": "PROJECT", "description": "Breve contexto literal"}}],
+    "relations": [{{"source": "NombreA", "type": "USES", "target": "NombreB", "description": "Evidencia breve", "confidence": 0.9}}]
   }}
 ]
 """
@@ -493,61 +665,46 @@ Responde SOLO con JSON válido con esta estructura exacta:
                             if not isinstance(local_idx, int) or not (1 <= local_idx <= len(batch_slice)):
                                 continue
                             _, target_node = batch_slice[local_idx - 1]
-                            seen_keys = set()
-                            ents_list: List[Dict[str, str]] = []
+
+                            # Conservar entidades previas si ya existían y fusionar sin duplicar
+                            merged_ents: List[Dict[str, str]] = list(target_node.get("extracted_entities") or [])
+                            seen_keys = {_normalize_entity_key(e["name"]) for e in merged_ents if e.get("name")}
+
                             for ent in p_item.get("entities") or []:
                                 if not isinstance(ent, dict) or not ent.get("name"):
                                     continue
                                 name = " ".join(str(ent["name"]).split()).strip()
+                                if not _is_valid_entity_name(name):
+                                    continue
                                 key = _normalize_entity_key(name)
-                                if len(key) < 2 or key in _STOPWORDS or key in seen_keys:
+                                if key in seen_keys:
                                     continue
                                 seen_keys.add(key)
-                                raw_type = re.sub(
-                                    r"[^A-Z0-9_]", "_", str(ent.get("type") or "CONCEPT").strip().upper()
+                                desc = str(ent.get("description") or "").strip()[:200]
+                                ent_type = normalize_entity_type(
+                                    ent.get("type"),
+                                    name=name,
+                                    context=f"{desc} {target_node.get('content') or ''}",
                                 )
-                                ent_type = raw_type if raw_type in VALID_EXTRACTED_ENTITY_TYPES else "CONCEPT"
-                                ents_list.append(
+                                merged_ents.append(
                                     {
                                         "name": name,
                                         "type": ent_type,
-                                        "description": str(ent.get("description") or "").strip()[:200],
+                                        "description": desc,
                                     }
                                 )
-                            rels_list: List[Dict[str, str]] = []
-                            for rel in p_item.get("relations") or []:
-                                if not isinstance(rel, dict):
-                                    continue
-                                src = " ".join(str(rel.get("source") or "").split()).strip()
-                                tgt = " ".join(str(rel.get("target") or "").split()).strip()
-                                rtype = (
-                                    re.sub(
-                                        r"[^A-Z0-9_]",
-                                        "_",
-                                        str(rel.get("type") or "RELATED_TO").strip().upper(),
-                                    ).strip("_")
-                                    or "RELATED_TO"
-                                )
-                                if (
-                                    len(src) >= 2
-                                    and len(tgt) >= 2
-                                    and _normalize_entity_key(src) != _normalize_entity_key(tgt)
-                                    and _normalize_entity_key(src) not in _STOPWORDS
-                                    and _normalize_entity_key(tgt) not in _STOPWORDS
-                                ):
-                                    rels_list.append(
-                                        {
-                                            "source": src,
-                                            "type": rtype,
-                                            "target": tgt,
-                                            "description": str(rel.get("description") or "").strip()[:200],
-                                        }
-                                    )
-                            if ents_list:
-                                target_node["extracted_entities"] = ents_list[:6]
-                                target_node["entity_names"] = [e["name"] for e in target_node["extracted_entities"]]
+
+                            merged_ents = merged_ents[:8]
+                            rels_list = _resolve_and_filter_relations(
+                                p_item.get("relations") or [],
+                                merged_ents,
+                                max_relations=8,
+                            )
+                            if merged_ents:
+                                target_node["extracted_entities"] = merged_ents
+                                target_node["entity_names"] = [e["name"] for e in merged_ents]
                             if rels_list:
-                                target_node["extracted_relations"] = rels_list[:5]
+                                target_node["extracted_relations"] = rels_list
             except Exception as exc:
                 logger.warning(f"⚠️ Error extrayendo entidades de memorias con LLM: {exc}")
 
@@ -558,10 +715,11 @@ Responde SOLO con JSON válido con esta estructura exacta:
                 content=node.get("content") or "",
                 topic=node.get("topic") or "",
             )
+            valid_fallback = [e for e in fallback_ents if _is_valid_entity_name(e.get("name", ""))]
             node["extracted_entities"] = [
-                {"name": e["name"], "type": e["type"], "description": ""} for e in fallback_ents
+                {"name": e["name"], "type": e["type"], "description": ""} for e in valid_fallback
             ]
-            node["entity_names"] = [e["name"] for e in fallback_ents]
+            node["entity_names"] = [e["name"] for e in valid_fallback]
 
 
 async def _classify_memory_relationships_with_llm(
@@ -700,7 +858,7 @@ async def _fetch_cross_batch_candidate_memories(
                           {ws_filter_sql}
                         ORDER BY embedding <=> CAST(:query_embedding AS vector) ASC
                         LIMIT :top_k
-                    """).bindparams(supported_types=SUPPORTED_MEMORY_TYPES)
+                    """).bindparams(bindparam("supported_types", value=list(SUPPORTED_MEMORY_TYPES), expanding=True))
 
                     params: Dict[str, Any] = {
                         "account_id": str(account_id),
@@ -765,7 +923,7 @@ async def _fetch_cross_batch_candidate_memories(
                           AND ({like_clauses})
                         ORDER BY cmetadata->>'created_at' DESC
                         LIMIT 5
-                    """).bindparams(supported_types=SUPPORTED_MEMORY_TYPES)
+                    """).bindparams(bindparam("supported_types", value=list(SUPPORTED_MEMORY_TYPES), expanding=True))
                     lex_params: Dict[str, Any] = {"account_id": str(account_id)}
                     if ws_id:
                         lex_params["ws_id"] = ws_id
@@ -1082,50 +1240,130 @@ async def _create_memory_to_memory_relationships(
     for r in relationships:
         type_summary[r["type"]] = type_summary.get(r["type"], 0) + 1
     logger.info(f"🔗 {len(relationships)} relaciones creadas entre memorias: {type_summary}")
+
+    # ── P2: Ciclo de vida y depreciación activa (MEMORY_ACTUALIZA / MEMORY_CONTRADICE) ──
+    if getattr(settings, "memory_lifecycle_enabled", True):
+        try:
+            from core.memory_lifecycle import (
+                MEMORY_STATUS_CONTESTED,
+                MEMORY_STATUS_SUPERSEDED,
+                apply_neo4j_lifecycle_transitions,
+                apply_pgvector_lifecycle_transitions,
+                plan_lifecycle_transitions,
+            )
+
+            memories_by_id: Dict[str, Dict[str, Any]] = {}
+            for doc in valid_new_docs:
+                doc_id = str(doc.get("document_id") or doc.get("id") or "")
+                if doc_id:
+                    meta = _parse_metadata_dict(doc.get("metadata"))
+                    memories_by_id[doc_id] = {
+                        "created_at": doc.get("created_at") or meta.get("created_at"),
+                        "cmetadata": meta,
+                        "is_historical": False,
+                    }
+            for doc in valid_hist_docs:
+                doc_id = str(doc.get("document_id") or doc.get("id") or "")
+                if doc_id and doc_id not in memories_by_id:
+                    meta = _parse_metadata_dict(doc.get("metadata"))
+                    memories_by_id[doc_id] = {
+                        "created_at": doc.get("created_at") or meta.get("created_at"),
+                        "cmetadata": meta,
+                        "is_historical": True,
+                    }
+
+            min_conf = getattr(settings, "memory_min_confidence_for_deprecation", 0.70)
+            transitions = plan_lifecycle_transitions(
+                relationships=relationships,
+                memories_by_id=memories_by_id,
+                min_confidence=min_conf,
+            )
+            if transitions:
+                await apply_pgvector_lifecycle_transitions(
+                    transitions=transitions,
+                    account_id=account_id,
+                )
+                neo4j_adapter = getattr(
+                    getattr(graph_integration, "hybrid_adapter", None),
+                    "neo4j_adapter",
+                    None,
+                )
+                neo4j_graph_db = getattr(neo4j_adapter, "graph_db", None)
+                await apply_neo4j_lifecycle_transitions(
+                    transitions=transitions,
+                    account_id=account_id,
+                    graph_db=neo4j_graph_db,
+                )
+                sup_count = sum(1 for t in transitions if t.target_status == MEMORY_STATUS_SUPERSEDED)
+                con_count = sum(1 for t in transitions if t.target_status == MEMORY_STATUS_CONTESTED)
+                logger.info(
+                    f"♻️ Ciclo de vida de memoria: {sup_count} superseded, "
+                    f"{con_count} contested (account={account_id})"
+                )
+        except Exception as lifecycle_err:
+            logger.warning(
+                f"⚠️ Error aplicando ciclo de vida de memoria (fail-open): {lifecycle_err}"
+            )
+
     return len(relationships)
 
 
 async def get_unprocessed_memories_count(account_id: str) -> int:
-    """Cuenta las memorias no procesadas para un usuario."""
+    """Cuenta las memorias no procesadas para un usuario (excluyendo documentos de colecciones)."""
     async with DBSession(SessionLocal) as db:
         query = text("""
             SELECT COUNT(*) FROM langchain_pg_embedding
             WHERE (account_id = CAST(:account_id AS uuid) OR cmetadata->>'account_id' = CAST(:account_id AS text))
             AND (is_graph_processed = false OR is_graph_processed IS NULL)
             AND cmetadata->>'type' IN :supported_types
-        """).bindparams(supported_types=SUPPORTED_MEMORY_TYPES)
+            AND COALESCE(cmetadata->>'type', '') <> 'user_document'
+            AND COALESCE(cmetadata->>'document_type', '') <> 'user_document'
+        """).bindparams(bindparam("supported_types", value=list(SUPPORTED_MEMORY_TYPES), expanding=True))
         result = await db.execute(query, {"account_id": str(account_id)})
         return result.scalar_one_or_none() or 0
 
 
-async def get_unprocessed_memories(account_id: str, limit: int) -> List[Dict[str, Any]]:
-    """Obtiene las memorias no procesadas de la base de datos."""
+async def get_unprocessed_memories(
+    account_id: str,
+    limit: int,
+    memory_types: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Obtiene las memorias no procesadas de la base de datos (excluyendo documentos de colecciones)."""
+    active_types = list(memory_types) if memory_types else list(SUPPORTED_MEMORY_TYPES)
     async with DBSession(SessionLocal) as db:
         query = text("""
             SELECT id, document, cmetadata FROM langchain_pg_embedding
             WHERE (account_id = CAST(:account_id AS uuid) OR cmetadata->>'account_id' = CAST(:account_id AS text))
             AND (is_graph_processed = false OR is_graph_processed IS NULL)
             AND cmetadata->>'type' IN :supported_types
+            AND COALESCE(cmetadata->>'type', '') <> 'user_document'
+            AND COALESCE(cmetadata->>'document_type', '') <> 'user_document'
             ORDER BY cmetadata->>'created_at' ASC
             LIMIT :limit
-        """).bindparams(supported_types=SUPPORTED_MEMORY_TYPES)
+        """).bindparams(bindparam("supported_types", value=active_types, expanding=True))
         result = await db.execute(query, {"account_id": str(account_id), "limit": limit})
         rows = result.mappings().all()
         return [dict(row) for row in rows]
 
 
-async def reset_memories_processed_flag(account_id: str) -> int:
+async def reset_memories_processed_flag(
+    account_id: str,
+    memory_types: Optional[Sequence[str]] = None,
+) -> int:
     """
-    Resetea is_graph_processed = false para todas las memorias del usuario.
+    Resetea is_graph_processed = false para todas las memorias del usuario (excluyendo user_document).
     Útil para forzar un reprocesamiento completo.
     """
+    active_types = list(memory_types) if memory_types else list(SUPPORTED_MEMORY_TYPES)
     async with DBSession(SessionLocal) as db:
         query = text("""
             UPDATE langchain_pg_embedding
             SET is_graph_processed = false
             WHERE (account_id = CAST(:account_id AS uuid) OR cmetadata->>'account_id' = CAST(:account_id AS text))
               AND cmetadata->>'type' IN :supported_types
-        """).bindparams(supported_types=SUPPORTED_MEMORY_TYPES)
+              AND COALESCE(cmetadata->>'type', '') <> 'user_document'
+              AND COALESCE(cmetadata->>'document_type', '') <> 'user_document'
+        """).bindparams(bindparam("supported_types", value=active_types, expanding=True))
         result = await db.execute(query, {"account_id": str(account_id)})
         await db.commit()
         return result.rowcount
@@ -1185,7 +1423,9 @@ async def _build_memory_graph_nodes(
             continue
         meta = _parse_metadata_dict(mem.get("cmetadata"))
         raw_content = (mem.get("document") or "").strip()
-        node_type = _resolve_memory_node_type(meta.get("type", "user_memory"))
+        raw_mem_type = meta.get("type") or "user_memory"
+        source_type = _resolve_memory_source_type(raw_mem_type)
+        node_type = _resolve_memory_node_type(raw_mem_type, category=meta.get("category") or "")
         name = _build_memory_node_title(mem)
 
         ws_id = _normalize_workspace_id(meta.get("workspace_id"))
@@ -1200,7 +1440,8 @@ async def _build_memory_graph_nodes(
                 "content": raw_content,
                 "topic": meta.get("topic") or "general",
                 "category": meta.get("category") or "",
-                "memory_type": meta.get("type") or "user_memory",
+                "memory_type": raw_mem_type,
+                "source_type": source_type,
                 "node_type": node_type,
                 "workspace_id": ws_id,
                 "workspace": ws_name,
@@ -1218,6 +1459,14 @@ async def _build_memory_graph_nodes(
 
     # Extraer entidades y relaciones canónicas antes de generar el texto de similitud
     await _extract_entities_and_relations_from_memories(nodes, account_id=account_id)
+
+    # Refinar el `node_type` semántico usando las entidades recién extraídas si no había categoría explícita
+    for node in nodes:
+        node["node_type"] = _resolve_memory_node_type(
+            node.get("memory_type") or "user_memory",
+            category=node.get("category") or "",
+            extracted_entities=node.get("extracted_entities"),
+        )
 
     contents: List[str] = []
     for node in nodes:
@@ -1328,7 +1577,11 @@ async def _link_memories_to_existing_entities(
                 new_entities_by_ws[ws_key][ent_id] = {
                     "id": ent_id,
                     "name": ent_name,
-                    "type": ent.get("type") or "CONCEPT",
+                    "type": normalize_entity_type(
+                        ent.get("type"),
+                        name=ent_name,
+                        context=f"{ent.get('description') or ''} {mem.get('content') or ''}",
+                    ),
                     "description": ent.get("description") or f"Entidad extraída de memoria: {ent_name}",
                     "confidence": 0.85,
                     "source_document": "agent_memory",
@@ -1355,7 +1608,7 @@ async def _link_memories_to_existing_entities(
                     new_entities_by_ws[ws_key][eid] = {
                         "id": eid,
                         "name": ename,
-                        "type": "CONCEPT",
+                        "type": normalize_entity_type(None, name=ename, context=mem.get("content") or ""),
                         "description": f"Entidad extraída de memoria: {ename}",
                         "confidence": 0.80,
                         "source_document": "agent_memory",
@@ -1373,7 +1626,7 @@ async def _link_memories_to_existing_entities(
                     {
                         "source_id": src_id,
                         "target_id": tgt_id,
-                        "type": rel.get("type") or "RELATED_TO",
+                        "type": normalize_relation_type(rel.get("type")),
                         "description": rel.get("description") or f"Extraído de memoria: {mem.get('name', '')}",
                         "confidence": 0.82,
                         "source_document": mem["id"],
@@ -1513,7 +1766,204 @@ async def _resolve_workspace_names(memories_raw: List[Dict[str, Any]]) -> Dict[s
     return workspace_names
 
 
-async def process_memory_batches(account_id: str, task_id: Optional[str] = None, force: bool = False):
+async def sync_kogniboard_conversations_to_memories(
+    account_id: str,
+    force: bool = False,
+    max_conversations: int = 100,
+) -> int:
+    """
+    Sincroniza conversaciones de KogniBoard (hilos de chat directo y reuniones) del usuario
+    hacia `langchain_pg_embedding` con tipo `kogniboard_conversation` / `kogniboard_meeting`
+    para que el pipeline de grafo extraiga sus entidades y relaciones.
+
+    Es idempotente: guarda `kogniboard_source_key` y `kogniboard_content_hash` en `cmetadata`
+    y solo inserta cuando la conversación es nueva o tiene mensajes nuevos.
+    """
+    from core.memory_manager import add_memory_to_vector_db
+
+    synced_count = 0
+    try:
+        async with DBSession(SessionLocal) as db:
+            # 1. Obtener hashes ya sincronizados para este usuario
+            existing_hashes: Dict[str, str] = {}
+            existing_q = text("""
+                SELECT cmetadata->>'kogniboard_source_key' AS skey,
+                       cmetadata->>'kogniboard_content_hash' AS shash
+                FROM langchain_pg_embedding
+                WHERE (account_id = CAST(:account_id AS uuid) OR cmetadata->>'account_id' = CAST(:account_id AS text))
+                  AND cmetadata ? 'kogniboard_source_key'
+            """)
+            res_existing = await db.execute(existing_q, {"account_id": str(account_id)})
+            for row in res_existing.mappings().all():
+                if row.get("skey"):
+                    existing_hashes[str(row["skey"])] = str(row.get("shash") or "")
+
+            # 2. Recolectar hilos de chat directo de KogniBoard
+            threads_q = text("""
+                SELECT t.id AS thread_id,
+                       t.title AS thread_title,
+                       t.updated_at AS updated_at,
+                       c.name AS company_name,
+                       c.workspace_id AS workspace_id
+                FROM boardroom_chat_threads t
+                JOIN boardroom_companies c ON c.id = t.company_id
+                WHERE t.account_id = CAST(:account_id AS uuid)
+                ORDER BY t.updated_at DESC
+                LIMIT :limit
+            """)
+            try:
+                threads_rows = (await db.execute(threads_q, {"account_id": str(account_id), "limit": max_conversations})).mappings().all()
+            except Exception as exc:
+                logger.debug(f"[KogniBoard Sync] Tablas de chat directo no disponibles: {exc}")
+                threads_rows = []
+
+            candidates: List[Dict[str, Any]] = []
+
+            for trow in threads_rows:
+                tid = str(trow["thread_id"])
+                msgs_q = text("""
+                    SELECT m.role, m.content, COALESCE(a.name, '') AS agent_name
+                    FROM boardroom_direct_messages m
+                    LEFT JOIN boardroom_agents a ON a.id = COALESCE(m.speaker_agent_id, m.agent_id)
+                    WHERE m.thread_id = CAST(:tid AS uuid)
+                    ORDER BY m.created_at ASC
+                """)
+                msgs = (await db.execute(msgs_q, {"tid": tid})).mappings().all()
+                lines: List[str] = []
+                for m in msgs[-30:]:
+                    txt = " ".join(str(m.get("content") or "").split()).strip()
+                    if not txt:
+                        continue
+                    speaker = "Usuario" if str(m.get("role") or "") == "user" else (str(m.get("agent_name") or "Agente"))
+                    lines.append(f"{speaker}: {txt[:400]}")
+                if not lines:
+                    continue
+                company_name = str(trow.get("company_name") or "KogniBoard").strip()
+                thread_title = str(trow.get("thread_title") or "Conversación").strip()
+                body = f"[KogniBoard Chat | Empresa: {company_name} | Hilo: {thread_title}]\n" + "\n".join(lines)
+                body = body[:3500]
+                candidates.append({
+                    "source_key": f"kogniboard_thread:{tid}",
+                    "memory_type": "kogniboard_conversation",
+                    "workspace_id": str(trow["workspace_id"]) if trow.get("workspace_id") else None,
+                    "topic": f"KogniBoard: {company_name}"[:80],
+                    "thread_id": tid,
+                    "content": body,
+                })
+
+            # 3. Recolectar reuniones (meetings) de KogniBoard
+            meetings_q = text("""
+                SELECT m.id AS meeting_id,
+                       m.title AS meeting_title,
+                       m.summary_markdown AS summary_markdown,
+                       m.started_at AS started_at,
+                       c.name AS company_name,
+                       c.workspace_id AS workspace_id
+                FROM boardroom_meetings m
+                JOIN boardroom_companies c ON c.id = m.company_id
+                WHERE m.account_id = CAST(:account_id AS uuid)
+                ORDER BY m.started_at DESC
+                LIMIT :limit
+            """)
+            try:
+                meetings_rows = (await db.execute(meetings_q, {"account_id": str(account_id), "limit": max_conversations})).mappings().all()
+            except Exception as exc:
+                logger.debug(f"[KogniBoard Sync] Tablas de reuniones no disponibles: {exc}")
+                meetings_rows = []
+
+            for mrow in meetings_rows:
+                mid = str(mrow["meeting_id"])
+                turns_q = text("""
+                    SELECT speaker_type, speaker_name, content
+                    FROM boardroom_turns
+                    WHERE meeting_id = CAST(:mid AS uuid)
+                    ORDER BY created_at ASC
+                """)
+                turns = (await db.execute(turns_q, {"mid": mid})).mappings().all()
+                lines = []
+                summary_md = " ".join(str(mrow.get("summary_markdown") or "").split()).strip()
+                if summary_md:
+                    lines.append(f"Resumen: {summary_md[:1000]}")
+                for t in turns[-30:]:
+                    txt = " ".join(str(t.get("content") or "").split()).strip()
+                    if not txt:
+                        continue
+                    speaker = str(t.get("speaker_name") or t.get("speaker_type") or "Participante").strip()
+                    lines.append(f"{speaker}: {txt[:400]}")
+                if not lines:
+                    continue
+                company_name = str(mrow.get("company_name") or "KogniBoard").strip()
+                meeting_title = str(mrow.get("meeting_title") or "Reunión").strip()
+                body = f"[KogniBoard Reunión | Empresa: {company_name} | Reunión: {meeting_title}]\n" + "\n".join(lines)
+                body = body[:3500]
+                candidates.append({
+                    "source_key": f"kogniboard_meeting:{mid}",
+                    "memory_type": "kogniboard_meeting",
+                    "workspace_id": str(mrow["workspace_id"]) if mrow.get("workspace_id") else None,
+                    "topic": f"KogniBoard: {company_name}"[:80],
+                    "thread_id": mid,
+                    "content": body,
+                })
+
+        # 4. Insertar solo conversaciones nuevas o actualizadas
+        for cand in candidates:
+            content_hash = hashlib.sha256(cand["content"].encode("utf-8")).hexdigest()[:16]
+            skey = cand["source_key"]
+            if not force and existing_hashes.get(skey) == content_hash:
+                continue
+            if existing_hashes.get(skey) == content_hash and force:
+                # Si ya existe con el mismo hash y force=True, reset_memories_processed_flag ya lo marcó para reprocesar
+                continue
+
+            await add_memory_to_vector_db(
+                account_id=str(account_id),
+                content=cand["content"],
+                type=cand["memory_type"],
+                workspace_id=cand["workspace_id"],
+                topic=cand["topic"],
+                category="kogniboard",
+                thread_id=cand["thread_id"],
+            )
+            # Registrar source_key y content_hash en cmetadata para idempotencia
+            async with DBSession(SessionLocal) as db_upd:
+                upd_q = text("""
+                    UPDATE langchain_pg_embedding
+                    SET cmetadata = COALESCE(cmetadata, '{}'::jsonb) || CAST(:patch AS jsonb)
+                    WHERE (account_id = CAST(:account_id AS uuid) OR cmetadata->>'account_id' = CAST(:account_id AS text))
+                      AND document = :doc
+                      AND cmetadata->>'type' = :mtype
+                """)
+                await db_upd.execute(
+                    upd_q,
+                    {
+                        "patch": json.dumps({
+                            "kogniboard_source_key": skey,
+                            "kogniboard_content_hash": content_hash,
+                            "source_system": "kogniboard",
+                        }),
+                        "account_id": str(account_id),
+                        "doc": cand["content"],
+                        "mtype": cand["memory_type"],
+                    },
+                )
+                await db_upd.commit()
+            existing_hashes[skey] = content_hash
+            synced_count += 1
+
+        if synced_count:
+            logger.info(f"🧩 [KogniBoard Sync] {synced_count} conversaciones/reuniones sincronizadas para cuenta {account_id}.")
+    except Exception as exc:
+        logger.warning(f"⚠️ [KogniBoard Sync] Error sincronizando conversaciones de KogniBoard: {exc}")
+
+    return synced_count
+
+
+async def process_memory_batches(
+    account_id: str,
+    task_id: Optional[str] = None,
+    force: bool = False,
+    memory_types: Optional[Sequence[str]] = None,
+):
     """
     Pipeline inteligente dedicado para integrar memorias en el grafo de conocimiento:
       1. Construye nodos atómicos `:MEMORY` con subtipo específico y extrae entidades/relaciones
@@ -1538,10 +1988,14 @@ async def process_memory_batches(account_id: str, task_id: Optional[str] = None,
     graph_db: Optional[GraphDB] = None
     try:
         logger.info(f"🧠 [Memory Pipeline] Iniciando procesamiento para cuenta {account_id}.")
-        tracker.update_phase(ProcessingPhase.INITIALIZING, "Buscando memorias pendientes...", 5)
+        tracker.update_phase(ProcessingPhase.INITIALIZING, "Sincronizando memorias y buscando pendientes...", 5)
+
+        kb_synced = await sync_kogniboard_conversations_to_memories(account_id=account_id, force=force)
+        if kb_synced:
+            logger.info(f"🧩 {kb_synced} conversaciones de KogniBoard listas para extracción en grafo.")
 
         if force:
-            reset_count = await reset_memories_processed_flag(account_id)
+            reset_count = await reset_memories_processed_flag(account_id, memory_types=memory_types)
             logger.info(f"🔄 force=True: {reset_count} memorias marcadas para reprocesar.")
             tracker.update_sub_progress(f"Reseteando {reset_count} memorias...", 50)
 
@@ -1553,7 +2007,11 @@ async def process_memory_batches(account_id: str, task_id: Optional[str] = None,
         batch_num = 0
 
         while batch_num < max_batches:
-            memories_raw = await get_unprocessed_memories(account_id, limit=MEMORY_BATCH_LIMIT)
+            memories_raw = await get_unprocessed_memories(
+                account_id,
+                limit=MEMORY_BATCH_LIMIT,
+                memory_types=memory_types,
+            )
             raw_fetched_count = len(memories_raw) if memories_raw else 0
 
             # Filtrar IDs ya vistos en esta corrida para seguridad idempotente

@@ -157,12 +157,16 @@ async def run_gap_development_analysis(
             
             final_state = await gap_developer_graph.ainvoke(inputs, config=config)
             
+            draft_sources = final_state.get("sources", [])
+            if isinstance(draft_sources, dict) and draft_sources.get("type") == "override":
+                draft_sources = draft_sources.get("value", [])
+
             report_data = {
                 "summary": "Documento borrador desarrollado.",
                 "findings": final_state.get("research_results", ""),
                 "final_report": final_state.get("messages", [])[-1].content if final_state.get("messages") else "Error al generar contenido.",
                 "document_id": final_state.get("document_id"),
-                "sources": final_state.get("sources", []),
+                "sources": draft_sources,
                 "visual_schema": final_state.get("visual_schema")
             }
         else:

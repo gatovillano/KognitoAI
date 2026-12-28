@@ -15,7 +15,7 @@
         "install.py": "9e74e002c78592da4cddd9157bf6d60b2971b3806fb7fcfd20f4af66ca3b5c74",
         "install.sh": "12840f9f3533f181efdccaf1c4827821986d76bc6ad41c69b4f8be16c1eb62e3"
       },
-      "last_synced_at": "2026-12-20T14:49:48.788720+00:00"
+      "last_synced_at": "2026-12-27T18:36:31.961466+00:00"
     },
     "gallery_selection_panel": {
       "name": "KogniPhotos",
@@ -33,7 +33,7 @@
         "install.py": "0c2b879ff17e27786535a88fef973c4a41b2bf86e4010c1f1c63fc3b29a30317",
         "install.sh": "550420f9505caea394ed6c78fc71f607a487d5d28005276000347e6d792b7ffd"
       },
-      "last_synced_at": "2026-12-20T14:49:48.789556+00:00"
+      "last_synced_at": "2026-12-27T18:36:31.962252+00:00"
     },
     "jitsi_meet": {
       "name": "Jitsi Meet",
@@ -48,7 +48,7 @@
         "install.py": "287e9b7fb5dfdddb2887f61872d6cfabf0fb720968c143d3fce1eb8398e714e3",
         "install.sh": "3b91c3946ee505f68eb7710b48e50a864199991cecdf07096487fa76cca6d8cd"
       },
-      "last_synced_at": "2026-12-20T14:49:48.790175+00:00"
+      "last_synced_at": "2026-12-27T18:36:31.962738+00:00"
     },
     "kai_ethno": {
       "name": "KAI-Ethno",
@@ -58,7 +58,7 @@
         "install.py": "7a77884251b403dd35adda31b29610cdcd328c8a794dc6855852ca30c5be878e",
         "install.sh": "785f8ae8d6e3debf51f6c45d4d9e7928bcd5c5ab8d145cd5867a224d540b5027"
       },
-      "last_synced_at": "2026-12-20T14:49:48.790314+00:00"
+      "last_synced_at": "2026-12-27T18:36:31.962858+00:00"
     },
     "kogniboard": {
       "name": "KogniBoard",
@@ -100,7 +100,7 @@
         "install.py": "c560a021f64542fef382262212c2b2976d52d6f0b56f733788781a8ae6ab128f",
         "install.sh": "0e22dc7be47bd55842cda7ae641efdbf307ef3a1155b0589b17d8bfe60e96451"
       },
-      "last_synced_at": "2026-12-20T14:49:48.794127+00:00"
+      "last_synced_at": "2026-12-27T18:36:31.966736+00:00"
     },
     "kognito_chat": {
       "name": "KognitoChat",
@@ -118,7 +118,7 @@
         "install.py": "a1f0c64003a8c5748105528efe207030bfd4a85c6fe841f20915b0458f769291",
         "install.sh": "1b2e746753e2449b7c884ec0f4c7b4dfc177ffa6b13dcc3078027b4ec86b7b78"
       },
-      "last_synced_at": "2026-12-20T14:49:48.795557+00:00"
+      "last_synced_at": "2026-12-27T18:36:31.967675+00:00"
     }
   },
   "events": [
@@ -175,5 +175,5 @@
       "summary": "KogniBoard actualizado automáticamente (21 archivo(s), incluye instalador)."
     }
   ],
-  "last_check_at": "2026-12-20T14:49:48.795576+00:00"
+  "last_check_at": "2026-12-27T18:36:31.967693+00:00"
 }

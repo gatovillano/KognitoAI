@@ -1,18 +1,23 @@
 # core/conversational_memory_extractor.py
 
 """
-Extracción periódica de memorias conversacionales hacia el Grafo de Conocimiento.
+Extracción periódica de unidades de conocimiento hacia el Grafo de Conocimiento.
 
 Cada N turnos de una conversación (`settings.auto_memory_turn_interval`), este módulo:
   1. Toma la ventana deslizante de los últimos N turnos (usuario + asistente).
   2. Filtra ventanas triviales (saludos, confirmaciones cortas) para evitar llamadas innecesarias.
   3. Invoca al LLM rápido (`purpose="fast"`) con un prompt estructurado para extraer
-     hechos, preferencias, decisiones, metas, entidades y relaciones atómicas.
-  4. Deduplica semánticamente contra el propio lote y contra memorias ya existentes en
+     unidades de conocimiento cohesionadas (no micro-hechos aislados): decisiones,
+     proyectos, preferencias, relaciones y aprendizajes con su contexto.
+  4. Clasifica entidades con una taxonomía rica (PERSON, PROJECT, TECHNOLOGY,
+     ORGANIZATION, GOAL, DECISION, PREFERENCE, etc.) y relaciones semánticas
+     específicas (USES, DEPENDS_ON, LEADS, DECIDED, PREFERS, PART_OF...).
+  5. Deduplica semánticamente contra el propio lote y contra memorias ya existentes en
      PostgreSQL/pgvector (`langchain_pg_embedding`) usando similitud coseno.
-  5. Persiste las memorias nuevas mediante `add_memory_to_vector_db(...)`.
-  6. Dispara `schedule_memory_graph_processing(account_id)` para crear los nodos `MEMORY`,
-     relaciones semánticas `MEMORY_*` y enlaces `MEMORY_MENTIONS` en Neo4j.
+  6. Persiste las memorias nuevas mediante `add_memory_to_vector_db(...)`.
+  7. Dispara `schedule_memory_graph_processing(account_id)` para crear los nodos `MEMORY`,
+     relaciones semánticas `MEMORY_*`, hubs de entidades tipadas y enlaces `MEMORY_MENTIONS`
+     en Neo4j.
 """
 
 import asyncio
@@ -29,6 +34,16 @@ from core.config import settings
 from core.database import SessionLocal
 from core.llm_manager import get_llm_for_user
 from core.memory_manager import add_memory_to_vector_db
+from core.memory_taxonomy import (
+    VALID_ENTITY_TYPES,
+    VALID_MEMORY_CATEGORIES,
+    format_entity_types_prompt,
+    format_memory_categories_prompt,
+    format_relation_types_prompt,
+    normalize_entity_type,
+    normalize_memory_category,
+    normalize_relation_type,
+)
 from utils.db_session import DBSession
 from utils.embeddings import get_embedding_model
 
@@ -41,28 +56,7 @@ VALID_MEMORY_TYPES = {
     "user_memory",
 }
 
-VALID_CATEGORIES = {
-    "fact",
-    "preference",
-    "goal",
-    "decision",
-    "person",
-    "project",
-    "technical",
-    "context",
-    "general",
-}
-
-VALID_ENTITY_TYPES = {
-    "PERSON",
-    "PROJECT",
-    "TECHNOLOGY",
-    "ORGANIZATION",
-    "CONCEPT",
-    "LOCATION",
-    "GOAL",
-    "EVENT",
-}
+VALID_CATEGORIES = set(VALID_MEMORY_CATEGORIES)
 
 # Lock por hilo para evitar extracciones concurrentes duplicadas en el mismo hilo
 _thread_extraction_locks: Dict[str, asyncio.Lock] = {}
@@ -71,16 +65,22 @@ _processed_turn_windows: set[Tuple[str, int]] = set()
 _MAX_TRACKED_WINDOWS = 2000
 
 
-CONVERSATIONAL_MEMORY_EXTRACTION_PROMPT = """Eres un especialista en extracción de memoria a largo plazo para un Grafo de Conocimiento personal.
-Analiza ÚNICAMENTE la ventana reciente de conversación proporcionada y extrae hechos, preferencias, decisiones, metas, proyectos, personas o conocimiento técnico duradero que valga la pena recordar y conectar en el grafo.
+CONVERSATIONAL_MEMORY_EXTRACTION_PROMPT = f"""Eres un arquitecto de conocimiento a largo plazo para un Grafo de Conocimiento personal.
+Analiza ÚNICAMENTE la ventana reciente de conversación proporcionada y construye unidades de conocimiento duraderas, cohesionadas y autosuficientes que merezca la pena recordar y conectar en el grafo.
+
+FILOSOFÍA DE EXTRACCIÓN (IMPORTANTE):
+- NO fragmentes una misma idea en varios micro-hechos atómicos. Agrupa los hechos relacionados de la conversación en UNA unidad de conocimiento con su contexto, motivación y consecuencias.
+- Cada unidad debe tener 2-4 oraciones claras y autosuficientes, con nombres explícitos (evita pronombres ambiguos como "eso", "él", "el sistema").
+- Distingue el tipo de conocimiento: hecho estable, preferencia, decisión, objetivo, proyecto, relación entre personas/equipos, aprendizaje técnico o insight de alto nivel.
+- Clasifica las entidades según lo que realmente son en el dominio, no como "CONCEPT" genérico si existe un tipo más preciso.
+- Conecta las entidades entre sí con relaciones semánticas específicas y direccionales; evita usar RELATED_TO salvo que ninguna otra relación aplique.
 
 Qué SÍ extraer:
-- Hechos personales o profesionales del usuario (rol, ubicación, organización, stack, contexto).
-- Preferencias y estilo de trabajo ("Prefiere respuestas concisas", "Usa FastAPI y Neo4j").
-- Decisiones tomadas o acuerdos alcanzados en la conversación ("Se decidió migrar KognitoAI a pgvector").
-- Proyectos, metas, tareas importantes o bloqueos mencionados.
-- Personas, equipos o entidades relevantes y su relación con el usuario o sus proyectos.
-- Convenciones o aprendizajes técnicos específicos del usuario/proyecto (`agent_memory`).
+- Hechos personales o profesionales relevantes (rol, ubicación, organización, stack, contexto).
+- Preferencias, estilos de trabajo y restricciones duraderas.
+- Decisiones, acuerdos, objetivos, proyectos, hitos o bloqueos con su contexto.
+- Personas, equipos, organizaciones, productos, tecnologías y sus relaciones.
+- Aprendizajes técnicos, metodologías, convenciones o insights que expliquen el porqué de algo.
 
 Qué NO extraer:
 - Saludos, agradecimientos, frases de relleno ("Hola", "Gracias", "Ok", "Perfecto").
@@ -88,31 +88,42 @@ Qué NO extraer:
 - Información efímera o trivial que no aporta valor futuro.
 - Explicaciones genéricas de conocimiento público que dio el asistente (salvo decisiones/acuerdos concretos).
 
+Tipos de entidad válidos (usa EXACTAMENTE uno de estos):
+{format_entity_types_prompt()}
+
+Tipos de relación válidos (usa EXACTAMENTE uno de estos; source y target deben ser entidades extraídas):
+{format_relation_types_prompt()}
+
+Categorías de unidad de conocimiento válidas (usa EXACTAMENTE una de estas):
+{format_memory_categories_prompt()}
+
 Reglas estrictas:
-1. Cada memoria debe ser atómica, autosuficiente y concisa (1-2 oraciones claras). Nombra explícitamente las entidades (evita pronombres ambiguos como "eso", "él", "el sistema").
-2. Para cada memoria, incluye en `entities` los nombres canónicos (1 a 5) de personas, proyectos, tecnologías, organizaciones, lugares, metas o conceptos clave mencionados, para poder conectar esta memoria con otras en el Grafo de Conocimiento.
-3. Si la memoria expresa una relación directa entre dos de esas entidades, inclúyela en `relations` (ej. `USES`, `LEADS`, `PART_OF`, `DEPENDS_ON`, `WORKS_AT`, `LOCATED_IN`, `TARGETS`, `DECIDED`, `RELATED_TO`).
-4. Máximo {max_items} memorias. Si no hay nada memorable, devuelve `{"memories": []}`.
-5. No inventes datos que no estén sustentados en la conversación.
-6. Responde EXCLUSIVAMENTE con un objeto JSON válido, sin texto adicional:
+1. Máximo {{max_items}} unidades de conocimiento. Si no hay nada memorable, devuelve {{"memories": []}}.
+2. Cada unidad debe incluir `title` breve y descriptivo (3-8 palabras), `content` cohesionado y `topic` canónico corto.
+3. Incluye entre 1 y 8 entidades por unidad, con nombre canónico, tipo de la taxonomía y una descripción breve cuando aporte contexto.
+4. Incluye las relaciones directas y específicas entre esas entidades (máximo 6). Usa el tipo más preciso de la taxonomía; no inventes relaciones que no se deduzcan del contenido.
+5. Usa `memory_type`: "user_memory_proactive_llm" para hechos/preferencias/contexto del usuario y "agent_memory" para conocimiento técnico, decisiones o aprendizajes del asistente.
+6. No inventes datos que no estén sustentados en la conversación.
+7. Responde EXCLUSIVAMENTE con un objeto JSON válido, sin texto adicional:
 
 ```json
-{
+{{
   "memories": [
-    {
-      "content": "Hecho conciso y autosuficiente con nombres explícitos.",
+    {{
+      "title": "Título breve de la unidad de conocimiento",
+      "content": "Unidad de conocimiento cohesionada de 2-4 oraciones con contexto y entidades explícitas.",
       "topic": "Tema canónico corto de 2-4 palabras",
-      "category": "fact | preference | goal | decision | person | project | technical | context",
+      "category": "fact | preference | goal | decision | person | project | technical | context | event | relationship | insight | task | skill | organization | location | metric",
       "memory_type": "user_memory_proactive_llm | agent_memory",
       "entities": [
-        {"name": "Nombre Canónico", "type": "PERSON | PROJECT | TECHNOLOGY | ORGANIZATION | CONCEPT | LOCATION | GOAL | EVENT"}
+        {{"name": "Nombre Canónico", "type": "PERSON | PROJECT | TECHNOLOGY | ORGANIZATION | PRODUCT | TOOL | CONCEPT | METHODOLOGY | LOCATION | EVENT | GOAL | TASK | DECISION | PREFERENCE | SKILL | DOCUMENT | METRIC", "description": "Breve contexto de la entidad"}}
       ],
       "relations": [
-        {"source": "Entidad Origen", "type": "USES", "target": "Entidad Destino", "description": "Relación breve"}
+        {{"source": "Entidad Origen", "type": "USES", "target": "Entidad Destino", "description": "Relación específica y concisa"}}
       ]
-    }
+    }}
   ]
-}
+}}
 ```
 """
 
@@ -200,8 +211,12 @@ def _build_window_transcript(
     return "\n".join(lines), total_user_chars
 
 
-def _normalize_extracted_entities(raw_entities: Any, max_entities: int = 6) -> List[Dict[str, str]]:
-    """Normaliza la lista de entidades extraídas por memoria."""
+def _normalize_extracted_entities(
+    raw_entities: Any,
+    max_entities: int = 8,
+    context: str = "",
+) -> List[Dict[str, str]]:
+    """Normaliza la lista de entidades extraídas por memoria usando la taxonomía rica."""
     if not isinstance(raw_entities, list):
         return []
 
@@ -210,14 +225,14 @@ def _normalize_extracted_entities(raw_entities: Any, max_entities: int = 6) -> L
     for ent in raw_entities:
         if len(entities) >= max_entities:
             break
+        description = ""
+        raw_type = ""
         if isinstance(ent, str):
             name = " ".join(ent.split()).strip()
-            ent_type = "CONCEPT"
         elif isinstance(ent, dict):
             name = " ".join(str(ent.get("name") or "").split()).strip()
-            raw_type = str(ent.get("type") or "CONCEPT").strip().upper()
-            raw_type = re.sub(r"[^A-Z0-9_]", "_", raw_type)
-            ent_type = raw_type if raw_type in VALID_ENTITY_TYPES else "CONCEPT"
+            raw_type = str(ent.get("type") or "").strip()
+            description = " ".join(str(ent.get("description") or "").split()).strip()[:200]
         else:
             continue
 
@@ -226,12 +241,16 @@ def _normalize_extracted_entities(raw_entities: Any, max_entities: int = 6) -> L
         norm_key = name.lower()
         if norm_key in seen_names or norm_key in {"usuario", "user", "asistente", "assistant", "general"}:
             continue
+        ent_type = normalize_entity_type(raw_type, name=name, context=f"{description} {context}")
         seen_names.add(norm_key)
-        entities.append({"name": name, "type": ent_type})
+        entry: Dict[str, str] = {"name": name, "type": ent_type}
+        if description:
+            entry["description"] = description
+        entities.append(entry)
     return entities
 
 
-def _normalize_extracted_relations(raw_relations: Any, max_relations: int = 5) -> List[Dict[str, str]]:
+def _normalize_extracted_relations(raw_relations: Any, max_relations: int = 6) -> List[Dict[str, str]]:
     """Normaliza tripletas explícitas entre entidades extraídas de una memoria."""
     if not isinstance(raw_relations, list):
         return []
@@ -245,8 +264,7 @@ def _normalize_extracted_relations(raw_relations: Any, max_relations: int = 5) -
             continue
         source = " ".join(str(rel.get("source") or "").split()).strip()
         target = " ".join(str(rel.get("target") or "").split()).strip()
-        rel_type = str(rel.get("type") or "RELATED_TO").strip().upper()
-        rel_type = re.sub(r"[^A-Z0-9_]", "_", rel_type).strip("_") or "RELATED_TO"
+        rel_type = normalize_relation_type(rel.get("type"))
         description = " ".join(str(rel.get("description") or "").split()).strip()[:200]
 
         if len(source) < 2 or len(target) < 2 or source.lower() == target.lower():
@@ -325,6 +343,7 @@ def _parse_extracted_memories(
         entities: List[Dict[str, str]] = []
         relations: List[Dict[str, str]] = []
 
+        title = ""
         if isinstance(item, str):
             content = " ".join(item.split()).strip()
             topic = "general"
@@ -333,11 +352,11 @@ def _parse_extracted_memories(
         elif isinstance(item, dict):
             content = " ".join(str(item.get("content") or "").split()).strip()
             topic = " ".join(str(item.get("topic") or "general").split()).strip()[:80] or "general"
-            raw_cat = str(item.get("category") or "general").strip().lower()
-            category = raw_cat if raw_cat in VALID_CATEGORIES else "general"
+            category = normalize_memory_category(item.get("category"))
             raw_type = str(item.get("memory_type") or "user_memory_proactive_llm").strip().lower()
             memory_type = raw_type if raw_type in VALID_MEMORY_TYPES else "user_memory_proactive_llm"
-            entities = _normalize_extracted_entities(item.get("entities"))
+            title = " ".join(str(item.get("title") or "").split()).strip()[:120]
+            entities = _normalize_extracted_entities(item.get("entities"), context=f"{title} {content}")
             relations = _normalize_extracted_relations(item.get("relations"))
         else:
             continue
@@ -352,6 +371,7 @@ def _parse_extracted_memories(
 
         entry: Dict[str, Any] = {
             "content": content,
+            "title": title or topic,
             "topic": topic,
             "category": category,
             "memory_type": memory_type,
@@ -598,6 +618,8 @@ async def extract_and_save_conversational_memories(
             saved_count = 0
             for mem in unique_memories:
                 extra_meta: Dict[str, Any] = {}
+                if mem.get("title"):
+                    extra_meta["title"] = mem["title"]
                 if mem.get("entities"):
                     extra_meta["entities"] = mem["entities"]
                 if mem.get("relations"):

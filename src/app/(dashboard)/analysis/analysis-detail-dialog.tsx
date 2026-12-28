@@ -1,3 +1,4 @@
+import { SaveToOnlyOfficeButton, getAnalysisFolderName } from '@/components/SaveToOnlyOfficeButton';
 import { ShareAnalysisDialog } from '@/components/ShareAnalysisDialog';
 import { MessageSquare } from 'lucide-react';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
@@ -47,7 +48,7 @@ export interface GapSource {
   title?: string;
   snippet?: string;
   relevance?: number;
-  type?: 'web' | 'document' | 'memory' | 'code' | 'database' | 'note' | 'graph';
+  type?: 'web' | 'document' | 'memory' | 'code' | 'database' | 'note' | 'graph' | 'academic';
 }
 
 export const GapSourceButton: React.FC<{ source: GapSource; citationNumber: number }> = ({ source, citationNumber }) => {
@@ -951,9 +952,12 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
     setDeleteError(null);
 
     try {
-      if (currentAnalysis.type === 'insight' || currentAnalysis.type === 'neural_insight' || currentAnalysis.type === 'proactive_insight') {
+      const isProactiveInsight =
+        currentAnalysis.source_table === 'proactive_insights' ||
+        (!currentAnalysis.source_table && /^\d+$/.test(String(currentAnalysis.id)));
+      if (isProactiveInsight) {
         await apiClient.delete('/api/delete-proactive-insight', {
-          data: { insight_id: currentAnalysis.id }
+          data: { insight_id: Number(currentAnalysis.id) }
         });
       } else {
         await apiClient.delete('/api/delete-analysis', {
@@ -1555,6 +1559,22 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
                   Ver Preguntas
                 </Button>
               )}
+              {currentAnalysis && (
+                <SaveToOnlyOfficeButton
+                  title={currentAnalysis.title || 'Análisis'}
+                  folderName={getAnalysisFolderName(
+                    currentAnalysis.type,
+                    (currentAnalysis.result as any) || (currentAnalysis.result_payload as any)
+                  )}
+                  content={
+                    currentAnalysis.full_data ||
+                    currentAnalysis.result_payload ||
+                    currentAnalysis.result ||
+                    currentAnalysis.summary
+                  }
+                  workspaceId={currentAnalysis.workspace_id || null}
+                />
+              )}
               <Button
                 variant="outline"
                 onClick={exportToPdf}
@@ -1580,9 +1600,12 @@ export const AnalysisDetailDialog: React.FC<AnalysisDetailDialogProps> = ({ anal
                     onClick={async () => {
                       if (confirm('¿Estás seguro de que deseas rechazar y eliminar este insight?')) {
                         try {
-                          if (currentAnalysis.type === 'insight' || currentAnalysis.type === 'neural_insight' || currentAnalysis.type === 'proactive_insight') {
+                          const isProactiveInsight =
+                            currentAnalysis.source_table === 'proactive_insights' ||
+                            (!currentAnalysis.source_table && /^\d+$/.test(String(currentAnalysis.id)));
+                          if (isProactiveInsight) {
                             await apiClient.delete('/api/delete-proactive-insight', { 
-                              data: { insight_id: currentAnalysis.id } 
+                              data: { insight_id: Number(currentAnalysis.id) } 
                             });
                           } else {
                             await apiClient.delete('/api/delete-analysis', { 

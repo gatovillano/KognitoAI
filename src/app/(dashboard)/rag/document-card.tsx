@@ -18,6 +18,7 @@ interface DocumentCardProps {
   onSummarize?: (doc: Document) => void;
   onExtractTitle: (doc: Document) => void;
   onMoveToCollection?: (doc: Document) => void;
+  onProcessGraph?: (doc: Document) => void;
 }
 
 export function DocumentCard({
@@ -30,6 +31,7 @@ export function DocumentCard({
   onSummarize,
   onExtractTitle,
   onMoveToCollection,
+  onProcessGraph,
 }: DocumentCardProps) {
   return (
     <Card className="flex flex-col h-full">
@@ -64,6 +66,11 @@ export function DocumentCard({
                 <DropdownMenuItem onClick={() => onSummarize(document)}>
                   <Sparkles className="mr-2 h-4 w-4" />
                   Resumir
+                </DropdownMenuItem>
+              )}
+              {onProcessGraph && (
+                <DropdownMenuItem onClick={() => onProcessGraph(document)}>
+                  Procesar a Grafo
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem onClick={() => onExtractTitle(document)}>

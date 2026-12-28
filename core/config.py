@@ -102,6 +102,12 @@ class Config:
         self.llm_request_timeout: int = int(os.getenv("LLM_REQUEST_TIMEOUT", 300)) # Nuevo: Tiempo de espera para las solicitudes al LLM en segundos
         self.llm_max_retries: int = int(os.getenv("LLM_MAX_RETRIES", 3)) # Nuevo: Número máximo de reintentos para llamadas al LLM
         self.max_agent_loops: int = int(os.getenv("MAX_AGENT_LOOPS", 0)) # Límite de iteraciones agénticas (0 o <= 0 = sin límite / desactivado)
+        # --- P1: Compactación de Contexto y Presupuesto por Turno ---
+        self.context_compaction_enabled: bool = os.getenv("CONTEXT_COMPACTION_ENABLED", "True").lower() in ('true', '1', 't')
+        self.context_keep_recent_tool_turns: int = max(1, int(os.getenv("CONTEXT_KEEP_RECENT_TOOL_TURNS", 5)))
+        self.context_compaction_token_threshold: int = max(0, int(os.getenv("CONTEXT_COMPACTION_TOKEN_THRESHOLD", 24000)))
+        self.context_compaction_summary_timeout: float = float(os.getenv("CONTEXT_COMPACTION_SUMMARY_TIMEOUT", 60.0))
+        self.max_turn_token_budget: int = max(0, int(os.getenv("MAX_TURN_TOKEN_BUDGET", 0))) # 0 = sin límite de presupuesto por turno
         self.agent_history_limit_default: int = int(os.getenv("AGENT_HISTORY_LIMIT_DEFAULT", 24))
         self.agent_history_limit_ollama: int = int(os.getenv("AGENT_HISTORY_LIMIT_OLLAMA", 24))
         self.thread_title_update_concurrency: int = max(1, int(os.getenv("THREAD_TITLE_UPDATE_CONCURRENCY", 3)))
@@ -110,10 +116,30 @@ class Config:
         # Permite que el agente extraiga y guarde memorias atómicas en la DB vectorial
         # y las integre automáticamente en el Grafo de Conocimiento (Neo4j) cada N turnos.
         self.auto_memory_extraction_enabled: bool = os.getenv("AUTO_MEMORY_EXTRACTION_ENABLED", "True").lower() in ('true', '1', 't')
-        self.auto_memory_turn_interval: int = max(1, int(os.getenv("AUTO_MEMORY_TURN_INTERVAL", 5)))
-        self.auto_memory_min_chars: int = max(0, int(os.getenv("AUTO_MEMORY_MIN_CHARS", 80)))
+        self.auto_memory_turn_interval: int = max(1, int(os.getenv("AUTO_MEMORY_TURN_INTERVAL", 1)))
+        self.auto_memory_min_chars: int = max(0, int(os.getenv("AUTO_MEMORY_MIN_CHARS", 20)))
         self.auto_memory_dedup_threshold: float = float(os.getenv("AUTO_MEMORY_DEDUP_THRESHOLD", 0.88))
         self.auto_memory_max_per_window: int = max(1, int(os.getenv("AUTO_MEMORY_MAX_PER_WINDOW", 5)))
+
+        # --- P2: Ciclo de Vida y Depreciación Activa de Memorias ---
+        self.memory_lifecycle_enabled: bool = os.getenv("MEMORY_LIFECYCLE_ENABLED", "True").lower() in ('true', '1', 't')
+        self.memory_exclude_superseded_in_search: bool = os.getenv("MEMORY_EXCLUDE_SUPERSEDED_IN_SEARCH", "True").lower() in ('true', '1', 't')
+        self.memory_contested_score_penalty: float = min(1.0, max(0.1, float(os.getenv("MEMORY_CONTESTED_SCORE_PENALTY", 0.75))))
+        self.memory_min_confidence_for_deprecation: float = float(os.getenv("MEMORY_MIN_CONFIDENCE_FOR_DEPRECATION", 0.70))
+
+        # --- P3: Compresión y Carga Progresiva de Skills Procedimentales ---
+        self.skill_prompt_compaction_enabled: bool = os.getenv("SKILL_PROMPT_COMPACTION_ENABLED", "True").lower() in ('true', '1', 't')
+        self.skill_prompt_max_total_chars: int = max(500, int(os.getenv("SKILL_PROMPT_MAX_TOTAL_CHARS", 6000)))
+        self.skill_prompt_max_chars_per_skill: int = max(300, int(os.getenv("SKILL_PROMPT_MAX_CHARS_PER_SKILL", 1800)))
+        self.skill_prompt_max_semantic_skills: int = max(1, int(os.getenv("SKILL_PROMPT_MAX_SEMANTIC_SKILLS", 3)))
+
+        # --- P4: Agentic Plan Caching y Memoria Experiencial ---
+        self.plan_cache_enabled: bool = os.getenv("PLAN_CACHE_ENABLED", "True").lower() in ('true', '1', 't')
+        self.plan_cache_min_tool_steps: int = max(1, int(os.getenv("PLAN_CACHE_MIN_TOOL_STEPS", 2)))
+        self.plan_cache_min_match_score: float = min(1.0, max(0.0, float(os.getenv("PLAN_CACHE_MIN_MATCH_SCORE", 0.45))))
+        self.plan_cache_ttl_seconds: int = max(60, int(os.getenv("PLAN_CACHE_TTL_SECONDS", 604800)))
+        self.plan_cache_max_plans_per_tenant: int = max(1, int(os.getenv("PLAN_CACHE_MAX_PLANS_PER_TENANT", 50)))
+        self.plan_cache_adapt_with_fast_llm: bool = os.getenv("PLAN_CACHE_ADAPT_WITH_FAST_LLM", "False").lower() in ('true', '1', 't')
 
         # --- Timeouts de herramientas / MCP ---
         # Sin estos límites, una herramienta MCP colgada (p.ej. Playwright
@@ -123,6 +149,7 @@ class Config:
         self.mcp_connect_timeout: int = int(os.getenv("MCP_CONNECT_TIMEOUT", 60))      # Timeout de conexión + initialize (s)
         self.mcp_call_timeout: int = int(os.getenv("MCP_CALL_TIMEOUT", 150))           # Timeout de cada call_tool MCP (s)
         self.mcp_list_tools_timeout: int = int(os.getenv("MCP_LIST_TOOLS_TIMEOUT", 45))  # Timeout de list_tools / load_mcp_tools (s)
+        self.graph_context_timeout: int = int(os.getenv("GRAPH_CONTEXT_TIMEOUT", 20))   # Timeout de recuperación automática del grafo (s)
         
         # --- Configuración de Rate Limiting y Tokens ---
         self.rate_limit_enabled: bool = os.getenv("RATE_LIMIT_ENABLED", "True").lower() in ('true', '1', 't')

@@ -27,6 +27,7 @@ export interface Collection {
   workspace_color?: string;
   parent_id?: string | null;
   subcollection_count?: number;
+  display_name?: string | null;
 }
 
 interface CollectionDisplayProps {
@@ -274,7 +275,7 @@ export const CollectionDisplay = ({
               <div className="h-10 w-10 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
                 <FolderKanban className="h-5 w-5 text-primary" />
               </div>
-              <span className="font-semibold text-lg whitespace-normal break-words flex-shrink min-w-0 text-wrap">{collection.name || collection.topic}</span>
+              <span className="font-semibold text-lg whitespace-normal break-words flex-shrink min-w-0 text-wrap">{collection.display_name || collection.name || collection.topic}</span>
               {collection.team_shared && (
                 <span className="text-blue-500" title="Compartido con equipo">👥</span>
               )}

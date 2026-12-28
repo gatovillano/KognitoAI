@@ -30,10 +30,13 @@ const getPhaseLabel = (phase: string) => {
         'conceptual_extracting_quotes': 'Extrayendo citas clave',
         'conceptual_thematic_relationships': 'Vinculando temas',
         'conceptual_idea_profiles': 'Perfilando ideas',
+        'extracting_titles': 'Extrayendo títulos',
         'searching': 'Buscando información',
         'reading': 'Leyendo contenido',
         'analyzing': 'Analizando datos',
         'summarizing': 'Sintetizando resultados',
+        'extracting_text': 'Extrayendo texto',
+        'indexing': 'Indexando en memoria',
         'saving_to_neo4j': 'Guardando en base de datos',
         'completed': 'Completado',
         'error': 'Error'
@@ -42,6 +45,12 @@ const getPhaseLabel = (phase: string) => {
 };
 
 const getGroupTitle = (tasks: GraphTask[]) => {
+    if (tasks.every(t => t.analysis_type === 'title_extraction')) {
+        return 'Extracción de Títulos';
+    }
+    if (tasks.every(t => t.analysis_type === 'memory')) {
+        return 'Añadiendo a Memoria';
+    }
     if (tasks.some(t => t.type === 'document' || t.analysis_type === 'document' || t.analysis_type === 'document_summary' || t.file_name)) {
         return 'Análisis de Documento';
     }
@@ -55,6 +64,12 @@ const getGroupTitle = (tasks: GraphTask[]) => {
 };
 
 const getTaskTitle = (task: GraphTask) => {
+    if (task.analysis_type === 'title_extraction') {
+        return task.file_name ? `Título: ${task.file_name}` : `Títulos: ${task.topic || 'documentos'}`;
+    }
+    if (task.analysis_type === 'memory') {
+        return `Memoria: ${task.file_name || task.topic || ''}`;
+    }
     if (task.file_name) {
         return `Documento: ${task.file_name}`;
     }

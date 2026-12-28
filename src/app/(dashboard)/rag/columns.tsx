@@ -33,7 +33,8 @@ export const getColumns = (
   onShare?: (doc: Document) => void,
   onExtractTitle?: (doc: Document) => void,
   onMoveToCollection?: (doc: Document) => void,
-  onSummarize?: (doc: Document) => void
+  onSummarize?: (doc: Document) => void,
+  onProcessGraph?: (doc: Document) => void
 ): ColumnDef<Document>[] => [
     {
       accessorKey: 'title',
@@ -85,7 +86,7 @@ export const getColumns = (
     {
       accessorKey: 'topic',
       header: () => <div className="hidden md:table-cell">Base de Conocimiento</div>,
-      cell: ({ row }) => <div className="hidden md:table-cell">{row.original.topic}</div>,
+      cell: ({ row }) => <div className="hidden md:table-cell">{(row.original as any).display_name || row.original.topic}</div>,
       enableSorting: true,
     },
     {
@@ -126,6 +127,11 @@ export const getColumns = (
               {onSummarize && (
                 <DropdownMenuItem onClick={() => onSummarize(document)}>
                   Resumir Documento
+                </DropdownMenuItem>
+              )}
+              {onProcessGraph && (
+                <DropdownMenuItem onClick={() => onProcessGraph(document)}>
+                  Procesar a Grafo
                 </DropdownMenuItem>
               )}
               {onShare && (

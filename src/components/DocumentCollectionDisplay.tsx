@@ -29,7 +29,7 @@ import { DraftDetailDialog } from '@/app/(dashboard)/analysis/draft-detail-dialo
 import UploadProgressIndicator, { UploadTask } from '@/components/UploadProgressIndicator';
 import { ShareDocumentDialog } from '@/app/(dashboard)/rag/share-document-dialog';
 import { CustomAnalysisDialog } from '@/app/(dashboard)/rag/custom-analysis-dialog';
-import { DatasetNameDialog } from '@/app/(dashboard)/rag/dataset-name-dialog';
+import { DatasetNameDialog, type GraphProcessingMode, type AnthropologicalModeOptions } from '@/app/(dashboard)/rag/dataset-name-dialog';
 import { AnthropologicalProcessDialog } from '@/app/(dashboard)/rag/anthropological-process-dialog';
 import { MoveToCollectionDialog } from '@/app/(dashboard)/rag/move-to-collection-dialog';
 import { CollectionSearch } from '@/components/CollectionSearch';
@@ -125,9 +125,12 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
   // Estado para el diálogo de configuración de grafo
   const [isAnthroDialogOpen, setIsAnthroDialogOpen] = useState(false);
   const [isDatasetDialogOpen, setIsDatasetDialogOpen] = useState(false);
+  const [processingDocumentName, setProcessingDocumentName] = useState<string | null>(null);
   const [processingTopic, setProcessingTopic] = useState<string | null>(null);
   const [processingWorkspaceId, setProcessingWorkspaceId] = useState<string | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
+
+  const resolvedCollectionName = collectionDataState?.display_name || collectionName || topic;
 
   const fetchPageData = useCallback(async () => {
     setIsLoading(true);
@@ -440,14 +443,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       addAnalysisTask({
         task_id: taskId,
         phase: 'initializing',
-        message: `Iniciando análisis de la colección "${collectionName || topic}"...`,
+        message: `Iniciando análisis de la colección "${resolvedCollectionName}"...`,
         progress_percent: 0,
         is_complete: false,
         has_error: false,
         topic: topic,
         type: 'collection'
       });
-      toast.info(`Análisis de la colección "${collectionName || topic}" iniciado.`);
+      toast.info(`Análisis de la colección "${resolvedCollectionName}" iniciado.`);
     } catch (error) { toast.error("No se pudo iniciar el análisis de la colección."); }
   };
 
@@ -501,7 +504,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
   useEffect(() => {
     if (!collectionPollingId) return;
 
-    let currentAnalysisText = `Analizando la colección "${collectionName || topic}"...`;
+    let currentAnalysisText = `Analizando la colección "${resolvedCollectionName}"...`;
     setAnalysisText(currentAnalysisText);
     setAnalysisProgress(null);
 
@@ -519,12 +522,12 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
           setCollectionPollingId(null);
 
           const analysisType = result?.analysis_metadata?.analysis_type || currentAnalysisType || 'collection';
-          let title = `Análisis de Colección: ${collectionName || topic}`;
+          let title = `Análisis de Colección: ${resolvedCollectionName}`;
           if (analysisType === 'semantic_summary') {
-            title = `Resumen Semántico: ${collectionName || topic}`;
+            title = `Resumen Semántico: ${resolvedCollectionName}`;
             toast.success("¡Resumen semántico completado!");
           } else if (analysisType === 'knowledge_graph_analysis') {
-            title = `Análisis de Grafo: ${collectionName || topic}`;
+            title = `Análisis de Grafo: ${resolvedCollectionName}`;
             toast.success("¡Análisis de grafo de conocimiento completado!");
           } else {
             toast.success("¡Análisis de colección completado!");
@@ -550,14 +553,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       } catch (err) { clearInterval(poller); setCollectionPollingId(null); toast.error("Error al consultar el análisis."); setAnalysisProgress(null); }
     }, 5000);
     return () => clearInterval(poller);
-  }, [collectionPollingId, fetchPageData, collectionName, topic, currentAnalysisType]);
+  }, [collectionPollingId, fetchPageData, resolvedCollectionName, currentAnalysisType]);
 
   // --- Handler para Extraer Títulos de la Colección ---
   const handleExtractTitles = async () => {
     if (docPollingId || collectionPollingId) { toast.info("Ya hay un análisis en progreso."); return; }
     try {
       const response = await apiClient.post('/api/documents/extract-title', { topic, ...(workspaceId && { workspace_id: workspaceId }) });
-      toast.info(`Extracción de títulos para la colección "${collectionName || topic}" iniciada.`);
+      toast.info(`Extracción de títulos para la colección "${resolvedCollectionName}" iniciada.`);
     } catch (error) { toast.error("No se pudo iniciar la extracción de títulos."); }
   };
 
@@ -581,14 +584,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       addAnalysisTask({
         task_id: taskId,
         phase: 'initializing',
-        message: `Generando resumen semántico de "${collectionName || topic}"...`,
+        message: `Generando resumen semántico de "${resolvedCollectionName}"...`,
         progress_percent: 0,
         is_complete: false,
         has_error: false,
         topic: topic,
         type: 'analysis'
       });
-      toast.info(`Resumen semántico de la colección "${collectionName || topic}" iniciado.`);
+      toast.info(`Resumen semántico de la colección "${resolvedCollectionName}" iniciado.`);
     } catch (error) { toast.error("No se pudo iniciar el resumen semántico de la colección."); }
   };
 
@@ -601,8 +604,21 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
     }
     setProcessingTopic(topic);
     setProcessingWorkspaceId(workspaceId || null);
+    setProcessingDocumentName(null);
     setIsDatasetDialogOpen(true);
   };
+
+  // --- Handler para Procesar un Documento Individual a Grafo ---
+  const handleProcessDocumentToGraph = useCallback((doc: Document) => {
+    if (isProcessingKnowledgeGraph) {
+      toast.info("Ya hay un procesamiento de grafo en progreso.");
+      return;
+    }
+    setProcessingTopic(topic);
+    setProcessingWorkspaceId(workspaceId || null);
+    setProcessingDocumentName(doc.file_name);
+    setIsDatasetDialogOpen(true);
+  }, [isProcessingKnowledgeGraph, topic, workspaceId]);
 
   // --- Handler para Procesar Grafo Antropológico (1:N) ---
   const handleProcessAnthropologicalGraph = () => {
@@ -699,12 +715,26 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
     }
   };
 
-  const handleConfirmProcessGraph = async (datasetName: string, mode: 'hybrid' | 'conceptual') => {
+  const handleConfirmProcessGraph = async (
+    datasetName: string,
+    mode: GraphProcessingMode,
+    anthroOptions?: AnthropologicalModeOptions
+  ) => {
     setIsProcessingKnowledgeGraph(true);
+    const modeLabel =
+      mode === 'hybrid'
+        ? 'Estándar'
+        : mode === 'conceptual'
+          ? 'Conceptual'
+          : 'Codificación y categorización';
+    const targetLabel = processingDocumentName
+      ? `el documento "${processingDocumentName}"`
+      : processingTopic
+        ? `"${processingTopic}"`
+        : 'la colección';
+
     const toastId = toast.loading(
-      processingTopic
-        ? `Procesando grafo de conocimiento para "${processingTopic}" (Modo: ${mode === 'hybrid' ? 'Estándar' : 'Conceptual'})...`
-        : `Procesando grafo global (Modo: ${mode === 'hybrid' ? 'Estándar' : 'Conceptual'})...`
+      `Procesando grafo de conocimiento para ${targetLabel} (Modo: ${modeLabel})...`
     );
 
     try {
@@ -723,14 +753,30 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       });
 
       // Determinar qué endpoint usar basado en el modo
-      if (mode === 'conceptual') {
+      if (mode === 'anthropological') {
+        const response = await apiClient.post('/api/knowledge-graph/process-anthropological', {
+          workspace_id: processingWorkspaceId || undefined,
+          topic: processingTopic || undefined,
+          document_name: processingDocumentName || undefined,
+          dataset_name: datasetName,
+          theoretical_framework: anthroOptions?.theoreticalFramework || 'Análisis cualitativo general',
+          research_question: anthroOptions?.researchQuestion || undefined,
+          hypothesis: anthroOptions?.hypothesis || undefined,
+        });
+        const realTaskId = response.data?.data?.task_id || response.data?.task_id;
+        if (realTaskId) {
+          updateAnalysisTask(tempTaskId, { task_id: realTaskId });
+        }
+      } else if (mode === 'conceptual') {
         // Modo Conceptual: Usar la herramienta de Procesamiento Conceptual
         const payload = {
           tool_name: "conceptual_processing",
           action: "process_documents",
           dataset_name: datasetName,  // Nombre para organizar el grafo
           topic: processingTopic || undefined,  // Nombre de la colección para filtrar documentos
-          document_titles: documents.map(doc => doc.file_name), // Pasa los títulos de los documentos
+          document_titles: processingDocumentName
+            ? [processingDocumentName]
+            : documents.map(doc => doc.file_name), // Pasa el documento individual o los títulos de la colección
           workspace_id: processingWorkspaceId || undefined,  // Workspace de la colección específica
           task_id: tempTaskId, // Pasar el ID temporal para seguimiento
           background: true     // Forzar ejecución en background
@@ -747,6 +793,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
           workspace_id: processingWorkspaceId || undefined,
           dataset_name: datasetName,
           topic: processingTopic || undefined,  // Filtrar por colección específica
+          document_name: processingDocumentName || undefined, // Filtrar por documento individual si aplica
           force_reprocess: true
         });
         
@@ -763,6 +810,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       console.error(error);
       toast.error("Error al iniciar el procesamiento del grafo.", { id: toastId });
     } finally {
+      setProcessingDocumentName(null);
       setProcessingTopic(null);
       setProcessingWorkspaceId(null);
     }
@@ -779,14 +827,14 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       addAnalysisTask({
         task_id: taskId,
         phase: 'initializing',
-        message: `Iniciando análisis de grafo para "${collectionName || topic}"...`,
+        message: `Iniciando análisis de grafo para "${resolvedCollectionName}"...`,
         progress_percent: 0,
         is_complete: false,
         has_error: false,
         topic: topic,
         type: 'graph'
       });
-      toast.info(`Análisis de Grafo de Conocimiento para la colección "${collectionName || topic}" iniciado.`);
+      toast.info(`Análisis de Grafo de Conocimiento para la colección "${resolvedCollectionName}" iniciado.`);
     } catch (error) { toast.error("No se pudo iniciar el análisis de grafo de conocimiento."); }
   };
 
@@ -804,8 +852,9 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       setDocumentToMove(doc);
       setIsMoveOpen(true);
     },
-    handleSummarizeDocument
-  ), [handleAnalyzeDocument, handleExtractTitleForDocument, handleSummarizeDocument]);
+    handleSummarizeDocument,
+    handleProcessDocumentToGraph
+  ), [handleAnalyzeDocument, handleExtractTitleForDocument, handleSummarizeDocument, handleProcessDocumentToGraph]);
 
   const router = useRouter();
 
@@ -834,7 +883,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       </div>
       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-6 gap-4">
         <div className="flex items-center gap-2"> {/* New div for title and tooltip */}
-          {collectionName && <h1 className="text-2xl font-bold">{collectionName}</h1>}
+          {resolvedCollectionName && <h1 className="text-2xl font-bold">{resolvedCollectionName}</h1>}
           {collectionDescription && (
             <TooltipProvider>
               <Tooltip>
@@ -898,7 +947,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleProcessAnthropologicalGraph} disabled={isProcessingKnowledgeGraph}>
                 <BookMarked className="mr-2 h-4 w-4 text-indigo-500" />
-                <span className="font-medium text-indigo-600 dark:text-indigo-400">Grafo Antropológico (1:N)</span>
+                <span className="font-medium text-indigo-600 dark:text-indigo-400">Codificación y categorización</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleKnowledgeGraphAnalysis} disabled={!!docPollingId || !!collectionPollingId}>
                 <Brain className="mr-2 h-4 w-4" />
@@ -958,6 +1007,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
                       setDocumentToMove(doc);
                       setIsMoveOpen(true);
                     }}
+                    onProcessGraph={handleProcessDocumentToGraph}
                   />
                 ))}
               </div>
@@ -1002,6 +1052,7 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
                   collection={{
                     topic: sc.topic || '',
                     name: sc.name || sc.topic || 'Sin nombre',
+                    display_name: sc.display_name ?? null,
                     document_count: sc.document_count ?? 0,
                     subcollection_count: sc.subcollection_count ?? 0,
                     description: typeof sc.description === 'string' ? sc.description : (typeof (sc.description as any) === 'object' && sc.description !== null && 'description' in (sc.description as any) ? String((sc.description as any).description) : (sc.description ? JSON.stringify(sc.description) : 'Sin descripción')),
@@ -1274,9 +1325,13 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
 
       <DatasetNameDialog
         isOpen={isDatasetDialogOpen}
-        onOpenChange={setIsDatasetDialogOpen}
+        onOpenChange={(open) => {
+          setIsDatasetDialogOpen(open);
+          if (!open) setProcessingDocumentName(null);
+        }}
         onConfirm={handleConfirmProcessGraph}
         defaultTopic={processingTopic}
+        documentName={processingDocumentName}
         workspaceId={processingWorkspaceId || undefined}
       />
 
@@ -1307,12 +1362,12 @@ export function DocumentCollectionDisplay({ topic, workspaceId, collectionName, 
       <ContextualChat
         isOpen={isChatOpen}
         onClose={() => setIsChatOpen(false)}
-        title={collectionName || topic}
+        title={resolvedCollectionName}
         context={{
           type: 'collection',
           id: topic,
           snapshot: {
-            name: collectionName || topic,
+            name: resolvedCollectionName,
             document_count: documents.length,
             workspace_id: workspaceId
           }

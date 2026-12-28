@@ -11,6 +11,7 @@ import { DocumentCollectionDisplay } from '@/components/DocumentCollectionDispla
 
 interface Collection {
   topic: string;
+  display_name?: string | null;
   document_count: number;
   description?: string;
   team_shared?: boolean;
@@ -61,7 +62,7 @@ export default function WorkspaceCollectionDetailPage({ params }: PageProps) {
       <DocumentCollectionDisplay
         topic={collectionData.topic}
         workspaceId={workspaceId}
-        collectionName={collectionData.topic}
+        collectionName={collectionData.display_name || collectionData.topic}
         backButtonText="Volver al Workspace"
         backButtonHref={`/workspaces/${workspaceId}`}
       />

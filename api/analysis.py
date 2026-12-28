@@ -1,7 +1,7 @@
 import logging
 from langchain_core.messages import HumanMessage
 import uuid
-from typing import List, Optional, cast, Dict
+from typing import List, Optional, cast, Dict, Union
 import asyncio
 from datetime import datetime, timedelta, timezone
 
@@ -156,6 +156,23 @@ async def list_all_user_documents(account_id: str, topic: Optional[str] = None, 
     """
     Combina documentos regulares y documentos de GitHub para un usuario.
     """
+    # Si el topic es el nombre legible de una carpeta (renombrada), resolverlo a 'oo:folder:<uuid>'
+    if topic and not topic.startswith("oo:folder:"):
+        try:
+            from core.database import DocumentFolder
+            async with DBSession(SessionLocal) as db_f: # type: ignore
+                fq = select(DocumentFolder.id).where(
+                    DocumentFolder.account_id == uuid.UUID(account_id),
+                    DocumentFolder.name == topic,
+                )
+                if workspace_id:
+                    fq = fq.where(DocumentFolder.workspace_id == uuid.UUID(workspace_id))
+                folder_id = (await db_f.execute(fq)).scalars().first()
+            if folder_id:
+                topic = f"oo:folder:{folder_id}"
+        except Exception as e:
+            logger.warning(f"No se pudo resolver el nombre de carpeta '{topic}' a topic: {e}")
+
     # Obtener documentos regulares, pasando el topic y workspace_id para filtrar en la BD
     regular_docs = await list_user_documents(account_id=account_id, topic=topic, workspace_id=workspace_id)
     
@@ -316,7 +333,7 @@ class DeleteAnalysisRequest(BaseModel):
     task_id: uuid.UUID
 
 class DeleteProactiveInsightRequest(BaseModel):
-    insight_id: int
+    insight_id: Union[int, str]
 
 @router.delete("/delete-analysis", summary="Eliminar un análisis guardado")
 async def delete_analysis_endpoint(
@@ -355,16 +372,40 @@ async def delete_proactive_insight_endpoint(
     """
     account_uuid = uuid.UUID(current_account_id)
     
-    insight = await db.get(ProactiveInsight, req.insight_id)
-    if insight is None:
-        raise HTTPException(status_code=404, detail="Insight no encontrado.")
-    
-    if str(insight.account_id) != str(account_uuid):
-        raise HTTPException(status_code=403, detail="Insight no pertenece al usuario.")
-    
-    await db.delete(insight)
+    # Si el ID es un entero (o string numérico), buscar en ProactiveInsight
+    insight_int_id: Optional[int] = None
+    if isinstance(req.insight_id, int):
+        insight_int_id = req.insight_id
+    elif isinstance(req.insight_id, str) and req.insight_id.isdigit():
+        insight_int_id = int(req.insight_id)
+
+    if insight_int_id is not None:
+        insight = await db.get(ProactiveInsight, insight_int_id)
+        if insight is None:
+            raise HTTPException(status_code=404, detail="Insight no encontrado.")
+        
+        if str(insight.account_id) != str(account_uuid):
+            raise HTTPException(status_code=403, detail="Insight no pertenece al usuario.")
+        
+        await db.delete(insight)
+        await db.commit()
+        return {"message": f"Insight con ID {insight_int_id} eliminado correctamente."}
+
+    # Fallback: si el cliente envió un UUID (ej. un insight guardado en AnalysisTask)
+    try:
+        task_uuid = uuid.UUID(str(req.insight_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ID de insight inválido. Debe ser un entero o un UUID válido.")
+
+    task = await db.get(AnalysisTask, task_uuid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Insight/Análisis no encontrado.")
+    if str(task.account_id) != str(account_uuid):
+        raise HTTPException(status_code=403, detail="Insight/Análisis no pertenece al usuario.")
+
+    await db.delete(task)
     await db.commit()
-    return {"message": f"Insight con ID {req.insight_id} eliminado correctamente."}
+    return {"message": f"Insight/Análisis con ID {task_uuid} eliminado correctamente."}
 
 class AcceptProactiveInsightRequest(BaseModel):
     insight_id: int
@@ -663,12 +704,68 @@ async def get_dashboard_insights(
     if semantic_payload_for_grouped_topics and "grouped_topics" in semantic_payload_for_grouped_topics:
         grouped_topics_from_semantic = semantic_payload_for_grouped_topics["grouped_topics"]
         if grouped_topics_from_semantic:
-            # Si hay temas agrupados del análisis semántico, los usamos.
-            # Asegurarse de que cada elemento en top_topics_for_chart tenga el campo 'quotes'
+            # Construir índice normalizado de citas por tema para cruzarlas con cada sub-tema agrupado
+            normalized_topics_map = {
+                k.strip().lower(): v["quotes"]
+                for k, v in all_topics_with_quotes.items()
+                if isinstance(k, str) and v.get("quotes")
+            }
+
+            enriched_grouped_topics = []
             for topic_item in grouped_topics_from_semantic:
-                if "quotes" not in topic_item:
-                    topic_item["quotes"] = [] # Añadir un array vacío si no existen citas
-            top_topics_for_chart = grouped_topics_from_semantic
+                item = dict(topic_item) if isinstance(topic_item, dict) else {"topic": str(topic_item)}
+                combined_quotes = list(item.get("quotes") or item.get("citations") or [])
+                seen_quote_texts = {
+                    (q.get("quote") if isinstance(q, dict) else str(q))
+                    for q in combined_quotes
+                }
+
+                subtopic_quotes = {}
+                for sub_topic in (item.get("topics") or []):
+                    if not isinstance(sub_topic, str):
+                        continue
+                    sub_key = sub_topic.strip().lower()
+                    matched_quotes = []
+
+                    # 1. Coincidencia exacta (normalizada)
+                    if sub_key in normalized_topics_map:
+                        matched_quotes.extend(normalized_topics_map[sub_key])
+                    else:
+                        # 2. Coincidencia parcial por inclusión de texto
+                        for orig_key, orig_quotes in normalized_topics_map.items():
+                            if sub_key in orig_key or orig_key in sub_key:
+                                matched_quotes.extend(orig_quotes)
+
+                    # Deduplicar citas para este sub-tema
+                    unique_sub_quotes = []
+                    seen_sub = set()
+                    for q in matched_quotes:
+                        q_text = q.get("quote") if isinstance(q, dict) else str(q)
+                        if q_text and q_text not in seen_sub:
+                            unique_sub_quotes.append(q)
+                            seen_sub.add(q_text)
+                        if q_text and q_text not in seen_quote_texts:
+                            combined_quotes.append(q)
+                            seen_quote_texts.add(q_text)
+
+                    subtopic_quotes[sub_topic] = unique_sub_quotes
+
+                # También revisar si el título del grupo coincide directamente con algún tema extraído
+                group_title = item.get("topic")
+                if isinstance(group_title, str):
+                    group_key = group_title.strip().lower()
+                    if group_key in normalized_topics_map:
+                        for q in normalized_topics_map[group_key]:
+                            q_text = q.get("quote") if isinstance(q, dict) else str(q)
+                            if q_text and q_text not in seen_quote_texts:
+                                combined_quotes.append(q)
+                                seen_quote_texts.add(q_text)
+
+                item["subtopic_quotes"] = subtopic_quotes
+                item["quotes"] = combined_quotes
+                enriched_grouped_topics.append(item)
+
+            top_topics_for_chart = enriched_grouped_topics
             logger.info(f"Usando temas agrupados por análisis semántico para account {current_account_id}.")
         else:
             logger.info(f"Análisis semántico de temas agrupados encontrado, pero 'grouped_topics' está vacío. Manteniendo key_topics_for_dashboard.")
@@ -1238,16 +1335,32 @@ async def run_collection_analysis_and_save(task_id: str, account_id: str, topic:
                 topic=topic,
             )
 
+            empty_docs = []
             for doc_meta in filtered_doc_list:
                 content = await get_full_document_content(account_id, doc_meta['file_name'])
-                if content:
+                if content and content.strip():
                     all_docs_in_topic.append({
                         "title": doc_meta.get('title', doc_meta['file_name']),
                         "content": content
                     })
+                else:
+                    empty_docs.append(doc_meta['file_name'])
 
             if not all_docs_in_topic:
-                raise ValueError(f"No se encontraron documentos con contenido en la colección '{topic}'.")
+                if not filtered_doc_list:
+                    logger.error(
+                        f"Análisis de colección '{topic}': 0 documentos listados "
+                        f"(account={account_id}, workspace={workspace_id}). Revisar topic/workspace."
+                    )
+                    raise ValueError(
+                        f"La colección '{topic}' no tiene documentos en este workspace "
+                        f"(workspace_id={workspace_id}). Verifica el nombre de la colección y el workspace activo."
+                    )
+                logger.error(f"Análisis de colección '{topic}': {len(empty_docs)} documentos sin chunks: {empty_docs[:10]}")
+                raise ValueError(
+                    f"Se encontraron {len(filtered_doc_list)} documentos en la colección '{topic}', "
+                    f"pero ninguno tiene contenido indexado (¿falló la ingesta/embeddings?)."
+                )
 
             # ── FASE 2: Análisis semántico (con ticker de progreso) ────────
             # Como el LLM es una única llamada larga sin checkpoints internos,

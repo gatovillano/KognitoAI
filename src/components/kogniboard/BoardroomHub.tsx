@@ -23,6 +23,13 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   Building2,
   Plus,
   Video,
@@ -675,33 +682,42 @@ export const BoardroomHub: React.FC = () => {
                 <Volume2 className="h-3.5 w-3.5" />
                 Voz {elevenlabsStatus?.configured ? 'ElevenLabs + Kokoro' : ttsOnline ? 'online' : 'fallback'}
               </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
-                onClick={() => setElevenlabsSettingsOpen(true)}
-                title="Configurar la API key de ElevenLabs de tu cuenta"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                API ElevenLabs
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 gap-1.5 rounded-lg px-2.5 text-muted-foreground hover:text-foreground"
-                onClick={() => {
-                  setAppDownloadUrl(`${window.location.origin}/api/kogniboard/app-download`);
-                  setShowAppDownload(true);
-                }}
-                title="Descargar la app Android de KogniBoard"
-              >
-                <Smartphone className="h-3.5 w-3.5" />
-                App Android
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button className="kb-cta-primary gap-1.5 rounded-lg px-3.5">
+                    Acciones
+                    <ChevronDown className="h-4 w-4 opacity-80" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <DropdownMenuItem
+                    onClick={() => setShowNewCompany(true)}
+                    className="gap-2 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Nuevo Equipo
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => setElevenlabsSettingsOpen(true)}
+                    className="gap-2 cursor-pointer"
+                  >
+                    <KeyRound className="h-4 w-4" />
+                    API ElevenLabs
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setAppDownloadUrl(`${window.location.origin}/api/kogniboard/app-download`);
+                      setShowAppDownload(true);
+                    }}
+                    className="gap-2 cursor-pointer"
+                  >
+                    <Smartphone className="h-4 w-4" />
+                    App Android
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-            <Button onClick={() => setShowNewCompany(true)} className="kb-cta-primary gap-2 rounded-lg px-4">
-              <Plus className="h-4 w-4" /> Nuevo Equipo
-            </Button>
           </div>
         </div>
       </header>

@@ -5,6 +5,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
+import { SaveToOnlyOfficeButton } from '@/components/SaveToOnlyOfficeButton';
 import { BarChart3, Brain, TrendingUp, Hash, Users, Target } from 'lucide-react';
 
 interface SemanticTopicsAnalysisDialogProps {
@@ -38,6 +39,15 @@ export function SemanticTopicsAnalysisDialog({
             Análisis Semántico de Temas
           </DialogTitle>
         </DialogHeader>
+        <div className="flex justify-end">
+          <SaveToOnlyOfficeButton
+            size="sm"
+            title={'Análisis Semántico de Temas'}
+            folderName={'Análisis Semántico'}
+            content={analysisResult}
+            workspaceId={null}
+          />
+        </div>
         
         <ScrollArea className="max-h-[70vh]">
           <div className="space-y-6 p-1">

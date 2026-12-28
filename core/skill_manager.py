@@ -320,6 +320,31 @@ class SkillManager:
             import numpy as _np3
             self._skill_md_embeddings_dict[cache_key] = _np3.zeros((0, 384), dtype=_np3.float32)
 
+    async def get_full_skill_manual(
+        self,
+        skill_id: str,
+        account_id: Optional[str] = None,
+        workspace_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Recupera el manual completo (sin truncar) de una skill por `id` o `name` normalizado
+        para carga progresiva bajo demanda (P3).
+        """
+        if not skill_id or not str(skill_id).strip():
+            return None
+
+        target = str(skill_id).strip().lower()
+        target_norm = target.replace("_skill", "").replace("-skill", "")
+
+        all_mds = await self._load_skill_markdowns(account_id, workspace_name)
+        for s in all_mds:
+            sid = str(s.get("id") or "").strip().lower()
+            sname = str(s.get("name") or "").strip().lower()
+            sid_norm = sid.replace("_skill", "").replace("-skill", "")
+            if target in (sid, sname, sid_norm) or target_norm in (sid, sname, sid_norm):
+                return dict(s)
+        return None
+
     async def search_skills_semantic(
         self,
         query: str,
@@ -876,8 +901,16 @@ class SkillManager:
                             sys.modules[parent_path] = dummy
                         else:
                             importlib.import_module(parent_path)
-                    except Exception as e:
-                        logger.debug(f"Could not preemptively import parent package {parent_path}: {e}")
+                    except Exception:
+                        # Fallback: registrar módulo dummy para que importlib.reload/exec_module
+                        # no fallen con "parent not in sys.modules" en paquetes de skills dinámicas.
+                        try:
+                            import types as _types
+                            dummy = _types.ModuleType(parent_path)
+                            dummy.__path__ = []
+                            sys.modules[parent_path] = dummy
+                        except Exception as e:
+                            logger.debug(f"Could not preemptively register parent package {parent_path}: {e}")
 
             is_reload = module_path in sys.modules
             
@@ -894,7 +927,19 @@ class SkillManager:
                     else:
                         importlib.reload(module)
                 else:
-                    importlib.reload(module)
+                    try:
+                        importlib.reload(module)
+                    except Exception:
+                        # Fallback: recarga por ruta (padre no registrado / paquete dinámico).
+                        if file_path and os.path.exists(file_path):
+                            spec = importlib.util.spec_from_file_location(module_path, file_path)
+                            if spec is not None and spec.loader is not None:
+                                spec.loader.exec_module(module)
+                                logger.debug(f"🔄 Module reloaded from file path fallback: {module_path}")
+                            else:
+                                raise
+                        else:
+                            raise
                 logger.debug(f"🔄 Module reloaded: {module_path}")
             else:
                 try:

@@ -28,6 +28,17 @@ const detectSourceType = (url: string, rawType: string | undefined, metadata: Re
   const isHttp = Boolean(url && (url.startsWith('http://') || url.startsWith('https://')));
   const isGithub = Boolean(isHttp && url.includes('github.com'));
 
+  const knownTypes = ['web', 'document', 'memory', 'code', 'database', 'graph', 'note', 'github', 'academic'];
+
+  // Las fuentes verificadas por academic_citation_verifier son académicas, no RAG local.
+  if (
+    metadata.academic_verified ||
+    metadata.source_origin === 'academic' ||
+    url.startsWith('academic://')
+  ) {
+    return 'academic';
+  }
+
   // REGLA CRÍTICA: Si rawType vino como 'web' pero la URL NO es HTTP/HTTPS, fue mal clasificada por el backend.
   // Las fuentes locales (UUIDs de documentos, notas, memorias) nunca son web.
   if (rawType === 'web' && !isHttp) {
@@ -38,7 +49,6 @@ const detectSourceType = (url: string, rawType: string | undefined, metadata: Re
   }
 
   // Explicit type from backend takes priority if it's a known valid value
-  const knownTypes = ['web', 'document', 'memory', 'code', 'database', 'graph', 'note', 'github'];
   if (rawType && knownTypes.includes(rawType)) {
     if (rawType === 'github') return 'github';
     if (rawType === 'web' && isHttp) return isGithub ? 'github' : 'web';
@@ -80,6 +90,8 @@ const normalizeSource = (rawSource: any, fallbackIndex: number): Source => {
       } catch {
         title = 'Fuente Web';
       }
+    } else if (detectedType === 'academic') {
+      title = metadata.file_name || 'Fuente académica';
     } else if (detectedType === 'document') {
       title = metadata.file_name || 'Documento local';
     } else if (detectedType === 'note') {
@@ -165,14 +177,19 @@ export const processMessageWithCitations = (text: string | any[], allSources: So
     }
   });
 
-  // Soporta citas individuales [1], agrupadas [1,2,3] y con espacios [1, 2]
-  const citationRegex = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
+  // Soporta citas individuales [1], agrupadas [1,2,3] y con espacios [1, 2].
+  // Omite bloques de código (```...```) y código inline (`...`) para no interpretar
+  // índices como arr[1] como citas de fuentes.
+  const citationRegex = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)|\[(\d+(?:\s*,\s*\d+)*)\]/g;
   let match: RegExpExecArray | null;
 
   while ((match = citationRegex.exec(textString)) !== null) {
+    if (match[1]) {
+      continue;
+    }
     const fullMatch = match[0];
     const index = match.index!;
-    const nums = match[1].split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+    const nums = match[2].split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
 
     // Resolver todas las fuentes del grupo
     const resolvedGroup: Array<{ source: Source; citationNumber: number; sourceIndex: number }> = [];

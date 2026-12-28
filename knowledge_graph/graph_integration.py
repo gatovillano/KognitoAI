@@ -127,7 +127,7 @@ class GraphIntegration:
         except Exception as e:
             logger.error(f"❌ Error creando índices full-text: {e}", exc_info=True)
 
-    async def process_documents(self, db_session: AsyncSession, documents: List[Dict[str, Any]], dataset_name: str = "default", account_id: Optional[str] = None, processing_mode: Literal["conceptual", "hybrid"] = "conceptual", topic: Optional[str] = None, workspace_id: Optional[str] = None, task_id: Optional[str] = None) -> Dict[str, Any]:
+    async def process_documents(self, db_session: AsyncSession, documents: List[Dict[str, Any]], dataset_name: str = "default", account_id: Optional[str] = None, processing_mode: Literal["conceptual", "hybrid"] = "conceptual", topic: Optional[str] = None, workspace_id: Optional[str] = None, task_id: Optional[str] = None, document_name: Optional[str] = None) -> Dict[str, Any]:
         """
         Procesa documentos usando un enfoque híbrido o conceptual.
 
@@ -260,8 +260,8 @@ class GraphIntegration:
                 5
             )
             
-            logger.info(f"🔍 Buscando documentos en base de datos para account_id: {account_id}, topic: {topic}, workspace_id: {workspace_id}")
-            documents = await self._fetch_documents_from_db(db_session, account_id, topic, workspace_id)
+            logger.info(f"🔍 Buscando documentos en base de datos para account_id: {account_id}, topic: {topic}, workspace_id: {workspace_id}, document_name: {document_name}")
+            documents = await self._fetch_documents_from_db(db_session, account_id, topic, workspace_id, document_name=document_name)
             
             tracker.update_phase(
                 ProcessingPhase.FETCHING_DOCUMENTS,
@@ -464,7 +464,7 @@ class GraphIntegration:
             "processed_at": datetime.now().isoformat()
         }
 
-    async def _fetch_documents_from_db(self, db_session: AsyncSession, account_id: str, topic: Optional[str] = None, workspace_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    async def _fetch_documents_from_db(self, db_session: AsyncSession, account_id: str, topic: Optional[str] = None, workspace_id: Optional[str] = None, document_name: Optional[str] = None) -> List[Dict[str, Any]]:
         """Busca documentos en la base de datos PostgreSQL."""
         import sqlalchemy
         from urllib.parse import unquote
@@ -484,6 +484,8 @@ class GraphIntegration:
 
             if decoded_topic:
                 filters.append("topic = :topic")
+            if document_name:
+                filters.append("cmetadata->>'file_name' = :document_name")
 
             where_clause = " AND ".join(filters)
 
@@ -508,6 +510,8 @@ class GraphIntegration:
                 params['workspace_id'] = workspace_id
             if decoded_topic:
                 params['topic'] = decoded_topic
+            if document_name:
+                params['document_name'] = document_name
 
             result = await db_session.execute(query, params)
             documents = []

@@ -472,27 +472,23 @@ Usa esta información para responder preguntas sobre el tiempo, programar evento
 
         procedural_instructions = ""
         if relevant_skills is not None and len(relevant_skills) > 0:
-            procedural_parts = ["\n\n<b>📝 MANUAL DE SKILLS Y PROCEDIMIENTOS RELEVANTES (SOPs):</b>"]
-            procedural_parts.append(
-                "Has recibido pautas de comportamiento y procedimientos adicionales que se adaptan a la consulta del usuario. "
-                "DEBES seguirlos estrictamente cuando sea aplicable.\n\n"
-                "⚠️ **REGLA CRÍTICA DE EJECUCIÓN PROCEDIMENTAL:**\n"
-                "Estas skills son manuales de instrucciones en texto plano (SOPs), NO son funciones JSON. "
-                "Para llevar a cabo las acciones que dictan (como instalar paquetes, editar código, navegar por la web o ejecutar scripts), "
-                "DEBES usar tus herramientas genéricas existentes (ej. `execute_command` para comandos de terminal, "
-                "`advanced_file_editor` para modificar código, etc.). NUNCA intentes invocar el nombre de la skill como si fuera una herramienta JSON."
+            from core.config import settings
+            from core.skill_compactor import format_procedural_skills_block
+
+            procedural_instructions, skill_stats = format_procedural_skills_block(
+                relevant_skills,
+                max_total_chars=getattr(settings, "skill_prompt_max_total_chars", 6000),
+                max_chars_per_skill=getattr(settings, "skill_prompt_max_chars_per_skill", 1800),
+                enabled=getattr(settings, "skill_prompt_compaction_enabled", True),
+                max_semantic_skills=getattr(settings, "skill_prompt_max_semantic_skills", 3),
             )
-            for skill in relevant_skills:
-                name = skill.get("name") or skill.get("id", "(sin-nombre)")
-                desc = skill.get("description", "Sin descripción.")
-                instructions = skill.get("instructions", "")
-                
-                procedural_parts.append(f"\n--- SKILL: {name} ---")
-                procedural_parts.append(f"Descripción: {desc}")
-                if instructions:
-                    procedural_parts.append(f"Instrucciones/Procedimiento:\n{instructions}")
-                procedural_parts.append("-" * 45)
-            procedural_instructions = "\n".join(procedural_parts) + "\n"
+            if skill_stats["chars_after"] < skill_stats["chars_before"]:
+                logger.info(
+                    "🪶 Skills compactadas en prompt: %d -> %d chars (ahorro %.1f%%)",
+                    skill_stats["chars_before"],
+                    skill_stats["chars_after"],
+                    skill_stats["saved_pct"],
+                )
 
         final_prompt_parts = []
         if compact_mode:

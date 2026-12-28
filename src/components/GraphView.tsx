@@ -69,8 +69,25 @@ const normalizeGraphId = (value: any): string | null => {
   return String(value);
 };
 
+type GraphViewProcessingMode = 'all' | 'hybrid' | 'conceptual' | 'anthropological';
+
+const CONCEPTUAL_NODE_TYPES = new Set(['CONCEPTUAL_QUOTE', 'IDEA_PROFILE', 'DOCUMENT']);
+const ANTHROPOLOGICAL_NODE_TYPES = new Set([
+  'ANTHROPOLOGICAL_CODE',
+  'ANTHROPOLOGICAL_QUOTE',
+  'ANTHROPOLOGICAL_CATEGORY',
+  'DOCUMENT',
+]);
+const SPECIALIZED_NON_HYBRID_TYPES = new Set([
+  'CONCEPTUAL_QUOTE',
+  'IDEA_PROFILE',
+  'ANTHROPOLOGICAL_CODE',
+  'ANTHROPOLOGICAL_QUOTE',
+  'ANTHROPOLOGICAL_CATEGORY',
+]);
+
 // Hook personalizado para el grafo de conocimiento
-const useKnowledgeGraph = (maxNodes: number, maxHops: number, selectedDataset: string, filters: GraphFiltersType, processingMode: 'hybrid' | 'conceptual' = 'conceptual') => {
+const useKnowledgeGraph = (maxNodes: number, maxHops: number, selectedDataset: string, filters: GraphFiltersType, processingMode: GraphViewProcessingMode = 'all') => {
   const [originalGraphData, setOriginalGraphData] = useState<{ nodes: any[], edges: any[] } | null>(null); // Store full graph
   const [displayGraphData, setDisplayGraphData] = useState<{ nodes: any[], edges: any[] } | null>(null); // Displayed graph
   const [metadata, setMetadata] = useState<GraphMetadata | null>(null);
@@ -193,6 +210,30 @@ const useKnowledgeGraph = (maxNodes: number, maxHops: number, selectedDataset: s
       });
     }
 
+    // Aplicar filtro por modo de procesamiento cuando el usuario no eligió tipos específicos
+    if (filters.nodeTypes.length === 0 && processingMode !== 'all') {
+      const modeMatches = (node: any) => {
+        const ntype = String(node.type || '');
+        if (processingMode === 'conceptual') {
+          return CONCEPTUAL_NODE_TYPES.has(ntype);
+        }
+        if (processingMode === 'anthropological') {
+          return ANTHROPOLOGICAL_NODE_TYPES.has(ntype);
+        }
+        if (processingMode === 'hybrid') {
+          return !SPECIALIZED_NON_HYBRID_TYPES.has(ntype);
+        }
+        return true;
+      };
+      const modeNodeIds = new Set(filteredNodes.filter(modeMatches).map(node => String(node.id)));
+      filteredNodes = filteredNodes.filter(node => modeNodeIds.has(String(node.id)));
+      filteredEdges = filteredEdges.filter(edge => {
+        const edgeSource = normalizeGraphId(edge.from ?? edge.source);
+        const edgeTarget = normalizeGraphId(edge.to ?? edge.target);
+        return edgeSource !== null && edgeTarget !== null && modeNodeIds.has(edgeSource) && modeNodeIds.has(edgeTarget);
+      });
+    }
+
     // Aplicar filtros de exclusión de tipos de nodo
     if (filters.excludedNodeTypes && filters.excludedNodeTypes.length > 0) {
       const excludedNodeIds = new Set(filteredNodes
@@ -245,7 +286,7 @@ const useKnowledgeGraph = (maxNodes: number, maxHops: number, selectedDataset: s
       }
       return { nodes: filteredNodes, edges: filteredEdges };
     });
-  }, [originalGraphData, filters, focusedNodeId, isolationDepth]);
+  }, [originalGraphData, filters, focusedNodeId, isolationDepth, processingMode]);
 
   const loadGraphData = useCallback(async (forceReload: boolean = false) => {
     // Si no es recarga forzada y ya tenemos datos, aplicar filtros en cliente
@@ -275,10 +316,10 @@ const useKnowledgeGraph = (maxNodes: number, maxHops: number, selectedDataset: s
           // Si no hay filtros seleccionados por el usuario, usar tipos por defecto según el modo
           if (nodeTypesToFilter.length === 0) {
             if (processingMode === 'conceptual') {
-              // En modo conceptual, mostrar solo nodos conceptuales y documentos por defecto
               nodeTypesToFilter = ['CONCEPTUAL_QUOTE', 'IDEA_PROFILE', 'DOCUMENT'];
+            } else if (processingMode === 'anthropological') {
+              nodeTypesToFilter = ['ANTHROPOLOGICAL_CODE', 'ANTHROPOLOGICAL_QUOTE', 'ANTHROPOLOGICAL_CATEGORY', 'DOCUMENT'];
             }
-            // En modo híbrido, no hay tipos por defecto (mostrar todos)
           }
           // Si el usuario ha seleccionado filtros específicos, respetarlos independientemente del modo
 
@@ -505,7 +546,7 @@ export function GraphView() {
   const [maxNodes, setMaxNodes] = useState(100);
   const [maxHops, setMaxHops] = useState(2);
   const [selectedDataset, setSelectedDataset] = useState('all');
-  const [processingMode, setProcessingMode] = useState<'hybrid' | 'conceptual'>('conceptual');
+  const [processingMode, setProcessingMode] = useState<GraphViewProcessingMode>('all');
   const [filters, setFilters] = useState<GraphFiltersType>({
     nodeTypes: [],
     edgeTypes: [],
@@ -526,6 +567,66 @@ export function GraphView() {
   // Estado para el panel de filtros desplegable
   const [isFiltersExpanded, setIsFiltersExpanded] = useState(true);
 
+  // Estado y ref para pantalla completa (incluyendo filtros a la izquierda y sidebar de detalles a la derecha)
+  const fullscreenContainerRef = useRef<HTMLDivElement>(null);
+  const [isGraphFullscreen, setIsGraphFullscreen] = useState(false);
+  const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const active = document.fullscreenElement === fullscreenContainerRef.current;
+      setIsGraphFullscreen(active);
+      if (!active) {
+        setIsFallbackFullscreen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFallbackFullscreen) {
+        setIsFallbackFullscreen(false);
+        setIsGraphFullscreen(false);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFallbackFullscreen]);
+
+  const toggleGraphFullscreen = useCallback(async () => {
+    if (!fullscreenContainerRef.current) return;
+
+    if (isGraphFullscreen || isFallbackFullscreen) {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+        } catch (err) {
+          console.warn('Error al salir de pantalla completa:', err);
+        }
+      }
+      setIsFallbackFullscreen(false);
+      setIsGraphFullscreen(false);
+      return;
+    }
+
+    if (fullscreenContainerRef.current.requestFullscreen) {
+      try {
+        await fullscreenContainerRef.current.requestFullscreen();
+        setIsGraphFullscreen(true);
+      } catch (err) {
+        console.warn('Fullscreen API no disponible, usando modo expandido CSS:', err);
+        setIsFallbackFullscreen(true);
+        setIsGraphFullscreen(true);
+      }
+    } else {
+      setIsFallbackFullscreen(true);
+      setIsGraphFullscreen(true);
+    }
+  }, [isGraphFullscreen, isFallbackFullscreen]);
+
   // Estado para el progreso de procesamiento
   const [processingProgress, setProcessingProgress] = useState(0);
   const [processingMessage, setProcessingMessage] = useState('');
@@ -537,6 +638,7 @@ export function GraphView() {
   // Estados para procesamiento avanzado de grafos
   const [isDatasetDialogOpen, setIsDatasetDialogOpen] = useState(false);
   const [isProcessingMemories, setIsProcessingMemories] = useState(false);
+  const [cleanup, setCleanup] = useState<{ active: boolean; status: 'idle' | 'processing' | 'completed' | 'error'; progress: number; message: string }>({ active: false, status: 'idle', progress: 0, message: '' });
   const [processingTopic, setProcessingTopic] = useState<string | null>(null);
   const [processingWorkspaceId, setProcessingWorkspaceId] = useState<string | null>(null);
 
@@ -611,7 +713,7 @@ export function GraphView() {
     setIsDatasetDialogOpen(true);
   }, []);
 
-  const handleConfirmProcessGraph = async (datasetName: string, mode: 'hybrid' | 'conceptual') => {
+  const handleConfirmProcessGraph = async (datasetName: string, mode: 'hybrid' | 'conceptual' | 'anthropological') => {
     const toastId = toast.loading(
       processingTopic
         ? `Procesando grafo de conocimiento para "${processingTopic}" (Modo: ${mode === 'hybrid' ? 'Estándar' : 'Conceptual'})...`
@@ -692,12 +794,14 @@ export function GraphView() {
     }
   };
 
-  const handleProcessMemories = async (force: boolean = false) => {
+  const handleProcessMemories = async (force: boolean = false, onlyConversations: boolean = false) => {
     if (isProcessingMemories) return;
 
-    const confirmMsg = force
-      ? '¿Reprocesar TODAS las memorias desde cero? Esto ignorará las ya procesadas.'
-      : '¿Deseas procesar todas las memorias pendientes de KAI e integrarlas al grafo?';
+    const confirmMsg = onlyConversations
+      ? '¿Deseas procesar los resúmenes de conversaciones existentes e integrarlos al grafo?'
+      : force
+        ? '¿Reprocesar TODAS las memorias desde cero? Esto ignorará las ya procesadas.'
+        : '¿Deseas procesar todas las memorias pendientes de KAI e integrarlas al grafo?';
 
     if (!window.confirm(confirmMsg)) {
       return;
@@ -706,15 +810,28 @@ export function GraphView() {
     setIsProcessingMemories(true);
     setProcessingStatus('processing');
     setProcessingProgress(5);
-    setProcessingMessage(force ? 'Reseteando y reprocesando todas las memorias...' : 'Iniciando procesamiento de memorias...');
-    const toastId = toast.loading(force ? "Reprocesando todas las memorias..." : "Procesando memorias de KAI...");
+    setProcessingMessage(
+      onlyConversations
+        ? 'Iniciando procesamiento de resúmenes de conversaciones...'
+        : force
+          ? 'Reseteando y reprocesando todas las memorias...'
+          : 'Iniciando procesamiento de memorias...'
+    );
+    const toastId = toast.loading(
+      onlyConversations
+        ? "Procesando resúmenes de conversaciones..."
+        : force
+          ? "Reprocesando todas las memorias..."
+          : "Procesando memorias de KAI..."
+    );
 
     let pollInterval: ReturnType<typeof setInterval> | null = null;
 
     try {
-      const url = force
-        ? '/api/knowledge-graph/process-memories?force=true'
+      const baseEndpoint = onlyConversations
+        ? '/api/knowledge-graph/process-conversations'
         : '/api/knowledge-graph/process-memories';
+      const url = force ? `${baseEndpoint}?force=true` : baseEndpoint;
       const response = await apiClient.post(url);
       const taskId: string | undefined = response.data?.data?.task_id;
 
@@ -798,32 +915,58 @@ export function GraphView() {
   };
 
   const handleOptimizeKnowledgeGraph = async () => {
+    if (cleanup.status === 'processing') return;
     if (!window.confirm('¿Deseas analizar el grafo para fusionar duplicados y eliminar irrelevancias? Esta acción optimizará la memoria del agente.')) {
       return;
     }
 
-    const toastId = toast.loading("Analizando grafo en busca de optimizaciones...");
+    const update = (progress: number, message: string, status: 'processing' | 'completed' | 'error' = 'processing') =>
+      setCleanup({ active: true, status, progress, message });
+    const autoClose = () => setTimeout(() => setCleanup(c => (c.status === 'processing' ? c : { ...c, active: false })), 5000);
+
+    update(10, 'Analizando entidades del grafo...');
     try {
       const reviewRes = await apiClient.post('/api/knowledge-graph/review-entities', {});
-      const corrections = reviewRes.data?.corrections || [];
-      
+      update(40, 'Buscando duplicados...');
+      const reviewData = reviewRes.data?.data ?? reviewRes.data ?? {};
+      const corrections = [...(reviewData.corrections || []), ...(reviewData.merges || [])];
+
       if (corrections.length === 0) {
-        toast.success("El grafo ya está optimizado. No se encontraron duplicados ni problemas.", { id: toastId });
+        update(100, 'No se encontraron duplicados ni problemas.', 'completed');
+        autoClose();
         return;
       }
-      
-      toast.loading(`Aplicando ${corrections.length} optimizaciones...`, { id: toastId });
-      
-      const applyRes = await apiClient.post('/api/knowledge-graph/apply-corrections', {
-        corrections: corrections,
-        auto_apply: true
-      });
-      
-      toast.success(`Grafo optimizado. Se aplicaron ${applyRes.data?.applied || 0} correcciones automáticamente.`, { id: toastId });
-      refreshGraphData();
+
+      const BATCH_SIZE = 10;
+      let applied = 0;
+      let failed = 0;
+      for (let i = 0; i < corrections.length; i += BATCH_SIZE) {
+        const batch = corrections.slice(i, i + BATCH_SIZE);
+        const done = Math.min(i + batch.length, corrections.length);
+        update(
+          40 + Math.round((i / corrections.length) * 50),
+          `Aplicando optimizaciones (${done}/${corrections.length})...`
+        );
+        try {
+          const applyRes = await apiClient.post('/api/knowledge-graph/apply-corrections', {
+            corrections: batch,
+            auto_apply: true
+          });
+          applied += applyRes.data?.data?.applied ?? applyRes.data?.applied ?? 0;
+          failed += applyRes.data?.data?.failed ?? applyRes.data?.failed ?? 0;
+        } catch (batchError) {
+          console.error(batchError);
+          failed += batch.length;
+        }
+      }
+      update(95, `Aplicadas ${applied} de ${corrections.length}. Actualizando la vista...`);
+
+      await refreshGraphData();
+      update(100, `Se aplicaron ${applied} correcciones${failed ? ` (${failed} fallidas)` : ''}.`, 'completed');
+      autoClose();
     } catch (error) {
       console.error(error);
-      toast.error("Error al optimizar el grafo.", { id: toastId });
+      update(100, 'Error al optimizar el grafo.', 'error');
     }
   };
 
@@ -945,6 +1088,8 @@ export function GraphView() {
             focusedNodeId={focusedNodeId}
             isolationDepth={isolationDepth}
             onToggleIsolationDepth={toggleIsolationDepth}
+            isFullscreen={isGraphFullscreen}
+            onToggleFullscreen={toggleGraphFullscreen}
           />
         </div>
       );
@@ -1022,14 +1167,6 @@ export function GraphView() {
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
-                    onClick={handleProcessGraph}
-                    disabled={processingStatus === 'processing'}
-                    className="cursor-pointer font-medium text-primary"
-                  >
-                    <Brain className="mr-2 h-4 w-4" />
-                    <span>{processingStatus === 'processing' ? "Procesando Grafos..." : "Crear Grafos de Conocimiento"}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
                     onClick={handleClearKnowledgeGraph}
                     className="text-red-600 focus:text-red-600 focus:bg-red-50 cursor-pointer"
                   >
@@ -1054,6 +1191,18 @@ export function GraphView() {
                       <Brain className="mr-2 h-4 w-4" />
                     )}
                     <span>Procesar memorias de KAI</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleProcessMemories(true, true)}
+                    disabled={isProcessingMemories}
+                    className="cursor-pointer text-indigo-600 focus:text-indigo-600 focus:bg-indigo-50"
+                  >
+                    {isProcessingMemories ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <Brain className="mr-2 h-4 w-4" />
+                    )}
+                    <span>Procesar conversaciones</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -1179,13 +1328,15 @@ export function GraphView() {
                 <Brain className="h-4 w-4" />
                 Modo de Procesamiento
               </Label>
-              <Select value={processingMode} onValueChange={(value: 'hybrid' | 'conceptual') => setProcessingMode(value)}>
+              <Select value={processingMode} onValueChange={(value: GraphViewProcessingMode) => setProcessingMode(value)}>
                 <SelectTrigger id="processing-mode-select" className="w-full">
                   <SelectValue placeholder="Seleccionar modo" />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
                   <SelectItem value="hybrid">Híbrido (spaCy + Embeddings)</SelectItem>
                   <SelectItem value="conceptual">Conceptual (LLM-driven)</SelectItem>
+                  <SelectItem value="anthropological">Codificación y categorización</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1279,15 +1430,25 @@ export function GraphView() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1 overflow-hidden">
-            <div className={`transition-all duration-300 ${isFiltersExpanded ? 'lg:col-span-4' : 'lg:col-span-1'} flex flex-col overflow-hidden`}>
-              <div className="flex items-center justify-between mb-4 flex-shrink-0">
-                <h3 className="text-lg font-semibold">Filtros</h3>
+          <div
+            ref={fullscreenContainerRef}
+            className={
+              isFallbackFullscreen
+                ? 'fixed inset-0 z-50 w-screen h-screen bg-background p-4 flex flex-col lg:flex-row gap-4 overflow-hidden'
+                : isGraphFullscreen
+                  ? 'w-screen h-screen bg-background p-4 flex flex-col lg:flex-row gap-4 overflow-hidden'
+                  : 'flex flex-col lg:flex-row gap-4 flex-1 overflow-hidden'
+            }
+          >
+            <div className={`transition-all duration-300 shrink-0 ${isFiltersExpanded ? 'w-full lg:w-64 xl:w-72' : 'w-full lg:w-11'} flex flex-col overflow-hidden`}>
+              <div className="flex items-center justify-between mb-3 flex-shrink-0">
+                {isFiltersExpanded && <h3 className="text-base font-semibold truncate">Filtros</h3>}
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => setIsFiltersExpanded(!isFiltersExpanded)}
-                  className="h-8 w-8 p-0"
+                  className="h-8 w-8 p-0 shrink-0"
+                  title={isFiltersExpanded ? 'Colapsar filtros' : 'Expandir filtros'}
                 >
                   {isFiltersExpanded ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                 </Button>
@@ -1305,39 +1466,40 @@ export function GraphView() {
                 />
               </ScrollArea>
             </div>
-            <div className={`${isFiltersExpanded ? 'lg:col-span-8' : 'lg:col-span-11'} border rounded-lg overflow-hidden bg-background flex flex-col`}>
+            <div className="flex-1 min-w-0 border rounded-lg overflow-hidden bg-background flex flex-col">
               {renderGraphContent()}
             </div>
+
+            {/* Panel de detalles del nodo (dentro del contenedor fullscreen para mostrarse a la derecha en pantalla completa) */}
+            <NodeDetailsSidebar
+              node={selectedNode}
+              onClose={handleCloseNodeDetails}
+              isOpen={isNodeDetailsOpen}
+              onToggleSave={toggleSaveNode}
+              isSaved={selectedNode ? savedNodes.some(n => n.id === selectedNode.id) : false}
+            />
+
+            {/* Panel de detalles del edge (dentro del contenedor fullscreen para mostrarse a la derecha en pantalla completa) */}
+            <EdgeDetailsSidebar
+              edge={selectedEdge}
+              onClose={handleCloseEdgeDetails}
+              isOpen={isEdgeDetailsOpen}
+              sourceNode={graphData?.nodes.find(n => n.id === selectedEdge?.from)}
+              targetNode={graphData?.nodes.find(n => n.id === selectedEdge?.to)}
+            />
           </div>
         </CardContent>
       </Card>
 
-      {/* Panel de detalles del nodo */}
-      <NodeDetailsSidebar
-        node={selectedNode}
-        onClose={handleCloseNodeDetails}
-        isOpen={isNodeDetailsOpen}
-        onToggleSave={toggleSaveNode}
-        isSaved={selectedNode ? savedNodes.some(n => n.id === selectedNode.id) : false}
-      />
-
-      {/* Panel de detalles del edge */}
-      <EdgeDetailsSidebar
-        edge={selectedEdge}
-        onClose={handleCloseEdgeDetails}
-        isOpen={isEdgeDetailsOpen}
-        sourceNode={graphData?.nodes.find(n => n.id === selectedEdge?.from)}
-        targetNode={graphData?.nodes.find(n => n.id === selectedEdge?.to)}
-      />
-
       {/* Indicador de progreso de procesamiento */}
       <GraphProcessingProgress
-        isVisible={processingProgress > 0 || processingMessage !== ''}
-        status={processingStatus === 'processing' ? 'processing' : processingStatus === 'completed' ? 'completed' : processingStatus === 'error' ? 'error' : 'idle'}
-        progress={processingProgress}
-        message={processingMessage}
-        mode={processingMode}
+        isVisible={cleanup.active || processingProgress > 0 || processingMessage !== ''}
+        status={cleanup.active ? cleanup.status : processingStatus === 'processing' ? 'processing' : processingStatus === 'completed' ? 'completed' : processingStatus === 'error' ? 'error' : 'idle'}
+        progress={cleanup.active ? cleanup.progress : processingProgress}
+        message={cleanup.active ? cleanup.message : processingMessage}
+        mode={cleanup.active ? 'cleanup' : isProcessingMemories ? 'memory' : (processingMode === 'conceptual' ? 'conceptual' : 'hybrid')}
         onClose={() => {
+          setCleanup(c => ({ ...c, active: false }));
           setProcessingProgress(0);
           setProcessingMessage('');
         }}

@@ -3,14 +3,12 @@
 """
 Herramienta de LangChain para establecer recordatorios rápidos y simples para un usuario.
 
-Esta herramienta está diseñada para manejar solicitudes de recordatorios con un
-tiempo relativo o simple, como "en 20 minutos" o "a las 10pm". Se diferencia de
-`schedule_event_tool` en que es para tareas más inmediatas o menos formales
-que no necesariamente forman parte de una "agenda" de eventos complejos.
+Esta herramienta programa recordatorios puntuales usando fecha y hora exactas
+(no lenguaje natural). Se diferencia de `schedule_event_tool` en que es para
+alertas simples y no para eventos de agenda complejos.
 
-Al igual que el resto de herramientas de la arquitectura, utiliza el `account_id`
-universal del usuario, permitiendo que la funcionalidad sea consistente a través
-de cualquier interfaz.
+Utiliza el `account_id` universal del usuario para que la funcionalidad sea
+consistente a través de cualquier interfaz.
 """
 
 import logging
@@ -35,11 +33,14 @@ class SetReminderInput(BaseModel):
         ...,
         description="El texto o la acción específica que se debe recordar."
     )
-    natural_language_time: str = Field(
+    reminder_date: str = Field(
         ...,
-        description="Una descripción relativa o absoluta del tiempo para el recordatorio. Ejemplos: 'en 20 minutos', 'dentro de 3 horas', 'a las 10pm'."
+        description="Fecha exacta del recordatorio en formato YYYY-MM-DD. Ejemplo: '2026-12-21'."
     )
-    # Cambiamos telegram_id por account_id para que sea universal.
+    reminder_time: str = Field(
+        ...,
+        description="Hora exacta del recordatorio en formato 24h HH:MM (o HH:MM:SS). Ejemplo: '14:30'."
+    )
 
 
 class SetReminderTool(BaseTool):
@@ -49,9 +50,10 @@ class SetReminderTool(BaseTool):
     """
     name: str = "set_reminder_tool"
     description: str = (
-        "Útil para cuando un usuario pide que le recuerdes algo en un marco de tiempo específico y simple. "
-        "Es ideal para frases como 'recuérdame en 20 minutos que saque la basura' o 'avísame en 1 hora para llamar a Juan'. "
-        "No uses esta herramienta para eventos complejos o citas con fechas lejanas; para eso usa `schedule_event_tool`."
+        "Programa un recordatorio simple para el usuario usando fecha y hora exactas. "
+        "Usa esta herramienta cuando el usuario pida que se le recuerde algo en un momento puntual. "
+        "Debes proporcionar reminder_date (YYYY-MM-DD) y reminder_time (HH:MM, 24h) en la zona horaria del usuario. "
+        "No uses esta herramienta para eventos complejos o citas de agenda; para eso usa `schedule_event_tool`."
     )
     args_schema: Type[BaseModel] = SetReminderInput
     return_direct: bool = False
@@ -60,24 +62,29 @@ class SetReminderTool(BaseTool):
     telegram_id: Optional[str] = Field(None, description="El ID de Telegram del usuario.")
     thread_id: Optional[str] = Field(None, description="El ID del hilo de conversación.")
 
-    async def _arun(self, text: str, natural_language_time: str) -> str:
+    async def _arun(self, text: str, reminder_date: str, reminder_time: str) -> str:
         """
         Ejecuta la lógica de la herramienta de forma asíncrona.
 
         Args:
             text: El contenido del recordatorio.
-            natural_language_time: El texto con la descripción del tiempo.
+            reminder_date: Fecha exacta (YYYY-MM-DD).
+            reminder_time: Hora exacta (HH:MM, 24h).
 
         Returns:
             Un mensaje de texto indicando el resultado de la operación.
         """
-        logger.info(f"Ejecutando SetReminderTool para la cuenta '{self.account_id}' con texto: '{text}'")
+        logger.info(
+            f"Ejecutando SetReminderTool para la cuenta '{self.account_id}' "
+            f"con texto: '{text}' en {reminder_date} {reminder_time}"
+        )
         try:
             success, message = await set_simple_reminder(
                 account_id=self.account_id,
                 telegram_id=int(self.telegram_id) if self.telegram_id else None,
                 text=text,
-                natural_language_time=natural_language_time,
+                reminder_date=reminder_date,
+                reminder_time=reminder_time,
                 workspace_id=self.workspace_id,
                 thread_id=self.thread_id
             )

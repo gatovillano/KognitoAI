@@ -5182,10 +5182,11 @@ async def stream_direct_chat_turn(
             if not is_group:
                 yield {"type": "done", "agent_message": serialized_reply}
 
-    # Extracción periódica adicional: los chats no necesitan cerrarse con un
-    # acta para aportar memoria verificada al workspace, pero no se memoriza
-    # cada mensaje indiscriminadamente. Sólo se ejecuta con la integración
-    # activada, workspace asociado y cada N turnos.
+    if is_group:
+        yield {"type": "turn_complete", "count": len(same_turn_replies)}
+
+    # Extracción periódica adicional en background: no debe bloquear el cierre
+    # del stream SSE ni retener el estado "escribiendo..." en el cliente.
     if chat_thread_id and memory_bridge.memory_enabled(company):
         interval = memory_bridge.conversation_memory_interval()
         turn_count = sum(1 for m in working_history if getattr(m, "role", None) == "user")
@@ -5201,7 +5202,7 @@ async def stream_direct_chat_turn(
                     conversation_lines.append(f"**{speaker}**: {(m.content or '').strip()}")
                 conversation_window = "\n".join(conversation_lines)
                 participant_names = ["Director (usuario)", *[p.name for p in participants if getattr(p, "name", None)]]
-                await memory_bridge.ingest_event(
+                memory_bridge.schedule_ingest_event(
                     account_id=account_id,
                     company=company,
                     source_type="chat_window",
@@ -5218,6 +5219,3 @@ async def stream_direct_chat_turn(
                 )
             except Exception as memory_exc:
                 logger.warning("[KogniBoard Memory] Extracción periódica omitida: %s", memory_exc)
-
-    if is_group:
-        yield {"type": "turn_complete", "count": len(same_turn_replies)}

@@ -209,7 +209,7 @@ class GraphOutputParser:
         start_node_name = self._find_node_name(start_node_id, nodes_in_path)
         end_node_name = self._find_node_name(end_node_id, nodes_in_path)
 
-        text = f"**Relación del Grafo [{citation_id}]:**\n"
+        text = "**Relación del Grafo:**\n"
         text += f"- De '{start_node_name}' a '{end_node_name}'\n"
         text += f"- **Tipo:** {rel_type}\n"
         

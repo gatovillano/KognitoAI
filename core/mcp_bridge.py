@@ -27,6 +27,7 @@ import hmac
 import json
 import logging
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -69,6 +70,11 @@ class _BridgeConnection:
         self.account_id = account_id
         self._pending: Dict[str, asyncio.Future] = {}
         self._lock = asyncio.Lock()
+        self._open_lock = asyncio.Lock()
+        # Sesiones MCP que este agente local confirmó tener abiertas en ESTA
+        # conexión. Si el agente se reinicia o la conexión se reemplaza, el
+        # conjunto se pierde y se reabren bajo demanda (mcp/open).
+        self.opened_servers: set[str] = set()
         self.alive = True
 
     async def request(self, method: str, params: Optional[dict] = None, timeout: Optional[float] = None) -> Any:
@@ -195,8 +201,13 @@ async def handle_bridge_websocket(websocket: WebSocket) -> None:
     conn = _BridgeConnection(websocket, account_id)
     await bridge_registry.register(conn)
     logger.info("Puente MCP local conectado para cuenta %s", account_id)
+    prewarm_task: Optional[asyncio.Task] = None
     try:
         await websocket.send_json({"type": "hello", "account_id": account_id})
+        # Cargar en segundo plano los MCP stdio ya habilitados por la cuenta:
+        # quedan activos desde que arranca Kognito Sync, sin esperar al primer
+        # list_tools/call_tool ni reabrirlos en cada llamada.
+        prewarm_task = asyncio.create_task(_prewarm_account_servers(account_id, conn))
         while True:
             msg = await websocket.receive_json()
             if not isinstance(msg, dict):
@@ -215,6 +226,12 @@ async def handle_bridge_websocket(websocket: WebSocket) -> None:
     except Exception as exc:  # pragma: no cover - defensivo
         logger.warning("Puente MCP: error en conexión de cuenta %s: %s", account_id, exc)
     finally:
+        if prewarm_task is not None:
+            prewarm_task.cancel()
+            try:
+                await prewarm_task
+            except BaseException:
+                pass
         await bridge_registry.unregister(conn)
         logger.info("Puente MCP local desconectado para cuenta %s", account_id)
 
@@ -235,6 +252,98 @@ def _server_definition(server: MCPServer) -> dict:
     }
 
 
+def _session_missing_error(exc: BaseException) -> bool:
+    """True si el agente local respondió que no tiene abierta la sesión MCP.
+
+    Ocurre típicamente tras reiniciar Kognito Sync o si el subproceso MCP
+    murió: el servidor conserva el estado 'connected' en BD, pero el agente
+    local arrancó sin sesiones. En ese caso hay que reenviar mcp/open.
+    """
+    text = str(exc).lower()
+    return (
+        "no abierta" in text
+        or "not open" in text
+        or "sesión mcp local" in text
+        or "sesion mcp local" in text
+    )
+
+
+async def _open_session(server: MCPServer, conn: _BridgeConnection) -> Any:
+    sid = str(server.id)
+    try:
+        result = await conn.request("mcp/open", _server_definition(server))
+    except Exception:
+        conn.opened_servers.discard(sid)
+        raise
+    conn.opened_servers.add(sid)
+    return result
+
+
+async def _ensure_open(server: MCPServer, conn: _BridgeConnection) -> None:
+    """Abre la sesión local si esta conexión aún no la tiene abierta."""
+    sid = str(server.id)
+    if sid in conn.opened_servers:
+        return
+    async with conn._open_lock:
+        if sid in conn.opened_servers:
+            return
+        await _open_session(server, conn)
+
+
+async def _prewarm_account_servers(account_id: str, conn: _BridgeConnection) -> None:
+    """Preabre todos los servidores MCP stdio habilitados de la cuenta.
+
+    Se lanza al conectar el agente local (arranque de Kognito Sync). Es
+    best-effort: los que fallen se registran y se reintentarán bajo demanda
+    en bridge_list_tools/bridge_call_tool.
+    """
+    try:
+        async with SessionLocal() as db:
+            stmt = select(MCPServer).where(
+                MCPServer.account_id == account_id,
+                MCPServer.transport_type == "stdio",
+                MCPServer.status == "connected",
+            )
+            rows = (await db.execute(stmt)).scalars().all()
+            specs = []
+            for row in rows:
+                definition = _server_definition(row)
+                specs.append(
+                    SimpleNamespace(
+                        id=definition["server_id"],
+                        account_id=account_id,
+                        name=definition["name"],
+                        command=definition["command"],
+                        args=definition["args"],
+                        env=definition["env"],
+                    )
+                )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("Puente MCP: no se pudieron cargar servidores a preabrir: %s", exc)
+        return
+    if not specs:
+        return
+    logger.info("Puente MCP: preabriendo %d servidor(es) stdio para cuenta %s", len(specs), account_id)
+    sem = asyncio.Semaphore(4)
+
+    async def _open_one(spec) -> None:
+        if not conn.alive:
+            return
+        async with sem:
+            if not conn.alive:
+                return
+            try:
+                await _ensure_open(spec, conn)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Puente MCP: no se pudo preabrir '%s': %s", spec.name, exc)
+
+    await asyncio.gather(*(_open_one(spec) for spec in specs), return_exceptions=True)
+
+
 async def bridge_open(server: MCPServer) -> Any:
     """Pide al agente local que abra el proceso MCP. Falla cerrado si no hay puente."""
     conn = bridge_registry.get(str(server.account_id))
@@ -244,14 +353,29 @@ async def bridge_open(server: MCPServer) -> Any:
             "Kognito en tu computadora (Configuración > Servidores MCP) para "
             "ejecutar este MCP stdio en tu máquina; el servidor nunca lo ejecuta."
         )
-    return await conn.request("mcp/open", _server_definition(server))
+    async with conn._open_lock:
+        return await _open_session(server, conn)
 
 
 async def bridge_list_tools(server: MCPServer) -> List[dict]:
     conn = bridge_registry.get(str(server.account_id))
     if conn is None:
         raise BridgeNotConnected("El agente local no está conectado.")
-    result = await conn.request("mcp/list_tools", {"server_id": str(server.id)})
+    sid = str(server.id)
+    await _ensure_open(server, conn)
+    params = {"server_id": sid}
+    try:
+        result = await conn.request("mcp/list_tools", params)
+    except BridgeNotConnected:
+        raise
+    except Exception as exc:
+        if not _session_missing_error(exc):
+            raise
+        # La sesión local se perdió (agente reiniciado / subproceso caído):
+        # reabrir y reintentar una sola vez.
+        async with conn._open_lock:
+            await _open_session(server, conn)
+        result = await conn.request("mcp/list_tools", params)
     if isinstance(result, dict):
         tools = result.get("tools") or []
     elif isinstance(result, list):
@@ -265,10 +389,21 @@ async def bridge_call_tool(server: MCPServer, tool_name: str, arguments: dict) -
     conn = bridge_registry.get(str(server.account_id))
     if conn is None:
         raise BridgeNotConnected("El agente local no está conectado.")
-    return await conn.request(
-        "mcp/call_tool",
-        {"server_id": str(server.id), "name": tool_name, "arguments": arguments or {}},
-    )
+    sid = str(server.id)
+    await _ensure_open(server, conn)
+    params = {"server_id": sid, "name": tool_name, "arguments": arguments or {}}
+    try:
+        return await conn.request("mcp/call_tool", params)
+    except BridgeNotConnected:
+        raise
+    except Exception as exc:
+        if not _session_missing_error(exc):
+            raise
+        # Solo reintentamos si el error indica que la sesión no existía
+        # (la herramienta no llegó a ejecutarse, no hay efecto duplicado).
+        async with conn._open_lock:
+            await _open_session(server, conn)
+        return await conn.request("mcp/call_tool", params)
 
 
 async def bridge_close(server: MCPServer) -> None:
@@ -279,6 +414,8 @@ async def bridge_close(server: MCPServer) -> None:
         await conn.request("mcp/close", {"server_id": str(server.id)}, timeout=10)
     except Exception:
         pass
+    finally:
+        conn.opened_servers.discard(str(server.id))
 
 
 def build_bridge_tools(server: MCPServer, tool_defs: List[dict]):
@@ -296,7 +433,9 @@ def build_bridge_tools(server: MCPServer, tool_defs: List[dict]):
         if not name:
             continue
         description = tdef.get("description") or f"Herramienta MCP local {name} ({server.name})"
-        schema = tdef.get("inputSchema") or tdef.get("input_schema") or {"type": "object", "properties": {}}
+        schema = _normalize_tool_schema(
+            tdef.get("inputSchema") or tdef.get("input_schema") or {"type": "object", "properties": {}}
+        )
 
         def _make(n=name, srv=server):
             async def _coro(**kwargs: Any) -> Any:
@@ -310,7 +449,7 @@ def build_bridge_tools(server: MCPServer, tool_defs: List[dict]):
                     coroutine=_make(),
                     name=name,
                     description=description,
-                    args_schema=_schema_to_pydantic(name, schema),
+                    args_schema=schema,
                 )
             )
         except Exception as exc:  # pragma: no cover - defensivo
@@ -318,27 +457,24 @@ def build_bridge_tools(server: MCPServer, tool_defs: List[dict]):
     return tools
 
 
-def _schema_to_pydantic(tool_name: str, schema: dict):
-    """Convierte un inputSchema MCP simple a un modelo pydantic permisivo."""
-    from pydantic import create_model
+def _normalize_tool_schema(schema: Any) -> dict:
+    """Normaliza inputSchema MCP a un JSON Schema dict compatible con LangChain.
 
-    props = {}
-    if isinstance(schema, dict):
-        props = schema.get("properties") or {}
-    fields: Dict[str, Any] = {}
-    for fname, fspec in (props.items() if isinstance(props, dict) else []):
-        ftype: Any = str
-        if isinstance(fspec, dict):
-            t = fspec.get("type")
-            ftype = {"string": str, "integer": int, "number": float, "boolean": bool}.get(t, str)
-        fields[fname] = (Optional[ftype], None)
-    # Permite argumentos extra no declarados (los MCP reales suelen tenerlos).
-    model = create_model(f"BridgeTool_{tool_name}", __config__=None, **fields) if fields else create_model(f"BridgeTool_{tool_name}")
-    try:
-        model.model_config["extra"] = "allow"
-    except Exception:
-        pass
-    return model
+    Se pasa el dict directamente (no un modelo pydantic) para preservar el
+    esquema original (tipos union/list, anyOf, arrays, etc.) y evitar bugs de
+    conversión pydantic/langchain con modelos extra='allow' sin propiedades.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    out = dict(schema)
+    if out.get("type") != "object":
+        out["type"] = "object"
+    props = out.get("properties")
+    if not isinstance(props, dict):
+        out["properties"] = {}
+    # No forzar additionalProperties:false; MCP puede aceptar args extra.
+    out.pop("additionalProperties", None)
+    return out
 
 
 def _format_call_result(result: Any) -> Any:

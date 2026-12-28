@@ -4,7 +4,7 @@ export interface Source {
   title: string;
   url: string;
   snippet: string;
-  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github';
+  type: 'web' | 'document' | 'memory' | 'code' | 'database' | 'graph' | 'note' | 'github' | 'academic';
   metadata?: Record<string, any>;
   name?: string;
   is_cited?: boolean;
@@ -26,8 +26,10 @@ export const collectSourcesFromMessage = (
     // Identificar el tipo base
     let detectedType: Source['type'] = rawSource.type || metadata.type || 'document';
 
-    // Refuerzo de detección por URL
-    if (url.includes('github.com')) {
+    // Refuerzo de detección por URL / metadatos académicos
+    if (metadata.academic_verified || metadata.source_origin === 'academic' || url.startsWith('academic://')) {
+      detectedType = 'academic';
+    } else if (url.includes('github.com')) {
       detectedType = 'github';
     } else if (url.startsWith('graph://') || url.startsWith('analysis://')) {
       detectedType = 'graph';

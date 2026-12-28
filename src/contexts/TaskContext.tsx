@@ -139,6 +139,10 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         case 'analysis_progress':
           const taskData = (message.data || message) as AnalysisTask;
           if (taskData && taskData.task_id) {
+            if ((taskData.analysis_type === 'memory' || taskData.analysis_type === 'title_extraction') && taskData.is_complete && !taskData.has_error) {
+              // Las tareas de 'Añadir a Memoria' se cierran solas al completarse
+              setTimeout(() => setAnalysisTasks(prev => prev.filter(t => t.task_id !== taskData.task_id)), 4000);
+            }
             setAnalysisTasks(prev => {
               const exists = prev.some(t => t.task_id === taskData.task_id);
               if (exists) {

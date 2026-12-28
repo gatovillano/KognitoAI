@@ -1062,6 +1062,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
               updateThreadRuntime(threadId, targetAgent.id, (cur) => ({
                 ...cur,
                 streamingText: '',
+                streamingAgentId: null,
                 isReasoning: false,
                 activeTools: [],
               }));
@@ -1075,9 +1076,13 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
               accumulated = '';
               updateThreadRuntime(threadId, targetAgent.id, (cur) => ({
                 ...cur,
+                sending: false,
                 streamingText: '',
+                streamingAgentId: null,
+                turnQueue: [],
                 isReasoning: false,
                 activeTools: [],
+                activeConsult: null,
               }));
               setMessagesByThread((prev) => {
                 const list = prev[threadId] || [];
@@ -1088,11 +1093,13 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
               receivedDone = true;
               updateThreadRuntime(threadId, targetAgent.id, (cur) => ({
                 ...cur,
+                sending: false,
                 streamingText: '',
                 streamingAgentId: null,
                 turnQueue: [],
                 isReasoning: false,
                 activeTools: [],
+                activeConsult: null,
               }));
             }
           } catch {
@@ -2446,7 +2453,7 @@ export const AgentDirectChat: React.FC<AgentDirectChatProps> = ({
                   </div>
                 )}
 
-                {sending && (
+                {sending && (activeRuntime.streamingAgentId || streamingText || activeTools.length > 0) && (
                   <div className="flex gap-3 justify-start">
                     <div
                       className="h-8 w-8 rounded-full flex items-center justify-center text-sm shrink-0 mt-0.5"

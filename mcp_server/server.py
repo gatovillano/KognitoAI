@@ -266,6 +266,99 @@ def _sanitize_json_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
+def _normalize_tool_result_for_mcp(result: Any) -> str:
+    """Convierte resultados de herramientas al texto más útil para agentes MCP externos.
+
+    Prioriza `context_for_llm` cuando existe (ToolOutputWithSources / dicts
+    equivalentes) para que el agente reciba contexto ya etiquetado con [n] y
+    pueda citar fuentes correctamente. Además registra fuentes en el store ACP
+    del hilo (si existe KOGNITO_THREAD_ID) para que la UI pueda mostrarlas.
+    """
+    try:
+        from core.citation_models import ToolOutputWithSources, format_context_with_sources, Source
+    except Exception:
+        ToolOutputWithSources = None  # type: ignore
+        format_context_with_sources = None  # type: ignore
+        Source = None  # type: ignore
+
+    try:
+        from core.acp_source_store import register_sources as _register_sources
+    except Exception:
+        _register_sources = None  # type: ignore
+
+    thread_id = os.environ.get("KOGNITO_THREAD_ID", "")
+
+    def _pack_context(context: str, sources_payload: List[Any]) -> str:
+        context = (context or "").strip()
+        if sources_payload and _register_sources and thread_id:
+            try:
+                registered, remapped = _register_sources(thread_id, sources_payload, context)
+                context = remapped or context
+                sources_payload = registered
+            except Exception:
+                pass
+        if sources_payload:
+            return (
+                context
+                + "\n\n<!-- KOGNITO_SOURCES_JSON "
+                + json.dumps(sources_payload, ensure_ascii=False)
+                + " -->"
+            )
+        return context
+
+    # Pydantic ToolOutputWithSources
+    if ToolOutputWithSources is not None and isinstance(result, ToolOutputWithSources):
+        context = (result.context_for_llm or "").strip()
+        if not context and result.sources and format_context_with_sources:
+            context = format_context_with_sources(result.sources)
+        if context:
+            sources_payload: List[Any] = []
+            for s in (result.sources or []):
+                try:
+                    sources_payload.append(s.model_dump(mode="json") if hasattr(s, "model_dump") else s)
+                except Exception:
+                    pass
+            packed = _pack_context(context, sources_payload)
+            return packed or context
+        try:
+            return json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2)
+        except Exception:
+            return str(result)
+
+    # Generic Pydantic model
+    if hasattr(result, "model_dump") and not isinstance(result, (dict, list, str, bytes)):
+        try:
+            dumped = result.model_dump(mode="json")
+            return _normalize_tool_result_for_mcp(dumped)
+        except Exception:
+            pass
+
+    if isinstance(result, dict):
+        ctx = result.get("context_for_llm")
+        sources = result.get("sources")
+        if isinstance(ctx, str) and ctx.strip():
+            if isinstance(sources, list) and sources and "Contexto [" not in ctx and format_context_with_sources and Source:
+                try:
+                    src_objs = [s if isinstance(s, Source) else Source(**s) for s in sources]
+                    ctx = format_context_with_sources(src_objs)
+                    result = {**result, "context_for_llm": ctx}
+                except Exception:
+                    pass
+            sources_payload = result.get("sources") if isinstance(result.get("sources"), list) else []
+            return _pack_context(str(result.get("context_for_llm") or ctx), list(sources_payload))
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    if isinstance(result, list):
+        # Puede ser lista de content blocks multimodales o datos planos.
+        has_image = any(isinstance(item, dict) and item.get("type") in ("image", "image_url") for item in result)
+        if has_image:
+            # No serializar base64 gigante como JSON bonito si no es necesario; JSON compacto.
+            return json.dumps(result, ensure_ascii=False)
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    return str(result)
+
+
 def langchain_tool_to_mcp(tool: Any) -> MCPTool:
     """Convierte un objeto Tool de LangChain a la especificación de MCPTool."""
     schema = {}
@@ -448,10 +541,7 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[TextCon
             raise RuntimeError(f"La herramienta {name} no tiene un método de ejecución reconocido.")
 
         # Normalizar respuesta a texto
-        if isinstance(result, (dict, list)):
-            text_result = json.dumps(result, ensure_ascii=False, indent=2)
-        else:
-            text_result = str(result)
+        text_result = _normalize_tool_result_for_mcp(result)
 
         return [TextContent(type="text", text=text_result)]
     except Exception as e:

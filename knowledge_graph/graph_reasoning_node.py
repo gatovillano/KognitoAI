@@ -2,6 +2,7 @@
 
 import logging
 import json
+import re
 from typing import Dict, Any, List, Optional, Tuple
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
@@ -136,10 +137,158 @@ class GraphReasoningNode:
             "mermaid_diagram": mermaid_diagram,
         }
 
+    async def _get_semantic_seed_entities(
+        self,
+        user_query: str,
+        account_id: Optional[str],
+        workspace_id: Optional[str] = None,
+        limit: int = 6,
+    ) -> Tuple[List[str], List[str]]:
+        """
+        Búsqueda semántica (por frase completa) para obtener semillas adicionales.
+        Usa embeddings de la consulta + pgvector (memorias) y extrae entidades/temas.
+
+        Returns:
+            (seed_terms, seed_memory_ids)
+        """
+        if not account_id or not (user_query or "").strip():
+            return [], []
+
+        try:
+            from utils.embeddings import get_embedding_model
+            from core.database import SessionLocal
+            from sqlalchemy import text
+            from utils.db_session import DBSession
+        except Exception as e:
+            logger.debug(f"Semántica no disponible (imports): {e}")
+            return [], []
+
+        embeddings_model = get_embedding_model()
+        if not embeddings_model:
+            return [], []
+
+        try:
+            query_vec = await embeddings_model.aembed_query(user_query[:2000])
+        except Exception as e:
+            logger.warning(f"⚠️ No se pudo embeddear la consulta para búsqueda semántica: {e}")
+            return [], []
+
+        vec_str = "[" + ",".join(f"{float(x):.6f}" for x in query_vec) + "]"
+        seed_terms: List[str] = []
+        seed_memory_ids: List[str] = []
+        seen_terms: set[str] = set()
+
+        def _add_term(term: Any) -> None:
+            if not isinstance(term, str):
+                return
+            cleaned = " ".join(term.split()).strip(" ,.;:")
+            if len(cleaned) < 3 or len(cleaned) > 80:
+                return
+            key = cleaned.lower()
+            if key in seen_terms:
+                return
+            seen_terms.add(key)
+            seed_terms.append(cleaned)
+
+        try:
+            async with DBSession(SessionLocal) as db:
+                ws_filter = ""
+                params: Dict[str, Any] = {
+                    "account_id": str(account_id),
+                    "query_embedding": vec_str,
+                    "lim": max(8, limit * 2),
+                }
+                if workspace_id:
+                    ws_filter = "AND (workspace_id = CAST(:ws_id AS uuid) OR cmetadata->>'workspace_id' = :ws_id)"
+                    params["ws_id"] = str(workspace_id)
+
+                # Intento 1: tabla real usada por memorias/documentos (pgvector)
+                rows = []
+                try:
+                    q = text(f"""
+                        SELECT id, document, cmetadata, topic,
+                               1 - (embedding <=> CAST(:query_embedding AS vector)) AS sim
+                        FROM langchain_pg_embedding
+                        WHERE (
+                            account_id = CAST(:account_id AS uuid)
+                            OR cmetadata->>'account_id' = CAST(:account_id AS text)
+                        )
+                          AND embedding IS NOT NULL
+                          {ws_filter}
+                        ORDER BY embedding <=> CAST(:query_embedding AS vector) ASC
+                        LIMIT :lim
+                    """)
+                    res = await db.execute(q, params)
+                    rows = [dict(r) for r in res.mappings().all()]
+                except Exception as e:
+                    logger.debug(f"Búsqueda semántica pgvector (langchain_pg_embedding) no disponible: {e}")
+
+                # Fallback: nombres de entidades en Neo4j no disponible aquí; usamos sólo pgvector
+                for row in rows:
+                    sim = float(row.get("sim") or 0.0)
+                    if sim < 0.30:
+                        continue
+                    meta = row.get("cmetadata") or {}
+                    if isinstance(meta, str):
+                        try:
+                            meta = json.loads(meta)
+                        except Exception:
+                            meta = {}
+                    if not isinstance(meta, dict):
+                        meta = {}
+
+                    row_id = row.get("id")
+                    if row_id:
+                        seed_memory_ids.append(f"memory_{row_id}")
+
+                    # Tema y título
+                    _add_term(row.get("topic"))
+                    _add_term(meta.get("topic"))
+                    _add_term(meta.get("title"))
+                    _add_term(meta.get("memory_title"))
+
+                    # Entidades guardadas en metadata (nuevo modelo)
+                    entities = meta.get("entities") or []
+                    if isinstance(entities, list):
+                        for ent in entities:
+                            if isinstance(ent, dict):
+                                _add_term(ent.get("name"))
+                            elif isinstance(ent, str):
+                                _add_term(ent)
+
+                    # Palabras clave ligeras del contenido (frase/nombres propios) como refuerzo
+                    doc = str(row.get("document") or "")
+                    if doc:
+                        # Capturar nombres propios / términos con mayúsculas internas
+                        for m in re.finditer(r"\b(?:[A-ZÁÉÍÓÚÑ][\wÁÉÍÓÚÑáéíóúñ-]{2,}(?:\s+[A-ZÁÉÍÓÚÑ][\wÁÉÍÓÚÑáéíóúñ-]{2,}){0,2}|[A-Za-z][A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]*)\b", doc[:500]):
+                            _add_term(m.group(0))
+
+                    if len(seed_terms) >= limit:
+                        # seguir recolectando IDs pero no términos
+                        pass
+
+        except Exception as e:
+            logger.warning(f"⚠️ Error en búsqueda semántica de semillas para pensamiento neuronal: {e}")
+            return [], []
+
+        # Dedup IDs manteniendo orden
+        seen_ids: set[str] = set()
+        dedup_ids: List[str] = []
+        for mid in seed_memory_ids:
+            if mid and mid not in seen_ids:
+                seen_ids.add(mid)
+                dedup_ids.append(mid)
+
+        return seed_terms[:limit], dedup_ids[:limit]
+
     async def _perform_neural_thinking(self, user_query: str, target_datasets: Optional[List[str]] = None, account_id: Optional[str] = None, workspace_id: Optional[str] = None, llm: Optional[Any] = None, min_trust: Optional[float] = None) -> Tuple[str, Optional[str], List[Dict[str, Any]]]:
         """
         Realiza un 'Pensamiento Neuronal' explorando el grafo de forma agresiva 
         para encontrar relaciones que no son evidentes en una consulta simple.
+
+        Búsqueda híbrida:
+          - Léxica: conceptos/palabras clave + n-grams de la frase (CONTAINS sobre name/description)
+          - Semántica: frase completa embebida -> semillas desde pgvector (memorias/entidades) -> expansión en grafo
         
         Retorna: (insight_text, analysis_id, raw_data)
         """
@@ -152,25 +301,41 @@ class GraphReasoningNode:
         # Identificar conceptos clave
         concepts = []
         heuristic_concepts = []
+        phrase_candidates: List[str] = []
+        custom_stopwords = {
+            "quien", "quién", "como", "cómo", "donde", "dónde", "cuando", "cuándo", "porque", "por", "para", "sobre", "entre", "desde",
+            "el", "la", "los", "las", "un", "una", "unos", "unas", "y", "o", "e", "u", "pero", "sino", "que", "qué", "de", "del", "en", "con",
+            "si", "no", "es", "son", "fue", "ser", "estar", "tiene", "tienen", "hace", "hacen", "dime", "dame", "este", "esta",
+            "mis", "tus", "sus", "mi", "tu", "su", "me", "te", "se", "lo", "la", "le", "les", "nos", "os", "relacion", "relación", "conexion",
+            "conexión", "buscar", "busca", "encuentra", "analiza", "analisis", "análisis", "concepto", "conceptos", "grafo",
+            "revisa", "revisar", "haremos", "hacer", "participante", "heartbeat", "hola", "gracias", "ejecuta", "ejecutar", "muestra",
+            "mostrar", "sistema", "bot", "tarea", "favor", "porfa", "porfavor", "aqui", "aquí", "alla", "allá", "estos", "estas",
+            "algo", "nada", "todo", "todos", "todas", "buenos", "dias", "días", "tardes", "noches",
+            "puede", "pueden", "podria", "podría", "podrian", "podrían", "puedo", "podemos", "quiero", "quiere", "quieren",
+            "debe", "deben", "deberia", "debería", "establecer", "establece", "establecen", "definir", "define",
+            "permitir", "permite", "permiten", "usar", "usa", "usan", "crear", "crea", "crean", "generar", "genera",
+            "decir", "dice", "dicen", "saber", "sabe", "explicar", "explica", "ayudar", "ayuda", "necesito", "necesita"
+        }
         try:
-            import re
             # Extraer palabras limpias
             words = re.findall(r'\b\w+\b', user_query.lower())
-            custom_stopwords = {
-                "quien", "quién", "como", "cómo", "donde", "dónde", "cuando", "cuándo", "porque", "por", "para", "sobre", "entre", "desde",
-                "el", "la", "los", "las", "un", "una", "unos", "unas", "y", "o", "e", "u", "pero", "sino", "que", "qué", "de", "del", "en", "con",
-                "para", "por", "si", "no", "es", "son", "fue", "ser", "estar", "tiene", "tienen", "hace", "hacen", "dime", "dame", "sobre", "este", "esta",
-                "mis", "tus", "sus", "mi", "tu", "su", "me", "te", "se", "lo", "la", "le", "les", "nos", "os", "relacion", "relación", "conexion", 
-                "conexión", "buscar", "busca", "encuentra", "analiza", "analisis", "análisis", "concepto", "conceptos", "grafo",
-                "revisa", "revisar", "haremos", "hacer", "participante", "heartbeat", "hola", "gracias", "ejecuta", "ejecutar", "muestra",
-                "mostrar", "sistema", "bot", "tarea", "favor", "porfa", "porfavor", "aqui", "aquí", "alla", "allá", "esto", "estos", "estas",
-                "algo", "nada", "todo", "todos", "todas", "buenos", "dias", "días", "tardes", "noches"
-            }
             for w in words:
                 if len(w) > 3 and w not in custom_stopwords:
                     if w not in heuristic_concepts:
                         heuristic_concepts.append(w)
             heuristic_concepts = heuristic_concepts[:3]
+
+            # Frase completa / n-grams significativos (para búsqueda por frase además de palabras)
+            clean_words = [w for w in words if len(w) > 3 and w not in custom_stopwords]
+            if 2 <= len(clean_words) <= 6:
+                phrase_candidates.append(" ".join(clean_words))
+            # bigramas y trigramas relevantes
+            for n in (3, 2):
+                for i in range(0, max(0, len(clean_words) - n + 1)):
+                    chunk = " ".join(clean_words[i:i+n])
+                    if chunk and chunk not in phrase_candidates:
+                        phrase_candidates.append(chunk)
+            phrase_candidates = phrase_candidates[:4]
         except Exception as e:
             logger.warning(f"Error en extracción heurística de conceptos: {e}")
 
@@ -189,7 +354,40 @@ class GraphReasoningNode:
             except Exception as e:
                 logger.error(f"Error extrayendo conceptos vía LLM: {e}")
                 concepts = heuristic_concepts if heuristic_concepts else [w for w in user_query.split() if len(w) > 4 and w.lower() not in custom_stopwords][:3]
-        
+
+        # Semillas semánticas (frase completa -> embedding -> memorias/entidades similares)
+        semantic_terms: List[str] = []
+        semantic_memory_ids: List[str] = []
+        try:
+            semantic_terms, semantic_memory_ids = await self._get_semantic_seed_entities(
+                user_query=user_query,
+                account_id=account_id,
+                workspace_id=workspace_id,
+                limit=6,
+            )
+            if semantic_terms or semantic_memory_ids:
+                logger.info(f"🧠 Semillas semánticas (frase): terms={semantic_terms[:5]} ids={len(semantic_memory_ids)}")
+        except Exception as e:
+            logger.warning(f"⚠️ Falló la búsqueda semántica de semillas (se continúa con léxica): {e}")
+
+        # Combinar conceptos léxicos + frase/ngrams + semillas semánticas (dedup, acotado)
+        merged_concepts: List[str] = []
+        seen_c: set[str] = set()
+        for src in (concepts, phrase_candidates, semantic_terms):
+            for term in src:
+                if not isinstance(term, str):
+                    continue
+                cleaned = " ".join(term.split()).strip()
+                if len(cleaned) < 3:
+                    continue
+                key = cleaned.lower()
+                if key in seen_c:
+                    continue
+                seen_c.add(key)
+                merged_concepts.append(cleaned)
+        # Priorizar conceptos originales, pero incluir semillas semánticas/frase
+        concepts = merged_concepts[:8] or concepts
+
         all_neural_data = []
         
         dataset_filter_sp = ""
@@ -244,6 +442,25 @@ class GraphReasoningNode:
 
             tasks.append(self.graph_db.execute_query(neural_query, params))
 
+        # Semilla semántica directa: vecindad de memorias más similares a la frase completa
+        if semantic_memory_ids:
+            dataset_filter_mem = ""
+            if target_datasets:
+                dataset_filter_mem = f"AND ALL(node IN nodes(p) WHERE node.dataset_name IN {target_datasets})"
+            mem_params = {"memory_ids": semantic_memory_ids, "account_id": account_id, "min_trust": effective_min_trust}
+            mem_query = f"""
+            MATCH (n)
+            WHERE n.id IN $memory_ids
+              AND (n.account_id = $account_id OR n.account_id IS NULL)
+            MATCH p = (n)-[r*1..2]-(m)
+            WHERE ALL(node IN nodes(p) WHERE (node.account_id = $account_id OR node.account_id IS NULL) AND (node.trust_score IS NULL OR node.trust_score >= $min_trust))
+              AND ALL(rel IN relationships(p) WHERE (rel.account_id = $account_id OR rel.account_id IS NULL) AND (rel.trust_score IS NULL OR rel.trust_score >= $min_trust) AND (rel.is_current IS NULL OR rel.is_current = true))
+              {dataset_filter_mem}
+            RETURN p as path
+            LIMIT 12
+            """
+            tasks.append(self.graph_db.execute_query(mem_query, mem_params))
+
             
         if tasks:
             import asyncio
@@ -290,59 +507,190 @@ class GraphReasoningNode:
         # Generar el diagrama Mermaid a partir de la data
         mermaid_diagram = self._generate_mermaid_diagram(all_neural_data)
 
-        # Determinar si vale la pena guardar la tarea AnalysisTask en la BD (Filtro de Relevancia)
-        should_persist_task = (
-            len(user_query.strip()) >= 15 and
-            len(all_neural_data) >= 1 and
-            bool(concepts) and
-            not any(cmd in user_query.lower() for cmd in ["heartbeat", "ping", "status"])
+        # --- Relevancia: solo generar/guardar cuando hay señal real ---
+        noise_concepts = {
+            "puede", "pueden", "podria", "podría", "establecer", "establece", "hacer", "hace", "hacen",
+            "tener", "tiene", "tienen", "usar", "usa", "usan", "crear", "crea", "generar", "genera",
+            "ver", "dar", "dice", "decir", "saber", "ser", "estar", "hay", "tipo", "tipos", "cosa", "cosas",
+            "relacion", "relación", "relaciones", "conexión", "conexiones", "conexion", "dato", "datos",
+            "info", "información", "informacion", "analisis", "análisis", "insight", "resultado", "resultados",
+            "usuario", "consulta", "pregunta", "mensaje"
+        }
+
+        def _is_noise_concept(term: str) -> bool:
+            t = (term or "").strip().lower()
+            if not t or len(t) < 3:
+                return True
+            if t in noise_concepts:
+                return True
+            # descartar tokens puramente numéricos o muy genéricos
+            if t.isdigit():
+                return True
+            return False
+
+        meaningful_concepts = [c for c in concepts if not _is_noise_concept(c)]
+
+        # Señales estructurales del subgrafo encontrado
+        distinct_nodes: set[str] = set()
+        distinct_rels: set[str] = set()
+        for item in simplified_data:
+            camino = str(item.get("camino") or "")
+            for part in [p.strip() for p in camino.split("->")]:
+                if part:
+                    distinct_nodes.add(part.lower())
+            for rel in (item.get("relaciones") or []):
+                if rel:
+                    distinct_rels.add(str(rel).lower())
+
+        top_score = score_path(all_neural_data[0]) if all_neural_data else 0
+        path_count = len(simplified_data)
+        query_clean = (user_query or "").strip()
+        generic_query = any(cmd in query_clean.lower() for cmd in ["heartbeat", "ping", "status", "hola", "buenos dias", "buenas tardes"])
+
+        # Gate previo (barato, sin LLM): evita insights vacíos/genéricos
+        has_structural_signal = path_count >= 2 or (path_count >= 1 and (len(distinct_nodes) >= 4 or len(distinct_rels) >= 2))
+        has_semantic_signal = len(meaningful_concepts) >= 1 or top_score >= 2
+        is_meaningful_query = len(query_clean) >= 15 and not generic_query
+
+        should_persist_task = bool(
+            account_id
+            and is_meaningful_query
+            and has_structural_signal
+            and has_semantic_signal
+            and all_neural_data
         )
 
+        if not should_persist_task:
+            logger.info(
+                "🧠 Neural insight omitido por baja relevancia "
+                f"(paths={path_count}, nodes={len(distinct_nodes)}, rels={len(distinct_rels)}, "
+                f"concepts={meaningful_concepts[:3]}, top_score={top_score}, query_len={len(query_clean)})"
+            )
+            insight_msg = "Se encontraron conexiones en el grafo, pero no fueron lo bastante específicas como para generar un insight accionable."
+            return insight_msg, None, all_neural_data
+
+        # Título candidato basado en entidades reales del grafo (no en palabras sueltas)
+        def _extract_node_names(path_str: str) -> list[str]:
+            names = []
+            for part in [p.strip() for p in path_str.split("->")]:
+                # formato: "[Type] Name (Desc: ...)"
+                m = re.match(r"^\[[^\]]+\]\s*([^(]+)", part)
+                if m:
+                    name = m.group(1).strip()
+                    if name and not _is_noise_concept(name):
+                        names.append(name)
+            return names
+
+        candidate_entities: list[str] = []
+        seen_ent: set[str] = set()
+        for item in simplified_data[:5]:
+            for name in _extract_node_names(str(item.get("camino") or "")):
+                k = name.lower()
+                if k not in seen_ent:
+                    seen_ent.add(k)
+                    candidate_entities.append(name)
+                if len(candidate_entities) >= 4:
+                    break
+            if len(candidate_entities) >= 4:
+                break
+
+        if len(candidate_entities) >= 2:
+            fallback_title = f"{candidate_entities[0]} ↔ {candidate_entities[1]}"
+        elif candidate_entities:
+            fallback_title = f"Insight: {candidate_entities[0]}"
+        elif meaningful_concepts:
+            fallback_title = f"Insight: {meaningful_concepts[0].capitalize()}"
+        else:
+            fallback_title = "Insight del grafo"
+
         thinking_prompt = f"""
-Analiza estos fragmentos de relaciones encontrados en el grafo de conocimiento para la consulta: "{user_query}"
+Eres un analista de conocimiento. Tu trabajo es detectar SOLO insights reales, específicos y no obvios.
 
-**Datos del Grafo (Caminos encontrados)**:
-{json.dumps(simplified_data, indent=2)}
+Consulta del usuario: "{user_query}"
+Conceptos detectados (pueden contener ruido): {json.dumps(concepts, ensure_ascii=False)}
+Entidades destacadas en el grafo: {json.dumps(candidate_entities, ensure_ascii=False)}
 
-**Tarea**:
-Genera un breve análisis (3-4 frases) sobre conexiones interesantes o patrones que el usuario podría no haber notado. 
-Enfócate en cómo estos conceptos se entrelazan y qué revelan sobre el contexto de la pregunta.
+Evidencia (caminos del grafo):
+{json.dumps(simplified_data[:10], indent=2, ensure_ascii=False)}
+
+Tarea:
+1. Evalúa si la evidencia respalda un insight concreto y relevante para la consulta (no una obviedad ni una paráfrasis genérica).
+2. Si NO hay insight real, responde con relevant=false.
+3. Si SÍ hay insight real, explica la conexión específica (qué entidades se vinculan, a través de qué relación y por qué importa para la consulta).
+
+Responde ÚNICAMENTE en JSON válido con esta forma:
+{{
+  "relevant": true|false,
+  "title": "título corto y específico (máx 80 chars, sin palabras genéricas)",
+  "insight": "2-4 frases concretas. Menciona entidades y relaciones reales vistas en la evidencia. Sin relleno."
+}}
+
+Reglas:
+- No inventes entidades o relaciones que no aparezcan en la evidencia.
+- No uses títulos genéricos como "Relaciones" o "Análisis relacional" ni palabras sueltas sin contexto.
+- Si la evidencia es débil, ambigua o meramente tangencial, marca relevant=false.
 """
         # Ejecutar la síntesis en segundo plano para no bloquear el flujo del agente
         async def _synthesize_and_save():
             try:
-                import uuid
-                from datetime import datetime
                 from core.database import SessionLocal, AnalysisTask
                 from utils.db_session import DBSession
-                
-                logger.info("🧠 Sintetizando insights a partir de las conexiones encontradas (en segundo plano)...")
+
+                logger.info("🧠 Sintetizando insight neuronal (en segundo plano)...")
                 response = await llm_to_use.ainvoke(thinking_prompt)
-                insight = str(response.content).strip()
-                logger.info(f"🧠 Síntesis completada en segundo plano.")
-                
-                if account_id and insight and should_persist_task:
+                raw = str(response.content).strip()
+
+                # Parseo tolerante de JSON
+                parsed: Dict[str, Any] = {}
+                try:
+                    parsed = json.loads(raw)
+                except Exception:
+                    m = re.search(r"\{.*\}", raw, re.DOTALL)
+                    if m:
+                        try:
+                            parsed = json.loads(m.group(0))
+                        except Exception:
+                            parsed = {}
+
+                is_relevant = bool(parsed.get("relevant")) if isinstance(parsed, dict) else False
+                insight = str(parsed.get("insight") or "").strip() if isinstance(parsed, dict) else ""
+                title_name = str(parsed.get("title") or "").strip() if isinstance(parsed, dict) else ""
+
+                # Guardarraíl de calidad: evitar guardar placeholders o texto vacío
+                if not is_relevant or len(insight) < 40:
+                    logger.info(
+                        "🧠 Insight neuronal descartado tras evaluación "
+                        f"(relevant={is_relevant}, insight_len={len(insight)})"
+                    )
+                    return
+
+                # Sanitizar título
+                title_name = re.sub(r"\s+", " ", title_name).strip().strip('"\'')
+                if not title_name or len(title_name) < 6 or title_name.lower().startswith(("relaciones", "análisis relacional", "analisis relacional", "neural insight")):
+                    title_name = fallback_title
+                title_name = title_name[:90]
+
+                if account_id and insight:
                     async with DBSession(SessionLocal) as db:
                         result_payload = {
                             "summary": insight,
-                            "neural_data_sample": simplified_data,
+                            "neural_data_sample": simplified_data[:10],
                             "user_query": user_query,
-                            "concepts": concepts,
+                            "concepts": meaningful_concepts or concepts,
+                            "candidate_entities": candidate_entities,
                             "mermaid_diagram": mermaid_diagram,
                             "analysis_metadata": {
                                 "analysis_type": "neural_insight",
                                 "created_at": datetime.now().isoformat(),
-                                "workspace_id": workspace_id
+                                "workspace_id": workspace_id,
+                                "relevance_gate": {
+                                    "path_count": path_count,
+                                    "distinct_nodes": len(distinct_nodes),
+                                    "distinct_rels": len(distinct_rels),
+                                    "top_score": top_score,
+                                },
                             }
                         }
-                        
-                        # Título contextualizado y significativo
-                        if len(concepts) >= 2:
-                            title_name = f"Relaciones: {concepts[0].capitalize()} y {concepts[1].capitalize()}"
-                        elif concepts:
-                            title_name = f"Análisis Relacional: {concepts[0].capitalize()}"
-                        else:
-                            title_name = f"Neural Insight: {user_query[:30]}..."
 
                         new_task = AnalysisTask(
                             account_id=uuid.UUID(account_id),
@@ -359,11 +707,11 @@ Enfócate en cómo estos conceptos se entrelazan y qué revelan sobre el context
 
         import asyncio
         asyncio.create_task(_synthesize_and_save())
-        
+
         # Devolvemos un mensaje temporal para que el agente sepa que se está procesando
-        insight_msg = "Se encontraron conexiones latentes. Puedes analizarlas a partir de las fuentes del grafo proporcionadas."
+        insight_msg = "Se detectaron conexiones relevantes en el grafo; se está sintetizando un insight en segundo plano."
         analysis_id = None
-        
+
         return insight_msg, analysis_id, all_neural_data
 
     def _get_last_user_message(self, messages: List[BaseMessage]) -> Optional[str]:
